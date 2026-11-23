@@ -77,8 +77,9 @@ struct FClimbLimbReach
 {
 	GENERATED_BODY()
 
-	// How far the contact point may be from the limb's root (shoulder / hip) right now, in cm: LimbReachLeashRatio x the
-	// limb's straight reach - or, for a hold the clip itself placed farther, that hold's own distance (up to the full reach).
+	// How far the contact point may be from the limb's root (shoulder / hip) right now, in cm: the limb's span at its leash
+	// angle (LimbLeashMaxMidAngle; a dead-hang hand: DeadHangLeashMaxMidAngle) - or, for a hold the clip itself placed
+	// farther, that hold's own distance (up to the full reach).
 	// 0 = unknown (no mesh yet): consumers skip their reach rule.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
 	float Limit = 0.0f;

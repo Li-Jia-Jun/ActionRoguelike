@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="420" viewBox="0 0 940 420" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif">
+<title>Arm span as a share of reach against the elbow angle: the span grows very slowly near straight</title>
+<rect x="0.5" y="0.5" width="939" height="419" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<text x="24.0" y="34.0" fill="#1f2328" font-size="15" font-weight="600" text-anchor="start">Span vs the mid-joint angle: the last degrees barely move the hand</text>
+<line x1="86.0" y1="350.0" x2="620.0" y2="350.0" stroke="#e6e9ed" stroke-width="1" stroke-linecap="round"/>
+<text x="76.0" y="354.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="end">70%</text>
+<line x1="86.0" y1="303.3" x2="620.0" y2="303.3" stroke="#e6e9ed" stroke-width="1" stroke-linecap="round"/>
+<text x="76.0" y="307.3" fill="#57606a" font-size="12" font-weight="400" text-anchor="end">75%</text>
+<line x1="86.0" y1="256.7" x2="620.0" y2="256.7" stroke="#e6e9ed" stroke-width="1" stroke-linecap="round"/>
+<text x="76.0" y="260.7" fill="#57606a" font-size="12" font-weight="400" text-anchor="end">80%</text>
+<line x1="86.0" y1="210.0" x2="620.0" y2="210.0" stroke="#e6e9ed" stroke-width="1" stroke-linecap="round"/>
+<text x="76.0" y="214.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="end">85%</text>
+<line x1="86.0" y1="163.3" x2="620.0" y2="163.3" stroke="#e6e9ed" stroke-width="1" stroke-linecap="round"/>
+<text x="76.0" y="167.3" fill="#57606a" font-size="12" font-weight="400" text-anchor="end">90%</text>
+<line x1="86.0" y1="116.7" x2="620.0" y2="116.7" stroke="#e6e9ed" stroke-width="1" stroke-linecap="round"/>
+<text x="76.0" y="120.7" fill="#57606a" font-size="12" font-weight="400" text-anchor="end">95%</text>
+<line x1="86.0" y1="70.0" x2="620.0" y2="70.0" stroke="#e6e9ed" stroke-width="1" stroke-linecap="round"/>
+<text x="76.0" y="74.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="end">100%</text>
+<line x1="86.0" y1="350.0" x2="86.0" y2="355.0" stroke="#57606a" stroke-width="1" stroke-linecap="round"/>
+<text x="86.0" y="370.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="middle">90°</text>
+<line x1="145.3" y1="350.0" x2="145.3" y2="355.0" stroke="#57606a" stroke-width="1" stroke-linecap="round"/>
+<text x="145.3" y="370.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="middle">100°</text>
+<line x1="204.7" y1="350.0" x2="204.7" y2="355.0" stroke="#57606a" stroke-width="1" stroke-linecap="round"/>
+<text x="204.7" y="370.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="middle">110°</text>
+<line x1="264.0" y1="350.0" x2="264.0" y2="355.0" stroke="#57606a" stroke-width="1" stroke-linecap="round"/>
+<text x="264.0" y="370.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="middle">120°</text>
+<line x1="323.3" y1="350.0" x2="323.3" y2="355.0" stroke="#57606a" stroke-width="1" stroke-linecap="round"/>
+<text x="323.3" y="370.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="middle">130°</text>
+<line x1="382.7" y1="350.0" x2="382.7" y2="355.0" stroke="#57606a" stroke-width="1" stroke-linecap="round"/>
+<text x="382.7" y="370.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="middle">140°</text>
+<line x1="442.0" y1="350.0" x2="442.0" y2="355.0" stroke="#57606a" stroke-width="1" stroke-linecap="round"/>
+<text x="442.0" y="370.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="middle">150°</text>
+<line x1="501.3" y1="350.0" x2="501.3" y2="355.0" stroke="#57606a" stroke-width="1" stroke-linecap="round"/>
+<text x="501.3" y="370.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="middle">160°</text>
+<line x1="560.7" y1="350.0" x2="560.7" y2="355.0" stroke="#57606a" stroke-width="1" stroke-linecap="round"/>
+<text x="560.7" y="370.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="middle">170°</text>
+<line x1="620.0" y1="350.0" x2="620.0" y2="355.0" stroke="#57606a" stroke-width="1" stroke-linecap="round"/>
+<text x="620.0" y="370.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="middle">180°</text>
+<line x1="86.0" y1="350.0" x2="620.0" y2="350.0" stroke="#57606a" stroke-width="1" stroke-linecap="round"/>
+<text x="353.0" y="394.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="middle">interior mid-joint angle θ  (180° = straight)</text>
+<text x="76.0" y="54.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="start">span, % of reach</text>
+<path d="M86.0 343.4 L89.0 340.5 L91.9 337.6 L94.9 334.8 L97.9 331.9 L100.8 329.1 L103.8 326.3 L106.8 323.5 L109.7 320.7 L112.7 318.0 L115.7 315.2 L118.6 312.5 L121.6 309.7 L124.6 307.0 L127.5 304.3 L130.5 301.6 L133.5 298.9 L136.4 296.3 L139.4 293.6 L142.4 291.0 L145.3 288.4 L148.3 285.7 L151.3 283.2 L154.2 280.6 L157.2 278.0 L160.2 275.4 L163.1 272.9 L166.1 270.4 L169.1 267.9 L172.0 265.4 L175.0 262.9 L178.0 260.4 L180.9 257.9 L183.9 255.5 L186.9 253.1 L189.8 250.7 L192.8 248.3 L195.8 245.9 L198.7 243.5 L201.7 241.1 L204.7 238.8 L207.6 236.5 L210.6 234.1 L213.6 231.8 L216.5 229.6 L219.5 227.3 L222.5 225.0 L225.4 222.8 L228.4 220.6 L231.4 218.4 L234.3 216.2 L237.3 214.0 L240.3 211.8 L243.2 209.7 L246.2 207.5 L249.2 205.4 L252.1 203.3 L255.1 201.2 L258.1 199.1 L261.0 197.1 L264.0 195.0 L267.0 193.0 L269.9 191.0 L272.9 189.0 L275.9 187.0 L278.8 185.1 L281.8 183.1 L284.8 181.2 L287.7 179.2 L290.7 177.3 L293.7 175.5 L296.6 173.6 L299.6 171.7 L302.6 169.9 L305.5 168.1 L308.5 166.3 L311.5 164.5 L314.4 162.7 L317.4 160.9 L320.4 159.2 L323.3 157.4 L326.3 155.7 L329.3 154.0 L332.2 152.4 L335.2 150.7 L338.2 149.0 L341.1 147.4 L344.1 145.8 L347.1 144.2 L350.0 142.6 L353.0 141.0 L356.0 139.5 L358.9 138.0 L361.9 136.4 L364.9 134.9 L367.8 133.5 L370.8 132.0 L373.8 130.5 L376.7 129.1 L379.7 127.7 L382.7 126.3 L385.6 124.9 L388.6 123.5 L391.6 122.2 L394.5 120.8 L397.5 119.5 L400.5 118.2 L403.4 116.9 L406.4 115.7 L409.4 114.4 L412.3 113.2 L415.3 112.0 L418.3 110.8 L421.2 109.6 L424.2 108.4 L427.2 107.3 L430.1 106.2 L433.1 105.0 L436.1 103.9 L439.0 102.9 L442.0 101.8 L445.0 100.8 L447.9 99.7 L450.9 98.7 L453.9 97.7 L456.8 96.7 L459.8 95.8 L462.8 94.8 L465.7 93.9 L468.7 93.0 L471.7 92.1 L474.6 91.3 L477.6 90.4 L480.6 89.6 L483.5 88.7 L486.5 87.9 L489.5 87.1 L492.4 86.4 L495.4 85.6 L498.4 84.9 L501.3 84.2 L504.3 83.5 L507.3 82.8 L510.2 82.1 L513.2 81.5 L516.2 80.9 L519.1 80.3 L522.1 79.7 L525.1 79.1 L528.0 78.5 L531.0 78.0 L534.0 77.5 L536.9 77.0 L539.9 76.5 L542.9 76.0 L545.8 75.5 L548.8 75.1 L551.8 74.7 L554.7 74.3 L557.7 73.9 L560.7 73.6 L563.6 73.2 L566.6 72.9 L569.6 72.6 L572.5 72.3 L575.5 72.0 L578.5 71.7 L581.4 71.5 L584.4 71.3 L587.4 71.1 L590.3 70.9 L593.3 70.7 L596.3 70.6 L599.2 70.4 L602.2 70.3 L605.2 70.2 L608.1 70.1 L611.1 70.1 L614.1 70.0 L617.0 70.0 L620.0 70.0" fill="none" stroke="#0f9d8a" stroke-width="2" stroke-linejoin="round"/>
+<line x1="311.5" y1="170.5" x2="311.5" y2="350.0" stroke="#57606a" stroke-width="0.8" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="311.5" cy="164.5" r="5" fill="#0f9d8a" stroke="#ffffff" stroke-width="2"/>
+<text x="299.5" y="150.5" fill="#1f2328" font-size="12" font-weight="400" text-anchor="end">leash: 128° → 90%</text>
+<line x1="406.4" y1="121.7" x2="406.4" y2="350.0" stroke="#57606a" stroke-width="0.8" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="406.4" cy="115.7" r="5" fill="#0f9d8a" stroke="#ffffff" stroke-width="2"/>
+<text x="394.4" y="101.7" fill="#1f2328" font-size="12" font-weight="400" text-anchor="end">reach cap limit: 144° → 95%</text>
+<line x1="525.1" y1="85.1" x2="525.1" y2="350.0" stroke="#57606a" stroke-width="0.8" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="525.1" cy="79.1" r="5" fill="#0f9d8a" stroke="#ffffff" stroke-width="2"/>
+<text x="513.1" y="65.1" fill="#1f2328" font-size="12" font-weight="400" text-anchor="end">dead hang: 164° → 99%</text>
+<line x1="650.0" y1="56.0" x2="650.0" y2="392.0" stroke="#d0d7de" stroke-width="1.2" stroke-linecap="round"/>
+<text x="670.0" y="80.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="start">Equal bones</text>
+<text x="670.0" y="102.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">span / reach = sin(θ / 2)</text>
+<text x="670.0" y="132.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="start">Any bones a, b</text>
+<text x="670.0" y="154.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">√(a² + b² − 2ab·cos θ) / (a + b)</text>
+<text x="670.0" y="196.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="start">bend from straight</text>
+<text x="866.0" y="196.0" fill="#57606a" font-size="12" font-weight="400" text-anchor="end">span</text>
+<line x1="670.0" y1="204.0" x2="866.0" y2="204.0" stroke="#d0d7de" stroke-width="1" stroke-linecap="round"/>
+<text x="670.0" y="220.0" fill="#1f2328" font-size="12" font-weight="400" text-anchor="start">52°</text>
+<text x="866.0" y="220.0" fill="#1f2328" font-size="12" font-weight="400" text-anchor="end">90%</text>
+<text x="670.0" y="244.0" fill="#1f2328" font-size="12" font-weight="400" text-anchor="start">36°</text>
+<text x="866.0" y="244.0" fill="#1f2328" font-size="12" font-weight="400" text-anchor="end">95%</text>
+<text x="670.0" y="268.0" fill="#1f2328" font-size="12" font-weight="400" text-anchor="start">16°</text>
+<text x="866.0" y="268.0" fill="#1f2328" font-size="12" font-weight="400" text-anchor="end">99%</text>
+<text x="670.0" y="292.0" fill="#1f2328" font-size="12" font-weight="400" text-anchor="start">0°</text>
+<text x="866.0" y="292.0" fill="#1f2328" font-size="12" font-weight="400" text-anchor="end">100%</text>
+<text x="670.0" y="336.0" fill="#1f2328" font-size="12" font-weight="400" text-anchor="start">The last 16° of straightening adds</text>
+<text x="670.0" y="352.0" fill="#1f2328" font-size="12" font-weight="400" text-anchor="start">only 1% of reach, so reach limits</text>
+<text x="670.0" y="368.0" fill="#1f2328" font-size="12" font-weight="400" text-anchor="start">are set as mid-joint angles.</text>
+</svg>

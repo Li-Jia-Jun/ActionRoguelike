@@ -33,6 +33,7 @@ rig (anim):           input pose → weight shift → Climb Surface Warp → Cli
 - `LocalLocation` / `LocalNormal`: the target in **mesh-component space**. Feed these; a world position flings the rig.
 - `Location` / `Normal`: the raw world pin (debug, and the break test).
 - `Reach`: the limb's leash limit and contact point, for the [Climb Surface Warp](surface-warp.md#reach-rule) node.
+- `HangAlpha` (feet): that foot's hang, eased at `FootHangBlendSpeed`. `WarpWeight`: the Climb Surface Warp node's `Weight`, i.e. the climb's warp, faded out while the foot hangs ([Hang](hang.md#a-hanging-foot-lets-go)).
 - An unpinned pin freezes its last `Location`, so a blend-out never aims at the world origin.
 
 ### Stance curves and the contact point
@@ -90,6 +91,13 @@ flowchart LR
 - **The flicker was a feedback loop, not noise:** the climb pose puts the foot farther out than the hang pose, so plant → foot out → miss → hang → foot in → hit → plant, round and round.
 - **Fix: the idle latch.** While idle, a hanging foot may not re-plant, so hang becomes an absorbing state and converges to a still dangle. Moving re-enables re-planting (motion hides the loop).
 
+### When the feet hang
+- **A hanging foot lets go:** its pin releases and its weight fades out at `FootHangBlendSpeed`; nothing approaches or locks until a foothold is back ([Hang](hang.md#a-hanging-foot-lets-go)).
+- **Full hang (both feet), no input:** the hands hold.
+  - A gripping hand keeps its grip.
+  - A hand caught mid-swing goes back to its **last grip** (`LastPinLocation`), not the idle clip's grip, and its weight eases to 1.
+  - Then the [dead hang](hang.md#dead-hang-procedural) lowers the body from them. While it holds the hands, their leash limit rises to `DeadHangLeashMaxMidAngle`, and the leash and the reach cap leave them alone.
+
 ### Drift-free rules
 1. Never re-probe a held pin.
 2. Break off a body point, not the IK'd limb.
@@ -119,6 +127,27 @@ flowchart LR
 | Planes, spheres, capsules the joint must stay out of | Blocked arcs of the circle |
 | Preferred angle | The swivel to aim for |
 | No flips | Stay on the current side of a blocked region (hysteresis), plus a swivel speed cap |
+
+### Reach limits are angles
+
+![Span as a share of reach against the interior elbow angle: the curve flattens near straight, so 128 degrees is already 90% of the reach and 164 degrees is 99%](images/limb-angle-span.svg)
+
+- **The span doesn't grow linearly as the limb straightens.** For equal bones, span / reach = sin(θ / 2), and near straight that curve is flat.
+  - 90% of the reach still leaves the elbow ~52° bent; the last 16° of straightening adds only 1% of reach.
+  - So a distance ratio hides the bend you see on screen. An angle doesn't.
+- **The component's reach limits are interior mid-joint angles** (elbow / knee, 180° = straight), like `MinMidAngle` on the folded side:
+
+| Setting | Default | Limits |
+|---|---|---|
+| `LimbLeashMaxMidAngle` | 128° (~90%) | How far a held limb may open before the [leash](idle-retreat.md) drags its hold |
+| `LimbReachSoftStartMidAngle` | 128° | Where the reach cap starts easing; keep it ≥ the leash angle |
+| `LimbReachLimitMidAngle` | 144° (~95%) | The reach cap's hard ceiling |
+| `DeadHangLeashMaxMidAngle` | 164° (~99%) | The hands' leash while the dead hang holds them |
+
+- **Each angle becomes a distance per limb** (`GetLimbReachRatioForMidAngle`):
+  - the law of cosines on that limb's own bones: `√(a² + b² − 2ab·cos θ) / (a + b)`, with `a` = upper bone and `b` = lower bone, from the reference pose;
+  - that share is applied to the reach to the contact point (palm / ball), so the hand or foot counts as in line with the lower bone.
+- The rig node's own straight limit, `MaxReachRatio`, stays a distance ratio: it's a solver clamp (1 = straight), not a tuning knob.
 
 ### Code
 - `FRogueLimbSwivelSolver` (`RogueLimbSwivelSolver.h/.cpp`): plain C++, so the rig node and the component run the same math.

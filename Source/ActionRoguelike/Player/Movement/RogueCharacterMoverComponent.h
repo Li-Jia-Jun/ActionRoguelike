@@ -590,6 +590,16 @@ protected:
 	bool IsLimbUnloaded(int32 Limb) const;
 	void RefreshClimbWeightShift(const USkeletalMeshComponent* Mesh);
 
+	// DEAD HANG (just before RefreshClimbWeightShift, which publishes the offset inside ClimbBodyShift): eases DeadHangAlpha
+	// and solves the body offset - the LOWEST spot where both arms are within their dead-hang leash limit (a ball around each
+	// hand) and the shoulders stay DeadHangShoulderClearance in front of the wall: the body swings in under the hands and
+	// sinks until the first arm straightens.
+	void RefreshDeadHang(const USkeletalMeshComponent* Mesh);
+
+	// The dead hang is holding the hands (DeadHangAlpha > 0): the leash and the reach cap leave them alone - the drop already
+	// keeps every arm within its leash limit, and re-checking against the sunk shoulders would creep the holds down.
+	bool IsDeadHangHoldingHand(int32 Limb) const;
+
 	// Publishes ClimbLimbIKPlanes (end of RefreshLimbPins): the wall face(s) the limb IK keeps knees/elbows clear of.
 	void RefreshLimbIKPlanes(const USkeletalMeshComponent* Mesh);
 
@@ -609,7 +619,7 @@ protected:
 	void BeginRegripSwing(FClimbLimbPin& Pin) const;
 
 	// REACH LEASH (bLimbReachLeash), every climbing context, before the resolvers: a pinned target - or one still fading out
-	// on its frozen grip - never sits farther from the limb's root than its limit: LimbReachLeashRatio x its limb's reach, or
+	// on its frozen grip - never sits farther from the limb's root than its limit: the span at LimbLeashMaxMidAngle, or
 	// its distance when first held if the clip placed it farther (up to the full reach). Past that it's dragged by exactly the
 	// excess: along the CLIP'S LINE (the climb push on the wall) the shorter way, else to the nearest spot in reach - on the
 	// surface map when the pin is on it, else on its face's plane - then re-traced onto the real surface (the IK follow moves
@@ -629,12 +639,17 @@ protected:
 	// Straight reach of a limb (root to contact tip, reference pose, x mesh scale); cached per mesh asset.
 	float GetLimbReachLength(const USkeletalMeshComponent* Mesh, int32 Limb) const;
 
-	// THE LEASH LIMIT - one definition, used by the leash, the pin placement and (published on FClimbLimbPin::Reach) the
-	// Climb Surface Warp node. Ratio limit = LimbReachLeashRatio x the reach. A HELD limb's limit = its distance when first
-	// held, clamped to [ratio limit, reach] - so a hold the clip placed farther isn't dragged off its spot; any other limb's
-	// = the ratio limit.
+	// THE LEASH LIMIT - one definition, used by the leash, the pin placement, the dead hang and (published on
+	// FClimbLimbPin::Reach) the Climb Surface Warp node. Ratio limit = the span at LimbLeashMaxMidAngle (a hand the dead hang
+	// holds: eased toward DeadHangLeashMaxMidAngle). A HELD limb's limit = its distance when first held, clamped to [ratio
+	// limit, reach] - so a hold the clip placed farther isn't dragged off its spot; any other limb's = the ratio limit.
 	float GetLimbLeashRatioLimit(const USkeletalMeshComponent* Mesh, int32 Limb) const;
 	float GetLimbLeashLimit(const USkeletalMeshComponent* Mesh, int32 Limb) const;
+
+	// The span at an interior mid-joint angle (180 = straight) as a fraction of the limb's reach: the law of cosines on the
+	// limb's own upper / lower bone lengths, sqrt(a^2 + b^2 - 2ab cos theta) / (a + b) (sin(theta/2) for equal bones). Applied
+	// to the reach to the contact point (palm / ball), i.e. with the hand / foot taken in line with the lower bone.
+	float GetLimbReachRatioForMidAngle(const USkeletalMeshComponent* Mesh, int32 Limb, float MidAngleDegrees) const;
 
 	// Held, as the reach leash sees it: pinned, or still fading out on its frozen grip - not approaching a plant, not on a
 	// re-grip arc.
@@ -648,8 +663,8 @@ protected:
 	FName GetLimbRootBoneName(int32 Limb) const;
 	FName GetLimbReachTipName(int32 Limb) const;
 
-	// The reach cap (bCapLimbReach): Target pulled in toward the limb's root (last evaluated pose) so it never exceeds
-	// LimbReachLimit x reach, softly past LimbReachSoftStart. Returns Target unchanged when within reach / off / no data.
+	// The reach cap (bCapLimbReach): Target pulled in toward the limb's root (last evaluated pose) so it never exceeds the span
+	// at LimbReachLimitMidAngle, softly past LimbReachSoftStartMidAngle. Returns Target unchanged when within reach / off / no data.
 	FVector CapToLimbReach(const USkeletalMeshComponent* Mesh, int32 Limb, const FVector& Target);
 
 	// The highest-weight climb clip for the current blendspace input (GetClimbMoveIntent), queried off ClimbBlendSpace (the
@@ -974,8 +989,8 @@ protected:
 	float IdleRetreatStepTimeout = 2.0f;
 
 	// REACH LEASH (every climbing context: moving, idle, corner turn) - a limb is never left out of reach. A pinned target -
-	// or one still fading out on its frozen grip after a clip switch - farther than LimbReachLeashRatio x the limb's straight
-	// reference-pose length from its root (shoulder / hip, live pose) - or than its distance when first held, for a hold the
+	// or one still fading out on its frozen grip after a clip switch - farther from its root (shoulder / hip, live pose) than
+	// the limb's span at LimbLeashMaxMidAngle - or than its distance when first held, for a hold the
 	// clip placed farther (up to the full reach) - is dragged by exactly the excess: along the clip's line (the climb push on
 	// the wall) the shorter way, else to the nearest spot back in reach, on the surface map when it can (curves are followed),
 	// then re-traced onto the real surface. It reads as the body dragging a hand that won't let go, never pulling it
@@ -987,29 +1002,34 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Reach")
 	bool bLimbReachLeash = true;
 
-	// The leash length as a fraction of each limb's OWN reach, so hands and feet each stop at their own stretch. At or below
-	// LimbReachSoftStart, the reach cap never touches a pinned limb.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Reach", meta = (ClampMin = "0.1", ClampMax = "1.0", EditCondition = "bLimbReachLeash"))
-	float LimbReachLeashRatio = 0.8f;
+	// REACH LIMITS ARE MID-JOINT ANGLES: the interior elbow / knee angle at the limit (180 = straight), like the solver's
+	// MinMidAngle on the folded side. Each converts to a distance per limb with the law of cosines on that limb's own upper /
+	// lower bone lengths (GetLimbReachRatioForMidAngle) - the span grows very slowly near straight (sin(theta/2) for equal
+	// bones: 128 deg is already 90% of the reach), so an angle is what reads on screen.
+	// The leash's limit: how far a held limb may open before the body drags its hold. At or below the reach cap's
+	// LimbReachSoftStartMidAngle, the cap never touches a pinned limb.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Reach", meta = (ForceUnits = "deg", ClampMin = "30.0", ClampMax = "180.0", EditCondition = "bLimbReachLeash"))
+	float LimbLeashMaxMidAngle = 128.0f;
 
 	// REACH CAP (visual; every IK target - climb, re-grip swing, corner turn). The target handed to the Control Rig never
-	// sits farther from the limb's root than LimbReachLimit x its reach: below LimbReachSoftStart x reach it's untouched,
-	// beyond it the distance compresses smoothly (exponential ease - position and velocity stay continuous) toward the limit
-	// and never passes it. An out-of-reach target - the start of a release swing, a clip-switch ease, a stranded pin - then
-	// reads as "reaching toward it, still bent" instead of a locked-straight / stretched limb, and the cap lets go by itself
-	// as the target comes back in reach. Pins and the spring keep the REAL target. With the leash on, pinned targets stay
-	// below the cap, so it mostly catches targets still approaching a plant and a limb the leash couldn't keep on its face.
-	// Put SoftStart at/above the extension your clips author at a plant, so normal plants stay exact. Known gap: an
-	// intentionally straight pose (the dead hang) is bent too - to be special-cased.
+	// sits farther from the limb's root than the span at LimbReachLimitMidAngle: below the span at LimbReachSoftStartMidAngle
+	// it's untouched, beyond it the distance compresses smoothly (exponential ease - position and velocity stay continuous)
+	// toward the limit and never passes it. An out-of-reach target - the start of a release swing, a clip-switch ease, a
+	// stranded pin - then reads as "reaching toward it, still bent" instead of a locked-straight / stretched limb, and the cap
+	// lets go by itself as the target comes back in reach. Pins and the spring keep the REAL target. With the leash on, pinned
+	// targets stay below the cap, so it mostly catches targets still approaching a plant and a limb the leash couldn't keep on
+	// its face. Put SoftStart at/above the extension your clips author at a plant, so normal plants stay exact. The dead hang's
+	// held hands are exempt (their drop keeps them within their leash limit).
 	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Reach")
 	bool bCapLimbReach = true;
 
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Reach", meta = (ClampMin = "0.1", ClampMax = "1.0", EditCondition = "bCapLimbReach"))
-	float LimbReachSoftStart = 0.85f;
+	// Mid-joint angle where the cap starts easing (keep it >= LimbLeashMaxMidAngle).
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Reach", meta = (ForceUnits = "deg", ClampMin = "30.0", ClampMax = "180.0", EditCondition = "bCapLimbReach"))
+	float LimbReachSoftStartMidAngle = 128.0f;
 
-	// The hard ceiling (fraction of reach). At/below SoftStart = a plain hard cap at this value.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Reach", meta = (ClampMin = "0.1", ClampMax = "1.0", EditCondition = "bCapLimbReach"))
-	float LimbReachLimit = 0.95f;
+	// The hard ceiling, as a mid-joint angle. At/below SoftStart = a plain hard cap at this angle.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Reach", meta = (ForceUnits = "deg", ClampMin = "30.0", ClampMax = "180.0", EditCondition = "bCapLimbReach"))
+	float LimbReachLimitMidAngle = 144.0f;
 
 	// Limb roots for the reach measure (the chain's first joint). Hands measure to Left/RightHandSocketName (the palm
 	// contact); feet to the tips below (the ball - where the foot pins aim - not the ankle).
@@ -1213,6 +1233,38 @@ protected:
 	// Pelvis-to-shoulder distance, for sizing the lean-back.
 	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|WeightShift", meta = (ForceUnits = "cm", ClampMin = "1.0", EditCondition = "bIdleWeightShift"))
 	float WeightShiftShoulderHeight = 50.0f;
+
+	// --- DEAD HANG (RefreshDeadHang) ---
+	// Both feet hanging and no input: the body hangs from the pinned hands - it moves to the LOWEST spot where both arms are
+	// within the hands' leash limit (at DeadHangLeashMaxMidAngle) and the shoulders stay clear of the wall, i.e. it swings in
+	// under the hands and sinks until the first arm straightens. Presentation only: the offset is added to ClimbBodyShift (the
+	// rig's pelvis offset) - the capsule and the coverage grid never move. While fully hanging there's no idle retreat, and a
+	// hand caught mid-swing goes back to its last grip. Publishes DeadHangAlpha.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|DeadHang")
+	bool bDeadHang = true;
+
+	// How long the full hang must sit with no input before the body starts to sink.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|DeadHang", meta = (ForceUnits = "s", ClampMin = "0.0", EditCondition = "bDeadHang"))
+	float DeadHangDelaySeconds = 0.3f;
+
+	// How fast DeadHangAlpha (and with it the drop) eases in and back out (1/s, exponential: ~95% in 3/speed s). Out is
+	// faster: input should pull the body back up promptly. 0 = instant.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|DeadHang", meta = (ClampMin = "0.0", EditCondition = "bDeadHang"))
+	float DeadHangBlendInSpeed = 4.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|DeadHang", meta = (ClampMin = "0.0", EditCondition = "bDeadHang"))
+	float DeadHangBlendOutSpeed = 10.0f;
+
+	// The HANDS' leash limit while the dead hang holds them, as a mid-joint angle (180 = straight): the leash limit eases from
+	// LimbLeashMaxMidAngle to this with DeadHangAlpha, and the body settles where both arms are within it. 164 = ~16 deg of
+	// elbow bend (~99% of the reach) - nearly straight arms.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|DeadHang", meta = (ForceUnits = "deg", ClampMin = "30.0", ClampMax = "180.0", EditCondition = "bDeadHang"))
+	float DeadHangLeashMaxMidAngle = 164.0f;
+
+	// As the body swings in under the hands, the shoulder joints stay at least this far in front of the wall the hands are on
+	// (cm) - roughly the shoulder joint to the front of the chest, so the torso rests against the face instead of entering it.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|DeadHang", meta = (ForceUnits = "cm", ClampMin = "0.0", EditCondition = "bDeadHang"))
+	float DeadHangShoulderClearance = 15.0f;
 
 	// Stance-curve value at/above which a predictive approach WORLD-LOCKS (the plant). Below it the destination re-resolves
 	// each frame against the live root (folding in the body's travel - no fall-short); at/above it the pin freezes in world.
@@ -1630,9 +1682,23 @@ protected:
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|SurfaceMap", meta = (AllowPrivateAccess = "true"))
 	float ClimbSurfaceWarpWeight = 0.0f;
 
+	// Dead hang strength for the AnimBP / Control Rig (shrug, head, ...): 0..1, eased in after the full hang settles with no
+	// input, out on input (RefreshDeadHang). The drop itself is already inside ClimbBodyShift.
+	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|DeadHang", meta = (AllowPrivateAccess = "true"))
+	float DeadHangAlpha = 0.0f;
+
 	// The weight shift's smoothed WORLD offset + its rate (CriticallyDampedSmoothing state).
 	FVector BodyShiftWorld = FVector::ZeroVector;
 	FVector BodyShiftRate = FVector::ZeroVector;
+
+	// Dead hang state: the last tick the full hang was NOT idle (the delay counts from it), the solved body offset and the
+	// offset as applied this tick, and the WHOLE body shift last published (weight shift + dead hang, world) - the evaluated
+	// pose already contains it, so it's taken back off the shoulders before solving.
+	double DeadHangArmSimTimeMs = 0.0;
+	FVector DeadHangOffsetWorld = FVector::ZeroVector;   // the solved body offset (world), followed smoothly while held
+	FVector DeadHangDropWorld = FVector::ZeroVector;     // as applied: DeadHangOffsetWorld x DeadHangAlpha
+	FVector LastPublishedBodyShiftWorld = FVector::ZeroVector;
+	bool bDeadHangWasActive = false;
 
 	// Cache index for UBlendSpace::GetSamplesFromBlendInput (perf; seeded INDEX_NONE). Used by GetDominantClimbClip.
 	int32 ClimbBSTriangulationCache = INDEX_NONE;
@@ -1666,6 +1732,9 @@ protected:
 	// limb (reference pose; rebuilt when the mesh asset changes - the reach leash and the reach cap measure against it).
 	bool bLimbPinsWasIdle = false;
 	mutable float LimbReachLengthCache[RogueClimbLimb::Count] = {};
+	// The two IK bones' reference lengths (root -> elbow / knee, elbow / knee -> hand / foot), for the angle limits.
+	mutable float LimbUpperLengthCache[RogueClimbLimb::Count] = {};
+	mutable float LimbLowerLengthCache[RogueClimbLimb::Count] = {};
 	mutable FName LimbContactBoneCache[RogueClimbLimb::Count];
 	mutable FVector LimbContactOffsetCache[RogueClimbLimb::Count];
 	mutable TWeakObjectPtr<const USkeletalMesh> LimbReachLengthCacheMesh;

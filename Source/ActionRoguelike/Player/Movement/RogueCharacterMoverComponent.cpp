@@ -37,7 +37,7 @@ TAutoConsoleVariable<bool> CVarClimbingDebugDrawing(TEXT("game.climbing.DebugDra
 
 TAutoConsoleVariable<bool> CVarClimbingDebugLeash(TEXT("game.climbing.DebugLeash"), false,
 	TEXT("Log every reach-leash drag: which way it went (along the clip's line, or to the nearest spot in reach), on the map or ")
-	TEXT("the plane, why, the limit (leash ratio or the hold's plant distance), and how much of the drag was vertical. (0 = off, 1 = enabled)"),
+	TEXT("the plane, why, the limit (leash angle or the hold's plant distance), and how much of the drag was vertical. (0 = off, 1 = enabled)"),
 	ECVF_Cheat);
 
 TAutoConsoleVariable<bool> CVarClimbingDebugSurfaceMap(TEXT("game.climbing.DebugSurfaceMap"), true,
@@ -208,6 +208,41 @@ namespace
 		}
 		OutBone = RefSkeleton.GetBoneName(ParentIndex);
 		OutOffset = RefSkeleton.GetRefBonePose()[TipIndex].GetTranslation();
+	}
+
+	// The two IK bones of a limb, from its root (shoulder / hip) toward its reach tip (a socket or a bone): walking the tip's
+	// path up to the root, the bone just below the root is the mid joint (elbow / knee) and the one below that the end (hand /
+	// foot). Upper = root -> mid, lower = mid -> end (reference pose). Both 0 when the path can't be found.
+	void ComputeLimbSegmentLengths(const USkeletalMesh& Asset, FName RootBone, FName TipName, float& OutUpper, float& OutLower)
+	{
+		OutUpper = 0.0f;
+		OutLower = 0.0f;
+		const FReferenceSkeleton& RefSkeleton = Asset.GetRefSkeleton();
+		FName TipBone = TipName;
+		if (const USkeletalMeshSocket* Socket = Asset.FindSocket(TipName))
+		{
+			TipBone = Socket->BoneName;
+		}
+		const int32 RootIndex = RefSkeleton.FindBoneIndex(RootBone);
+		int32 Index = RefSkeleton.FindBoneIndex(TipBone);
+		if (RootIndex == INDEX_NONE || Index == INDEX_NONE)
+		{
+			return;
+		}
+		TArray<int32, TInlineAllocator<8>> Path; // tip ... mid (root excluded)
+		while (Index != INDEX_NONE && Index != RootIndex)
+		{
+			Path.Add(Index);
+			Index = RefSkeleton.GetParentIndex(Index);
+		}
+		if (Index != RootIndex || Path.Num() < 2)
+		{
+			return;
+		}
+		const int32 Mid = Path.Last();
+		const int32 End = Path[Path.Num() - 2];
+		OutUpper = static_cast<float>(RefSkeleton.GetRefBonePose()[Mid].GetTranslation().Size());
+		OutLower = static_cast<float>(RefSkeleton.GetRefBonePose()[End].GetTranslation().Size());
 	}
 
 	// Map a round (unit-circle) stick direction onto the unit square so full diagonals reach the blendspace
@@ -1101,7 +1136,7 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		}
 		LastDominantClimbClip = bIdle ? nullptr : DominantClip;
 
-		// REACH LEASH (moving and idle alike): no pinned or fading target is left past LimbReachLeashRatio x its limb's reach -
+		// REACH LEASH (moving and idle alike): no pinned or fading target is left past its leash angle's span (LimbLeashMaxMidAngle) on its limb's reach -
 		// it's dragged back along the wall by just the excess, so a direction change, the blend or the idle clip reclaiming the
 		// torso drags a limb instead of stretching it straight. Before the idle block (the retreat plan waits while the body is
 		// still dragging pins) and before the resolvers (a limb it can't keep on its face re-grips onto this tick's plant).
@@ -1112,7 +1147,14 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		// COMMITTED (IdleRetreatDelaySeconds with no move input), the still-gripping limbs retreat to the authored idle pose
 		// as a SEQUENCE - never both hands or both feet at once - planned once, then stepped each tick BEFORE the resolvers
 		// so a limb released this tick re-locks at its idle grip in the same tick. Needs the idle clip (it holds the grips).
-		if (bIdle && ClimbIdleClip)
+		// Not in a FULL HANG (with the dead hang on): there the hands hold where they are and the body sinks from them - the
+		// dead hang is that stance's own "retreat". Any plan in progress is dropped (limbs it already released keep landing).
+		const bool bFullHang = bDeadHang && IsLowerBodyHanging();
+		if (bIdle && bFullHang)
+		{
+			ResetIdleRetreat();
+		}
+		else if (bIdle && ClimbIdleClip)
 		{
 			// The plan waits until the leash has stopped dragging pins (the idle clip still pulling the torso back over the
 			// capsule), so it measures from settled grips; it then moves the limbs one support at a time.
@@ -1207,7 +1249,10 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 			// pin keep the real target, so the cap fades out by itself as the target comes back in reach. Only for a limb the IK
 			// actually drives (Weight > 0): a frozen pin off the climb (walking, falling, mantles) or a limb the clip is swinging
 			// isn't shown, and capping it would only draw a stale target.
-			const FVector ShownWorld = (Pin->Weight > KINDA_SMALL_NUMBER) ? CapToLimbReach(Mesh, Limb, SmoothWorld) : SmoothWorld;
+			// (Not for a hand the dead hang holds: its drop keeps the arm within the leash limit already - and the cap's soft start
+			// can sit below that limit, which would pull the hand off its hold.)
+			const FVector ShownWorld = (Pin->Weight > KINDA_SMALL_NUMBER && !IsDeadHangHoldingHand(Limb))
+				? CapToLimbReach(Mesh, Limb, SmoothWorld) : SmoothWorld;
 			Pin->DisplayedWorld = ShownWorld;
 
 #if ENABLE_DRAW_DEBUG
@@ -1236,7 +1281,9 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		bHasLimbFollowMeshXform = true;
 	}
 
-	// After the pins (a re-grip swing that landed this tick has re-loaded its limb): the body's weight shift.
+	// After the pins (a re-grip swing that landed this tick has re-loaded its limb): the dead hang's drop, then the body's
+	// weight shift (which publishes both in ClimbBodyShift).
+	RefreshDeadHang(Mesh);
 	RefreshClimbWeightShift(Mesh);
 	RefreshLimbIKPlanes(Mesh);
 }
@@ -1613,6 +1660,42 @@ void URogueCharacterMoverComponent::ResolveLimbPinPredictive(FClimbLimbPin& Pin,
 		Pin.Weight = (FootHangBlendSpeed > 0.0f && LastPreSimDeltaSeconds > 0.0f)
 			? FMath::FInterpTo(Pin.Weight, 0.0f, LastPreSimDeltaSeconds, FootHangBlendSpeed)
 			: 0.0f;
+		return;
+	}
+
+	// FULL HANG, no input (the dead hang's ground - bDeadHang): the hands HOLD. A gripping hand keeps its grip (no idle retreat
+	// in a full hang); one caught mid-swing - unpinned, or approaching the plant it was reaching for - goes back to its LAST
+	// GRIP, a hold it has really had (the idle clip's grip isn't guaranteed to be one: this isn't a retreat). Re-locked there at
+	// once: the IK follow eases the target over and the weight eases in from where it is. Weight -> 1 either way, so the dead
+	// hang (which waits for both hands holding at full weight) can engage.
+	const bool bHand = Limb == RogueClimbLimb::LeftHand || Limb == RogueClimbLimb::RightHand;
+	if (bDeadHang && bIdle && bHand && IsLowerBodyHanging() && (Pin.bPinned || Pin.bHasLastPin))
+	{
+		if (!Pin.bPinned)
+		{
+			Pin.bPinned = true;
+			Pin.bApproaching = false;
+			Pin.bRegripSwing = false;
+			Pin.Location = Pin.LastPinLocation;
+			Pin.Normal = Pin.LastPinNormal;
+			Pin.LeashPlantDistance = -1.0f; // the leash measures the hold again
+			if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+			{
+				UE_LOG(LogTemp, Log, TEXT("[ClimbDeadHang] %s was mid-swing - back to its last grip"),
+					Limb == RogueClimbLimb::LeftHand ? TEXT("LH") : TEXT("RH"));
+			}
+		}
+		const float HoldSpeed = GetLimbIKFollowSpeed();
+		Pin.Weight = (HoldSpeed > 0.0f && LastPreSimDeltaSeconds > 0.0f)
+			? FMath::FInterpTo(Pin.Weight, 1.0f, LastPreSimDeltaSeconds, HoldSpeed)
+			: 1.0f;
+#if ENABLE_DRAW_DEBUG
+		// GREEN = held, as everywhere else in the climb.
+		if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
+		{
+			DrawDebugSphere(GetWorld(), Pin.Location, 6.0f, 10, FColor::Green, false, -1.0f, 0, 0.75f);
+		}
+#endif
 		return;
 	}
 
@@ -2018,8 +2101,10 @@ bool URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalM
 
 		// HELD targets only: a pinned one, or one still fading out on its frozen grip (a clip switch eases a released limb's
 		// weight out). Not one approaching a plant (the resolver re-resolves it from the live body every tick) or travelling a
-		// re-grip arc (it lands on a fresh grip), and not a hanging foot fading out (it holds nothing).
-		if (!IsLimbHeldForLeash(Pin) || IsFootHanging(Limb))
+		// re-grip arc (it lands on a fresh grip), not a hanging foot fading out (it holds nothing), and not a hand the dead hang
+		// is holding (its drop already keeps the arm within this limit; re-checking against the sunk shoulder would creep the
+		// hold down the wall).
+		if (!IsLimbHeldForLeash(Pin) || IsFootHanging(Limb) || IsDeadHangHoldingHand(Limb))
 		{
 			continue;
 		}
@@ -2037,7 +2122,7 @@ bool URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalM
 		const FVector Target = Pin.Location + N * LimbPinSurfaceOffset;
 		const float Distance = static_cast<float>(FVector::Dist(Root, Target));
 
-		// THIS HOLD's limit: LimbReachLeashRatio x the reach - or, for a hold the clip itself placed farther (an overhead reach
+		// THIS HOLD's limit: the span at the leash angle - or, for a hold the clip itself placed farther (an overhead reach
 		// planted at 99%), its distance when first held, up to the full reach. So the leash only undoes distance the body adds
 		// AFTER the plant; it never drags a hold off the spot the clip put it.
 		if (Pin.LeashPlantDistance < 0.0f)
@@ -2188,7 +2273,7 @@ bool URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalM
 					UE_LOG(LogTemp, Log, TEXT("[ClimbLeash] %s %s on the %s: drag %.1f cm (vertical %+.1f) | root->target %.1f > limit %.1f (%s) | target %+.1f cm above root | clip line up %+.2f right %+.2f%s"),
 						LimbNames[Limb], bAlongClip ? TEXT("ALONG CLIP LINE") : TEXT("NEAREST"), bOnMap ? TEXT("map") : TEXT("plane"),
 						Delta.Size(), FVector::DotProduct(Delta, Up), Distance, Limit,
-						Limit > RatioLimit ? TEXT("its plant distance") : TEXT("leash ratio"),
+						Limit > RatioLimit ? TEXT("its plant distance") : TEXT("leash angle"),
 						FVector::DotProduct(Target - Root, Up), Intent.X, Intent.Y, Why);
 				}
 			}
@@ -2352,8 +2437,8 @@ FVector URogueCharacterMoverComponent::CapToLimbReach(const USkeletalMeshCompone
 	const FVector Root = Mesh->GetBoneLocation(RootBone);
 	const FVector ToTarget = Target - Root;
 	const float Distance = static_cast<float>(ToTarget.Size());
-	const float Soft = LimbReachSoftStart * Reach;
-	const float Limit = LimbReachLimit * Reach;
+	const float Soft = GetLimbReachRatioForMidAngle(Mesh, Limb, LimbReachSoftStartMidAngle) * Reach;
+	const float Limit = GetLimbReachRatioForMidAngle(Mesh, Limb, LimbReachLimitMidAngle) * Reach;
 	if (Distance <= FMath::Min(Soft, Limit) || Distance <= KINDA_SMALL_NUMBER)
 	{
 		return Target;
@@ -2398,6 +2483,8 @@ void URogueCharacterMoverComponent::RefreshLimbReachCache(const USkeletalMesh* A
 	for (int32 Index = 0; Index < RogueClimbLimb::Count; ++Index)
 	{
 		LimbReachLengthCache[Index] = ComputeLimbChainLength(*Asset, GetLimbRootBoneName(Index), GetLimbReachTipName(Index));
+		ComputeLimbSegmentLengths(*Asset, GetLimbRootBoneName(Index), GetLimbReachTipName(Index), LimbUpperLengthCache[Index],
+			LimbLowerLengthCache[Index]);
 		ComputeLimbContact(*Asset, GetLimbReachTipName(Index), LimbContactBoneCache[Index], LimbContactOffsetCache[Index]);
 	}
 }
@@ -2432,15 +2519,41 @@ bool URogueCharacterMoverComponent::IsLimbHeldForLeash(const FClimbLimbPin& Pin)
 	return !Pin.bRegripSwing && (Pin.bPinned || (!Pin.bApproaching && Pin.Weight > KINDA_SMALL_NUMBER));
 }
 
+float URogueCharacterMoverComponent::GetLimbReachRatioForMidAngle(const USkeletalMeshComponent* Mesh, int32 Limb,
+	float MidAngleDegrees) const
+{
+	const double Theta = FMath::DegreesToRadians(FMath::Clamp(static_cast<double>(MidAngleDegrees), 0.0, 180.0));
+	const USkeletalMesh* Asset = Mesh ? Mesh->GetSkeletalMeshAsset() : nullptr;
+	if (Asset)
+	{
+		RefreshLimbReachCache(Asset);
+	}
+	const double A = Asset ? LimbUpperLengthCache[Limb] : 0.0;
+	const double B = Asset ? LimbLowerLengthCache[Limb] : 0.0;
+	if (A <= UE_KINDA_SMALL_NUMBER || B <= UE_KINDA_SMALL_NUMBER)
+	{
+		return static_cast<float>(FMath::Sin(0.5 * Theta)); // bone lengths unknown: equal bones
+	}
+	// Law of cosines: the span across the mid joint at interior angle theta, over the straight length.
+	return static_cast<float>(FMath::Sqrt(FMath::Max(0.0, A * A + B * B - 2.0 * A * B * FMath::Cos(Theta))) / (A + B));
+}
+
 float URogueCharacterMoverComponent::GetLimbLeashRatioLimit(const USkeletalMeshComponent* Mesh, int32 Limb) const
 {
-	return LimbReachLeashRatio * GetLimbReachLength(Mesh, Limb);
+	// The leash angle - for a hand the dead hang holds, eased toward its dead-hang angle with DeadHangAlpha (one limit at any
+	// moment, just higher in that stance).
+	float Angle = LimbLeashMaxMidAngle;
+	if (Limb == RogueClimbLimb::LeftHand || Limb == RogueClimbLimb::RightHand)
+	{
+		Angle = FMath::Lerp(LimbLeashMaxMidAngle, DeadHangLeashMaxMidAngle, DeadHangAlpha);
+	}
+	return GetLimbReachRatioForMidAngle(Mesh, Limb, Angle) * GetLimbReachLength(Mesh, Limb);
 }
 
 float URogueCharacterMoverComponent::GetLimbLeashLimit(const USkeletalMeshComponent* Mesh, int32 Limb) const
 {
 	const float Reach = GetLimbReachLength(Mesh, Limb);
-	const float RatioLimit = LimbReachLeashRatio * Reach;
+	const float RatioLimit = GetLimbLeashRatioLimit(Mesh, Limb);
 	const FClimbLimbPin& Pin = GetLimbPin(Limb);
 	return (IsLimbHeldForLeash(Pin) && Pin.LeashPlantDistance >= 0.0f)
 		? FMath::Clamp(Pin.LeashPlantDistance, RatioLimit, Reach)
@@ -2464,6 +2577,240 @@ bool URogueCharacterMoverComponent::IsLimbUnloaded(int32 Limb) const
 	return !bReleased || GetLimbPin(Limb).bRegripSwing;
 }
 
+bool URogueCharacterMoverComponent::IsDeadHangHoldingHand(int32 Limb) const
+{
+	return DeadHangAlpha > KINDA_SMALL_NUMBER && (Limb == RogueClimbLimb::LeftHand || Limb == RogueClimbLimb::RightHand);
+}
+
+namespace
+{
+	// The body stops this far inside each arm's limit (cm) - only so a frame of pose change (the pose is last tick's) can't tip
+	// an arm past it. Not a limit of its own.
+	constexpr double DeadHangLimitTolerance = 1.0;
+	// How fast the body offset follows a changing solve while it's held (1/s) - the idle pose breathes; the alpha does the ease.
+	constexpr float DeadHangOffsetFollowSpeed = 10.0f;
+
+	// The LOWEST point (largest along Down) of { T : |T - C1| <= L1, |T - C2| <= L2, T . N >= W } - two balls and a half-space.
+	// A linear objective over a convex set peaks on its boundary, where the active constraints are one ball (its bottom), both
+	// balls (the bottom of the circle where the spheres meet), a ball and the plane (the bottom of their circle), or all three
+	// (where the spheres' circle crosses the plane). Every candidate is tried; the lowest feasible one wins. False if empty.
+	bool LowestInTwoBallsAndHalfSpace(const FVector& C1, double L1, const FVector& C2, double L2, const FVector& N, double W,
+		const FVector& Down, FVector& OutT)
+	{
+		constexpr double Eps = 0.01; // cm
+		auto Feasible = [&](const FVector& P)
+		{
+			return FVector::Dist(P, C1) <= L1 + Eps && FVector::Dist(P, C2) <= L2 + Eps && FVector::DotProduct(P, N) >= W - Eps;
+		};
+		bool bFound = false;
+		double Best = 0.0;
+		auto Consider = [&](const FVector& P)
+		{
+			if (Feasible(P))
+			{
+				const double Height = FVector::DotProduct(P, Down);
+				if (!bFound || Height > Best)
+				{
+					Best = Height;
+					OutT = P;
+					bFound = true;
+				}
+			}
+		};
+		// Down, flattened onto the plane through the given normal (the way "lowest" points inside that plane).
+		auto DownAcross = [&Down](const FVector& Normal) { return FVector::VectorPlaneProject(Down, Normal).GetSafeNormal(); };
+
+		// 1) Each ball's bottom.
+		Consider(C1 + Down * L1);
+		Consider(C2 + Down * L2);
+
+		// 2) The bottom of the circle where the two spheres meet.
+		const FVector Between = C2 - C1;
+		const double Gap = Between.Size();
+		bool bCircle = false;
+		FVector CircleCenter = FVector::ZeroVector;
+		FVector Axis = FVector::ZeroVector;
+		double CircleRadius = 0.0;
+		if (Gap > Eps)
+		{
+			Axis = Between / Gap;
+			const double X = (Gap * Gap + L1 * L1 - L2 * L2) / (2.0 * Gap);
+			const double RadiusSq = L1 * L1 - X * X;
+			if (RadiusSq >= 0.0)
+			{
+				bCircle = true;
+				CircleCenter = C1 + Axis * X;
+				CircleRadius = FMath::Sqrt(RadiusSq);
+				const FVector Dir = DownAcross(Axis);
+				Consider(Dir.IsZero() ? CircleCenter : CircleCenter + Dir * CircleRadius);
+			}
+		}
+
+		// 3) The bottom of each sphere's circle on the plane T . N = W.
+		for (int32 Ball = 0; Ball < 2; ++Ball)
+		{
+			const FVector& C = (Ball == 0) ? C1 : C2;
+			const double L = (Ball == 0) ? L1 : L2;
+			const double Delta = W - FVector::DotProduct(C, N); // C + N * Delta lies on the plane
+			if (FMath::Abs(Delta) <= L)
+			{
+				const FVector Center = C + N * Delta;
+				const FVector Dir = DownAcross(N);
+				Consider(Dir.IsZero() ? Center : Center + Dir * FMath::Sqrt(L * L - Delta * Delta));
+			}
+		}
+
+		// 4) Where the spheres' circle crosses the plane.
+		if (bCircle && CircleRadius > Eps)
+		{
+			FVector E1;
+			FVector E2;
+			Axis.FindBestAxisVectors(E1, E2);
+			const double A = CircleRadius * FVector::DotProduct(E1, N);
+			const double B = CircleRadius * FVector::DotProduct(E2, N);
+			const double K = W - FVector::DotProduct(CircleCenter, N);
+			const double R = FMath::Sqrt(A * A + B * B);
+			if (R > Eps && FMath::Abs(K) <= R)
+			{
+				const double Phi = FMath::Atan2(B, A);
+				const double Spread = FMath::Acos(FMath::Clamp(K / R, -1.0, 1.0));
+				for (const double Sign : { -1.0, 1.0 })
+				{
+					const double T = Phi + Sign * Spread;
+					Consider(CircleCenter + (E1 * FMath::Cos(T) + E2 * FMath::Sin(T)) * CircleRadius);
+				}
+			}
+		}
+		return bFound;
+	}
+}
+
+void URogueCharacterMoverComponent::RefreshDeadHang(const USkeletalMeshComponent* Mesh)
+{
+	const float Dt = LastPreSimDeltaSeconds;
+
+	// 1) WHEN: a full lower-body hang, no input, for DeadHangDelaySeconds, with BOTH hands holding - pinned, landed and at full
+	// weight (a hand caught mid-swing is on its way back to its last grip: ResolveLimbPinPredictive).
+	const bool bIdle = GetClimbMoveSpeedFraction() <= FootPlantIdleInputDeadzone;
+	const bool bHangIdle = bDeadHang && Mesh && IsClimbing() && IsLowerBodyHanging() && bIdle;
+	if (!bHangIdle)
+	{
+		DeadHangArmSimTimeMs = LastPreSimTimeMs;
+	}
+	auto IsHolding = [](const FClimbLimbPin& Pin) { return Pin.bPinned && !Pin.bRegripSwing && Pin.Weight >= 0.9f; };
+	const bool bActive = bHangIdle && IsHolding(LeftHandPin) && IsHolding(RightHandPin)
+		&& LastPreSimTimeMs - DeadHangArmSimTimeMs >= DeadHangDelaySeconds * 1000.0;
+
+	// 2) WHERE: the body (both shoulders together - one rigid offset T) goes to the LOWEST spot where BOTH arms are within
+	// their dead-hang leash limit and the shoulders stay DeadHangShoulderClearance in front of the wall - so it swings in
+	// under the hands and sinks until the first arm straightens (the pendulum's rest), resting against the face if it's in
+	// the way. Per hand, "within the limit" is a ball: |S + T - H| <= L, i.e. T inside the ball of radius L around H - S. Arm
+	// span = shoulder to the IK target (the pin pushed out by the lip standoff, exactly as the leash measures it); L = the
+	// hand's leash limit at DeadHangLeashMaxMidAngle. Solved from the shoulders WITHOUT the shift the evaluated pose already
+	// carries (last tick's), so it doesn't compound.
+	FString Report; // for the engage log (game.climbing.DebugDraw)
+	if (bActive)
+	{
+		const FVector Down = -GetUpDirection();
+		const FVector N = ClimbDominantSurfaceNormalCache.GetSafeNormal();
+		const FVector PlanePoint = ClimbDominantSurfaceLocationCache;
+
+		FVector Shoulder[2];
+		FVector Target[2];
+		double Limit[2] = {};
+		double Reach[2] = {};
+		bool bValid = !N.IsZero();
+		const int32 Hands[2] = { RogueClimbLimb::LeftHand, RogueClimbLimb::RightHand };
+		for (int32 Index = 0; Index < 2 && bValid; ++Index)
+		{
+			const int32 Limb = Hands[Index];
+			const FName RootBone = GetLimbRootBoneName(Limb);
+			Reach[Index] = GetLimbReachLength(Mesh, Limb);
+			if (Mesh->GetBoneIndex(RootBone) == INDEX_NONE || Reach[Index] <= UE_KINDA_SMALL_NUMBER)
+			{
+				bValid = false;
+				break;
+			}
+			const FClimbLimbPin& Pin = GetLimbPin(Limb);
+			Shoulder[Index] = Mesh->GetBoneLocation(RootBone) - LastPublishedBodyShiftWorld;
+			Target[Index] = Pin.Location + Pin.Normal.GetSafeNormal() * LimbPinSurfaceOffset;
+			Limit[Index] = FMath::Max(0.0, GetLimbReachRatioForMidAngle(Mesh, Limb, DeadHangLeashMaxMidAngle) * Reach[Index]
+				- DeadHangLimitTolerance);
+		}
+
+		FVector Offset = FVector::ZeroVector;
+		if (bValid)
+		{
+			// The wall: every shoulder at least the clearance in front of the face -> T . N >= Clearance - (nearest shoulder's gap).
+			const double NearestGap = FMath::Min(FVector::DotProduct(Shoulder[0] - PlanePoint, N), FVector::DotProduct(Shoulder[1] - PlanePoint, N));
+			const double W = DeadHangShoulderClearance - NearestGap;
+			if (!LowestInTwoBallsAndHalfSpace(Target[0] - Shoulder[0], Limit[0], Target[1] - Shoulder[1], Limit[1], N, W, Down, Offset))
+			{
+				Offset = FVector::ZeroVector; // no spot within both arms' reach (hands too far apart): leave the body as it is
+				Report = TEXT(" | no spot within both arms' limits - body left as it is");
+			}
+			else
+			{
+				const FVector Along = FVector::VectorPlaneProject(Offset, N);
+				Report = FString::Printf(TEXT(" | %.0f cm down, %.0f cm toward the wall, %.0f cm sideways"),
+					FVector::DotProduct(Offset, Down), -FVector::DotProduct(Offset, N),
+					FVector::VectorPlaneProject(Along, Down).Size());
+				for (int32 Index = 0; Index < 2; ++Index)
+				{
+					const double Before = FVector::Dist(Shoulder[Index], Target[Index]);
+					const double After = FVector::Dist(Shoulder[Index] + Offset, Target[Index]);
+					Report += FString::Printf(TEXT(" | %s: span %.0f -> %.0f cm of reach %.0f (limit %.0f)"),
+						Index == 0 ? TEXT("LH") : TEXT("RH"), Before, After, Reach[Index], Limit[Index]);
+				}
+			}
+		}
+
+		// Follow the solve smoothly while held (the pose breathes); while the alpha is still ~0, take it as is - the alpha eases.
+		DeadHangOffsetWorld = (DeadHangAlpha <= 0.01f || Dt <= 0.0f)
+			? Offset
+			: FMath::VInterpTo(DeadHangOffsetWorld, Offset, Dt, DeadHangOffsetFollowSpeed);
+	}
+
+	// 3) EASE: in after the delay, out on input or leaving the hang - the offset fades with the alpha, keeping its last value.
+	const float AlphaTarget = bActive ? 1.0f : 0.0f;
+	const float Speed = bActive ? DeadHangBlendInSpeed : DeadHangBlendOutSpeed;
+	DeadHangAlpha = (Speed > 0.0f && Dt > 0.0f) ? FMath::FInterpTo(DeadHangAlpha, AlphaTarget, Dt, Speed) : AlphaTarget;
+	if (!IsClimbing() && !IsCornerTurning())
+	{
+		DeadHangAlpha = 0.0f; // off the wall: nothing to hang from
+	}
+	if (!bActive && DeadHangAlpha <= 0.001f)
+	{
+		DeadHangAlpha = 0.0f;
+		DeadHangOffsetWorld = FVector::ZeroVector;
+	}
+	DeadHangDropWorld = DeadHangOffsetWorld * DeadHangAlpha;
+
+	if (bActive != bDeadHangWasActive && CVarClimbingDebugDrawing.GetValueOnGameThread())
+	{
+		if (bActive)
+		{
+			UE_LOG(LogTemp, Log, TEXT("[ClimbDeadHang] hanging%s"), *Report);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Log, TEXT("[ClimbDeadHang] released"));
+		}
+	}
+	bDeadHangWasActive = bActive;
+
+#if ENABLE_DRAW_DEBUG
+	// The body's offset, from the capsule centre (orange, like the weight shift - an adjustment in progress; the weight shift
+	// is off in a full hang, so the two never overlap).
+	if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld() && GetUpdatedComponent() && !DeadHangDropWorld.IsNearlyZero(0.1))
+	{
+		const FVector Center = GetUpdatedComponent()->GetComponentLocation();
+		DrawDebugLine(GetWorld(), Center, Center + DeadHangDropWorld, FColor::Orange, false, -1.0f, 0, 1.0f);
+		DrawDebugSphere(GetWorld(), Center + DeadHangDropWorld, 3.0f, 8, FColor::Orange, false, -1.0f, 0, 0.5f);
+	}
+#endif
+}
+
 void URogueCharacterMoverComponent::RefreshClimbWeightShift(const USkeletalMeshComponent* Mesh)
 {
 	// Off the wall (falling, mantles): no shift, and nothing left to ease back from.
@@ -2473,6 +2820,7 @@ void URogueCharacterMoverComponent::RefreshClimbWeightShift(const USkeletalMeshC
 		BodyShiftRate = FVector::ZeroVector;
 		ClimbBodyShift = FVector::ZeroVector;
 		ClimbChestRotation = FRotator::ZeroRotator;
+		LastPublishedBodyShiftWorld = FVector::ZeroVector;
 		return;
 	}
 
@@ -2575,8 +2923,12 @@ void URogueCharacterMoverComponent::RefreshClimbWeightShift(const USkeletalMeshC
 	{
 		const FTransform MeshXform = Mesh->GetComponentTransform();
 		const FQuat MeshQuat = MeshXform.GetRotation();
-		ClimbBodyShift = MeshXform.InverseTransformVector(BodyShiftWorld);
+		// The dead hang's drop rides the same pelvis offset (RefreshDeadHang, just before this); the chest reads only the weight
+		// shift.
+		const FVector TotalShiftWorld = BodyShiftWorld + DeadHangDropWorld;
+		ClimbBodyShift = MeshXform.InverseTransformVector(TotalShiftWorld);
 		ClimbChestRotation = (MeshQuat.Inverse() * ChestWorld * MeshQuat).Rotator();
+		LastPublishedBodyShiftWorld = TotalShiftWorld;
 	}
 
 #if ENABLE_DRAW_DEBUG

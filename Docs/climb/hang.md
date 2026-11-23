@@ -1,34 +1,97 @@
 # Climbing — Hang
 
-When the lower body hangs (no footholds) and how it is animated: the gross hang + per-foot probes, the hang anim recipe, the parked hang-move experiments, and the procedural tuck. Part of the [Climbing docs](README.md).
+The lower body hangs when the feet find nothing to stand on. Each foot decides for itself (its own probe), and the whole lower body counts as hanging only when **both** do. A hanging foot lets go of its IK and its surface warp. When both hang and the player stops, the **procedural dead hang** lowers the body from the pinned hands, moving it as one piece by `T` to the lowest spot inside both arms' limits that keeps the shoulders off the wall:
 
-## State classification — gross hang (both feet) + per-foot probes (done, C++ side)
-- Two layers, not one: a **coarse gross hang** (whole lower body → the dead-hang *upper body*) **and** a **per-foot** plant/hang decision (the legs). Still never a per-limb *anim state* — the per-foot part is IK/tuck on top of the two-legged cycle.
-- **Gross hang = BOTH feet lack a foothold** (`IsLowerBodyHanging()`), set from the per-foot probes. This is the whole-lower-body-over-void case that warrants the dead-hang arms. **Evolution:** it started as a grid test (bottom-row 2×2 per leg, hang if *either* empty). That over-fired — a single foot over a void (the corner in image 4: left foot planted, right foot floating in braced pose) forced *both* legs to hang off a perfectly good foothold, or, kept braced, left the foot planted in air. So the trigger moved to **both feet** and the single-foot case moved to per-foot IK.
-- **Per-foot foothold probe (replaces the grid's leg rows).** Each foot sphere-sweeps from its **animated bone** toward the dominant plane (`ProbeFoot` → `LeftFootProbe`/`RightFootProbe`): a reachable climbable hit ⇒ plant target; none ⇒ that foot hangs/tucks. Because it follows the live foot, the plant/hang (and later the IK snap) can happen **during motion**. It's decoupled from the grid's leg rows but still uses the grid's **plane** as the sweep reference. This is the standard AAA approach (per-hand/foot IK traced to the climb surface); the dead-hang **move** L/R clips stay shelved.
-- **Smoothing lives in the AnimBP,** not C++: the mode publishes the raw bools each tick (gross `IsLowerBodyHanging()` + per-foot `bHanging`) and the AnimBP/Control Rig `FInterpTo`s them into blend/IK alphas. So "eases into the dangle" is anim-side blends of sim-side binaries.
-- `LowerBodySupport`/`Upper`/`Left`/`Right` fraction scalars are still published (cheap, handy for debug/HUD) but are **not** the hang driver any more — prune once nothing reads them.
-- The same grid still yields other states for free: top rows miss → mantle/top-out; a whole side misses → edge/reach (future).
+```
+T* = the lowest T with  |Sᵢ + T − Hᵢ| ≤ Lᵢ  (both hands)   and   (Sᵢ + T − P)·N ≥ clearance
+```
 
-## Hang anim recipe — idle = dead-hang, move = climb + legs (AnimBP)
-- The hang's upper body is driven by **motion, not geometry**. Inside the lower-body-hang blend:
-  - **Idle** (`GetClimbMoveSpeedFraction()` → 0) = the **dead-hang idle** clip (arms fully extended, weight on the skeleton). A resting hang must relax to straight arms.
-  - **Moving** (→ 1) = the **climb move** blendspace upper body ⊕ dangling legs (per-bone), the *arms bent into the pull*.
-  - Blend the two by the speed fraction: `HangPose = Blend(hang_idle, climb_move ⊕ dangle_legs, GetClimbMoveSpeedFraction())`, then `Blend(braced, HangPose, smoothed IsLowerBodyHanging())`. Legs dangle at both ends. Effort scales with speed for free, and it stays phase-locked to the playrate (same fraction).
-- **Why not a torso-support / "full-hang" state.** Tried classifying a dead-hang from the torso rows missing (rope/pipe). Rejected: the believability axis proved to be **rest-vs-motion**, not wall contact — a *stationary* bent-arm mid-pull is the uncanny pose (a moving one reads as effort), and that's a speed question. The dead-hang **move** L/R clips are shelved; revisit only for a true rope/pipe dead-hang *shimmy*.
-- **Pre-IK caveat:** the idle↔move arm extend/bend is exactly where hand IK ([stance pins](limb-ik.md)) matters — with the grip pinned, bending the arms should raise the *body* toward a fixed hold; pre-IK it drifts the hands a little across that transition, so keep it quick.
+Here `Sᵢ` is a shoulder, `Hᵢ` its hand pin, `Lᵢ` the hand's leash limit at the dead-hang angle, and `P`, `N` the wall the hands are on. Part of the [Climbing docs](README.md).
 
-## Hang move — directional coverage (experiments; parked)
-Pack has only **idle (dead-hang) + 2 horizontal (L/R)** hang-move clips — no vertical/diagonal. Attempts to cover all 8 directions from these:
-- **2 real clips + braced-upper fallback for the other 6** — rejected: seams/pops at the boundary, and the braced-upper is exactly the off-looking pose.
-- **BS1D of the 2 L/R moves** — the center (average of two *sideways* clips) splays; two horizontal clips can't average into a vertical pull. Putting the **idle clip at the BS centre** fixes the odd centre (down then reads as idle-extended = lowering; straight-up is the lone compromise).
-- **BS2D (hang row at Y=0, braced climb at Y=±1)** — the mid-blend (half-pull arms + half-dangle legs) reads better than full dead-hang, but the half-pull **shortens the vertical stride** → vertical moves slower. Per-region bias (arms sample full vertical, legs sample horizontal/0 — two **synced** BS evals + a leg mask, or legs→CR) restores the stride but still can't conjure a vertical *pull* pose.
+## Hang states
+- **Per foot:** `ProbeFoot` sphere-sweeps from the **animated foot** toward the dominant plane, within `FootProbeReach`. A climbable same-face hit = a foothold; none = that foot hangs (`LeftFootProbe` / `RightFootProbe.bHanging`, `IsLeftFootHanging()` / `IsRightFootHanging()`).
+  - Following the live foot lets plant and hang change **during motion**.
+  - Steadying it: a planted foot searches wider (`FootProbeReleaseHysteresis`); at idle a hanging foot can't re-plant (the idle latch); a flip holds for `FootHangCooldownSeconds`. Details in [Limb IK](limb-ik.md#foot-probes-hang-detection).
+- **Gross hang:** `IsLowerBodyHanging()` = **both** feet hanging.
+  - It used to be "either foot" from the grid's leg rows. That over-fired: one foot over a void made both legs hang off a good foothold. The single-foot case is now handled per foot.
+- **Through a corner turn**, the probes and the gross hang freeze at their pre-turn values, so one smoothed alpha spans climb ↔ corner ([Corner turns](corner-turns.md)).
+- `LowerBodySupport` and the other support fractions are still published but drive nothing (prune once nothing reads them).
 
-**Root finding.** A vertical hang-pull **cannot be synthesised from horizontal clips** — it's missing *content*, not a blend-config problem. Off-the-shelf **8-directional hang-climb clips essentially don't exist**: real games do braced climb + ledge-hang + Uncharted-style ledge *jumps*, not sustained omnidirectional pure-hang climb (a short-character, BOTW-ish mechanic). Agentic/AI authoring is out for now (coding agents can't author motion; AI mocap is rough and needs retarget + cleanup).
+## A hanging foot lets go
+- **IK:** its pin releases (no approach, no lock), and its weight fades out at `FootHangBlendSpeed`. Once a foothold is back, the stance curve takes over and the weight eases in at the IK follow rate.
+- **Warp:** each pin publishes `WarpWeight` = `ClimbSurfaceWarpWeight × (1 − HangAlpha)`. Wire each Climb Surface Warp node's `Weight` to it, so a dangling leg keeps the hang pose.
+- **`HangAlpha`** on each foot pin = that foot's `bHanging`, eased at `FootHangBlendSpeed`. Drive each per-leg hang blend with it (instead of the bool) and the pose, the IK release and the warp fade on one curve.
+- **No idle-retreat step** for a hanging foot, and the leash skips it ([Stopping well](idle-retreat.md)).
+- **Weight shift:** at idle a hanging foot counts as **swinging** (unloaded), so the body leans onto the other three holds.
+- Separately, the surface warp never hunts for wall across a void: past the wall's edge it only looks about a cell around ([Surface map & warp](surface-warp.md#past-the-walls-edge-snap-then-fade)).
 
-**Conclusion (shipping).** Live with **braced-climb upper body + hanging lower body**. Scope the hang to **idle (dead-hang) + horizontal shimmy + down (idle-extended = lowering)**. **Vertical-up is transient** — it resolves to **braced** (foot probes re-acquire footing → per-foot IK plants) or to **mantle**, so a sustained vertical-pull clip isn't actually needed. Optional later polish: a **procedural arm-pull** (up-intent → bend the arms, body rises via the FBIK drop) or **one bespoke vertical-pull clip** (author / video-mocap) if the pack author delivers.
+## Dead hang (procedural)
 
-## Procedural tuck — floating-limb fallback
-- When a foot's probe returns `bHanging` (no reachable target) → blend that foot's IK weight to 0 **and** apply a small **additive/procedural tuck** (pull the foot toward the body/wall) so it reads as dangling/reaching, not frozen over open air. IK-weight-0 alone isn't enough — the FK pose is the braced "planted on air" pose (image 4); the tuck is the half that actually kills the artifact.
-- The tuck is cheap (a procedural offset, not a full solve), so it's the first actuator to wire on top of the probe — before the full two-bone plant IK.
-- This covers **single-foot** misses; a whole-lower-body void (both feet `bHanging`) is caught earlier by the **gross hang** (dead-hang upper body), not by FK-fallback.
+![Dead hang: side view, the shoulder swings in toward the wall and sinks to the bottom of the arm's limit, stopping at the shoulder clearance; front view, the body moves to the lowest spot inside both arms' limits](images/dead-hang.svg)
+
+### When
+- Both feet hanging, no input for `DeadHangDelaySeconds`, and **both hands holding** (pinned, landed, at full weight).
+- `DeadHangAlpha` eases in at `DeadHangBlendInSpeed` and out at `DeadHangBlendOutSpeed` (faster, so input pulls the body back up promptly). It's published for the AnimBP / rig.
+- **The hands, from the moment the full hang goes idle:**
+  - a gripping hand keeps its grip;
+  - a hand caught mid-swing goes back to its **last grip** (a hold it really had), not the idle clip's grip;
+  - the idle retreat is off: the full hang is its own kind of retreat.
+
+### Where the body goes
+- **Every arm within its limit = a ball around each hand.** The body offset `T` must keep each shoulder inside the ball of radius `L` around its hand pin.
+  - `L` = the hand's leash limit at `DeadHangLeashMaxMidAngle` (164°, ~16° of elbow bend, ~99% of the reach; see [Reach limits are angles](limb-ik.md#reach-limits-are-angles)).
+  - The span is measured exactly as the leash measures it: shoulder to the pin pushed out by the lip standoff.
+- **The wall:** the shoulders stay `DeadHangShoulderClearance` in front of the face the hands are on, so the chest rests against it instead of entering it.
+- **The lowest such `T` wins:** the body swings in under the hands and sinks until an arm straightens, which is where a hanging body settles.
+  - It also slides sideways, often until **both** arms reach their limits. It then hangs under the higher hand, with the other arm angling across.
+  - When the lowest spot is one ball's bottom inside the other, the second arm stays a little short. There's no chest roll yet.
+- **Solve:** closed form. The lowest point of two balls and a half-space is one of a few candidates: each ball's bottom, the bottom of the circle where the two spheres meet, the bottom of each sphere's circle on the wall plane, or where the spheres' circle crosses the plane. All are tried; the lowest that satisfies every limit wins (`LowestInTwoBallsAndHalfSpace`).
+- **Why not straight down:** the climb pose holds the shoulders ~50 cm out from the hands and only ~15 cm below them. On their own vertical line they're already at the limit, so a straight drop found 0 cm.
+
+### How it's applied
+- **Presentation only:** `T × DeadHangAlpha` is added to `ClimbBodyShift`, the rig's existing pelvis offset. The capsule and the coverage grid never move, so detection and the camera are unaffected.
+- **No feedback:** the solve reads last frame's shoulders with last frame's whole published shift taken back off, so it doesn't compound. While held, `T` follows the solve smoothly (the pose breathes).
+- **One limit, raised:** while the dead hang holds a hand, its leash limit eases from `LimbLeashMaxMidAngle` toward `DeadHangLeashMaxMidAngle`, so the leash, the pins and the warp all read the raised limit.
+- **The leash and the reach cap leave held hands alone:** the solve already keeps the arms within their limit, and re-checking against the lowered shoulder would creep the holds down the wall.
+- **The weight shift is off in a full hang:** shifting the body toward the hands would read as a pull-up.
+
+### Settings (`Mover|Climbing|DeadHang`)
+| Setting | Default | Meaning |
+|---|---|---|
+| `bDeadHang` | on | Off = no dead hang, and the idle retreat runs in a full hang |
+| `DeadHangDelaySeconds` | 0.3 s | Idle time in the full hang before the body sinks |
+| `DeadHangBlendInSpeed` / `OutSpeed` | 4 / 10 /s | `DeadHangAlpha` ease (exponential: ~95% in 3/speed s) |
+| `DeadHangLeashMaxMidAngle` | 164° | The hands' leash while hanging (180° = straight) |
+| `DeadHangShoulderClearance` | 15 cm | Shoulders in front of the wall |
+
+Also in `Mover|Climbing|FootIK`: `FootHangBlendSpeed` (10 /s), the hanging foot's release, `HangAlpha` and `WarpWeight`.
+
+### Debug (`game.climbing.DebugDraw`)
+- **Orange** line + sphere from the capsule centre = the body offset (the weight shift's style; it's off in a full hang).
+- Held hands draw their **green** pin sphere.
+- Log: `[ClimbDeadHang] hanging | X cm down, Y toward the wall, Z sideways | LH: span a -> b cm of reach R (limit L) | RH: …`, then `released`; `LH/RH was mid-swing - back to its last grip`.
+
+### Limits & next
+- No chest roll: when the lowest spot can't straighten both arms, the arm to the lower hand stays short.
+- The body doesn't swing in under an overhanging ledge: the clearance is measured against the face the hands are on (by choice; not needed).
+- Next ideas: a shoulder shrug and head tilt driven by `DeadHangAlpha` (rig / AnimBP), a pendulum sway about the grip line, and leg dangle physics (AnimDynamics or a rigid-body node on the leg chains).
+
+## Hang anim recipe (AnimBP)
+- **Upper body by motion, not geometry:** inside the lower-body hang blend,
+  - **idle** = arms extended. The procedural dead hang now straightens the climb idle's arms on its own, so the dead-hang idle clip is optional.
+  - **moving** = the climb move blendspace's upper body ⊕ dangling legs, with the arms bent into the pull.
+  - Blend by the speed fraction: `HangPose = Blend(hang_idle, climb_move ⊕ dangle_legs, GetClimbMoveSpeedFraction())`, then `Blend(braced, HangPose, smoothed IsLowerBodyHanging())`.
+- **Per-leg hang** layers come before the gross hang, switched per foot (or blended by that foot pin's `HangAlpha`). The gross hang's mask can include a little torso, so a full hang adds a slight swing.
+- **Why rest vs motion, not wall contact:** a *stationary* bent-arm mid-pull is the uncanny pose; a moving one reads as effort. A torso-support "full-hang" state was tried and rejected.
+
+## Hang move (parked experiments)
+- The pack has only **idle + horizontal (L/R)** hang moves. Tried for 8 directions:
+  - 2 real clips + a braced upper body for the other 6: seams, and the braced upper body is the off pose.
+  - A 1D blendspace of L/R: the centre (two sideways clips averaged) splays; the idle clip at the centre fixes it.
+  - A 2D blendspace (hang row at Y = 0, braced climb at Y = ±1): reads better, but the half-pull shortens the vertical stride.
+- **Root finding:** a vertical hang pull can't be made from horizontal clips. That's missing content, not blend setup, and 8-directional hang clips essentially don't exist off the shelf.
+- **Shipping:** braced-climb upper body + hanging lower body. The hang covers idle, horizontal shimmy and down; vertical-up resolves to braced (the feet find footing) or to a mantle.
+
+## Procedural tuck (planned)
+- A single foot over a void (no gross hang) still plays the climb clip's leg in the air.
+- Plan: on `bHanging`, apply a small procedural tuck (pull the foot toward the body / wall) on top of the IK release, so it reads as dangling rather than standing on air.

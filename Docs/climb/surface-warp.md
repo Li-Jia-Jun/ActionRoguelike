@@ -48,11 +48,11 @@ Both sample the wall in front of the climber, and the grid's area sits inside th
 - **Possible merge, not planned:** while climbing, the gates and the plane could come from the map cells inside the grid's footprint, leaving the grid for entry only. That saves 15 traces a tick, but adds a frame loop and needs the gates retuned in surface distances.
 
 ### How it's marched (`FClimbSurfaceMap::Build`)
-- **Start cell:** the cell nearest the body is traced straight into the wall along `−Normal`.
-  - The trace runs from `FrontReach` in front of the plane to `BackReach` behind it.
-  - A hit counts only if it's a wall that faces the climber (normal · plane normal > 0.3).
-  - On a miss, up to 8 nearby cells are tried, preferring ones **above** the body (a dead hang under a lip).
-  - The start cell keeps its plane `(u, v)` as its `(s, t)`.
+- **Start cell, anchored on known wall:** the component passes the coverage grid's valid hit nearest the body, wall the climb confirmed this tick.
+  - The grid shifts by at most half a cell so one cell sits exactly on that hit, and its trace runs through it. So the start finds the wall wherever the climb did: up at the hands in a full hang, or on a lip face thinner than a row.
+  - The trace runs along `−Normal`, from `FrontReach` in front of the plane to `BackReach` behind it, and counts only on a wall facing the climber (normal · plane normal > 0.3).
+  - **Fallback** (no valid hit, or its trace misses): up to 8 cells nearest the body, preferring ones above it.
+  - The start cell keeps its plane `(u, v)` as its `(s, t)`, and is published as `StartCell`.
 - **Order:** the start row is marched left and right, then every column up and down from it. Then a sideways fill pass covers columns whose start-row cell was a hole.
 - **Axes on the surface:** at each cell, `Right` and `Up` are turned by the minimal rotation from the plane normal to the cell's normal (`TangentsAt`). Around a vertical cylinder, `Right` wraps around it and `Up` stays up.
 - **One step** (length `L` = one cell spacing):
@@ -76,10 +76,12 @@ Both sample the wall in front of the climber, and the grid's area sits inside th
   - bilinear over the four surrounding cells;
   - a missing corner is extended from the valid ones along their tangents, so a point next to a hole stays at its `(s, t)`;
   - past the grid it carries on flat along the edge's tangent;
-  - `coverage` = the valid share of the weight (fade a correction by it);
+  - `coverage` = how much real surface is around. Valid cells count, and so do one-cell holes the march stepped over. It's 1 on the wall, falling to 0 one cell past the last valid cell;
+  - **on the surface** = coverage ≥ 0.5 (`IsOnSurface`): the wall's edge is taken halfway between the last valid cell and the first empty one;
   - false only with no valid corner.
+- `FindSurface(s, t)` returns the point itself when it's on the surface. Otherwise it returns the nearest on-surface spot within `SnapRadius` (a ring of directions, refined) and its distance. None = a void.
 - `Locate(world)` returns the `(s, t)` of the surface point nearest a world point: the nearest cell, then refined on the tangent plane. Use it for points **on** the surface (pins). `ToUV` is only for the clip's flat pose.
-- **Reach searches.** A spot = the surface at `(s, t)` plus a height along its normal. It qualifies when it has surface and is within reach of a root.
+- **Reach searches.** A spot = the surface at `(s, t)` plus a height along its normal. It qualifies when it's on the surface and within reach of a root.
   - `FindNearestInReach`: any direction (a ring of 16, then refined). Used by the warp's reach rule and the leash fallback.
   - `FindAlongLineInReach`: only along one line, either way. Used by the leash's drag along the clip's line.
 - Code: `RogueClimbSurfaceMap.h/.cpp`, a plain struct with no component dependency.
@@ -102,6 +104,18 @@ Both sample the wall in front of the climber, and the grid's area sits inside th
 - **Rotation:** the hand / foot also turns by the minimal rotation from `N` to `n`, on top of the clip's rotation.
 - **During the swing:** `u, v, h` come from the clip every frame, so the lift, arc and set-down keep the clip's timing and height, measured from the curve.
 
+### Past the wall's edge: snap, then fade
+- **On the surface:** warped fully.
+- **Past the edge:** moved onto the nearest surface within `SnapRadius` (`ClimbSurfaceMapSnapCells`, 1 cell ≈ 24 cm). It's warped fully up to half that radius, then blended back toward the clip's flat pose as that surface gets farther:
+
+```
+weight = 1 − smoothstep(½·SnapRadius, SnapRadius, distance to the surface)
+warped = lerp(flat, warped, weight)        (the rotation the same way)
+```
+
+- **Beyond the radius** (a foot dangling over a void): not warped at all, so the clip's or hang anim's pose stays.
+- *Why:* the reach rule used to hunt a whole leg-length for surface. A dangling foot was dragged up to the wall and its knee folded: the hang cramp.
+
 ## The limb
 
 ![One limb, top view: the shoulder stays fixed, the hand is warped and turned, the elbow is solved with the same bone lengths; the reach rule slides an out-of-reach hand back along the surface](images/surface-warp-limb.svg)
@@ -121,21 +135,23 @@ Both sample the wall in front of the climber, and the grid's area sits inside th
 - **One limit for everything:** the component's leash limit, published per limb on `FClimbLimbPin::Reach`. The leash and the pins use the same number (see [Stopping well](idle-retreat.md), layer 5).
   - It's measured to the **contact point** (palm socket / ball): `Reach.ContactBone` + `Reach.ContactOffset`.
   - If the clip's own distance is farther, it's kept. Only distance the warp adds is undone, so a flat wall is never pulled in.
-- A warped contact past the limit, or over a hole, moves to the **nearest** spot on the map that has surface and is in reach, keeping its clearance.
+- A warped contact past the limit moves to the **nearest on-surface spot in reach**, keeping its clearance.
+  - The search starts from the snapped spot and only crosses surface: it undoes distance the warp added and never hunts for surface. Finding surface is the snap's job, within `SnapRadius`.
   - The nearest spot, not "straight toward the shoulder": that would also pull a hold above the shoulder **down** when the extra distance came from a sideways curve.
-- If nothing qualifies, the plain warp is used and the limb straightens toward it.
+- If nothing qualifies, the snapped spot is used and the limb straightens toward it.
 
 ## Pins and leash through the map
 - **Pins:** each baked hold is warped the same way (`ResolvePlantTarget`), then confirmed by a trace along the **local** normal.
-  - Reach limit = max(the leash ratio × the limb's reach, the clip's own hold distance).
+  - Reach limit = max(the leash limit - the span at `LimbLeashMaxMidAngle` -, the clip's own hold distance).
   - Covers the climb, the idle-retreat grips and clip-switch re-grips, so the warped swing and its pin land close together.
+  - A hold over a void (no surface within the snap radius) keeps the clip's flat spot, and its trace along the plane normal decides.
 - **Leash:** a held pin is found on the map with `Locate`, then dragged along it (see [Stopping well](idle-retreat.md), layer 5).
   - The clip's line has the same `(s, t)` direction everywhere on the map, so a sideways line stays sideways around a cylinder.
 
 ## Rig wiring
 - One **Climb Surface Warp** per limb, with the same `ItemA` / `ItemB` / `EffectorItem` and axes as that limb's Climb Limb IK.
 - `SurfaceMap` ← the component's `ClimbSurfaceMap` (world space; the node converts it with this frame's transform).
-- `Weight` ← `ClimbSurfaceWarpWeight`.
+- `Weight` ← that limb's pin's `WarpWeight`: the climb's warp weight, faded out while that foot hangs ([Hang](hang.md#a-hanging-foot-lets-go)). For hands it equals `ClimbSurfaceWarpWeight`.
 - `Reach` ← that limb's pin's `Reach` (e.g. `LeftHandPin.Reach`).
 - The Climb Limb IK reads the warped pose as its incoming pose: stance 0 = the warped pose, stance 1 = the pin.
 
@@ -148,6 +164,7 @@ Both sample the wall in front of the climber, and the grid's area sits inside th
 | `ClimbSurfaceMapBottom` / `Top` | Component | −110 / +90 cm | Along the surface, the wall's up |
 | `ClimbSurfaceMapFrontReach` / `BackReach` | Component | 40 / 80 cm | Start trace, in front of / behind the plane |
 | `ClimbSurfaceMapMaxTurnPerCell` | Component | 50° | Sharper = an edge or corner: the march stops |
+| `ClimbSurfaceMapSnapCells` | Component | 1 cell | Snap radius past the wall's edge; the warp fades out from half of it |
 | `bPlacePinsThroughSurfaceMap` | Component | on | Warp the pins |
 | `bClimbSurfaceWarp` | Component | on | Off = `ClimbSurfaceWarpWeight` 0 |
 | `ClimbSurfaceWarpBlendSpeed` | Component | 8 /s | Weight ease in / out |
@@ -159,18 +176,19 @@ Both sample the wall in front of the climber, and the grid's area sits inside th
   - **teal** = cells, short normals, the marched wireframe;
   - **orange** / **blue** = a cell's flat-wall spot → the cell, when the cell sits behind / in front of the flat wall (around a curve it also slides sideways);
   - **red** dot = an empty cell, drawn at its flat-wall spot;
-  - **grey** = the grid laid flat on the plane, plus a readout of the gap range;
+  - **grey** = the grid laid flat on the plane, plus a readout of the gap range (`no start cell` when nothing was found);
+  - **white** ring = the start cell;
   - **purple** = a pin's flat-wall hold → its warped spot.
-- Node `DebugSettings`: **cyan** = flat → warped hand / foot; **orange** = the reach rule kicked in. In PIE this needs `ControlRig.EnableDrawInterfaceInGame 1`.
-- Node outputs: `Shift` (cm moved) and `bReachLimited`.
+- Node `DebugSettings`: **cyan** = flat → warped hand / foot; **orange** = the reach rule kicked in; fading toward **grey** as the warp fades past the wall's edge. In PIE this needs `ControlRig.EnableDrawInterfaceInGame 1`.
+- Node outputs: `Shift` (cm moved), `bReachLimited`, and `SurfaceWeight` (1 = on the wall, 0 = over a void, untouched).
 
 ## Limits & next
 - Holds and lips smaller than a cell are invisible to the swing (the pin's trace still finds them).
 - On a doubly curved surface (a sphere) the grid can't keep every spacing exact; rows and columns are exact, diagonals drift.
-- A new start cell (the body's cell becoming a hole) can shift `(s, t)` slightly on a curve.
+- A new start anchor (a different coverage hit) can shift `(s, t)` slightly on a curve. The grid itself sits up to half a cell off its nominal spot to line up with the anchor.
 - Corners stay with the corner-turn system.
 - While the weight fades in / out, the clearance is a blend.
-- Keep `LimbReachSoftStart` ≥ `LimbReachLeashRatio`, or the reach cap bends held limbs toward the shoulder.
+- Keep `LimbReachSoftStartMidAngle` ≥ `LimbLeashMaxMidAngle`, or the reach cap bends held limbs toward the shoulder.
 - Holds land closer to the body on convex walls, so the body can outpace a planted limb. The leash and re-grip handle it; a curvature-aware stride is the next lever.
 - **Optional:** give the [limb solver](limb-ik.md#next)'s wall check the real surface instead of the flat dominant plane.
   - Only worth it if knees / elbows clip into concave or bumpy walls, or splay near a cylinder's sides.
