@@ -57,6 +57,12 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Climb", meta = (ClampMin = "0.0"))
 	float DistanceScale = 1.0f;
 
+	// Also stamps a CONSTANT 1 curve of this name on the clip - the "this is a move clip" marker. Its blended value tells the
+	// mover component how much of the pose is move clips, so it can blend the clips' speeds instead of differencing the blended
+	// distance (see ClimbMoveWeightCurveName). Bake it on every MOVE clip only - never on the idle. None = skip it.
+	UPROPERTY(EditAnywhere, Category = "Climb")
+	FName MoveWeightCurveName = FName("ClimbMoveWeight");
+
 	virtual void OnApply_Implementation(UAnimSequence* Animation) override;
 	virtual void OnRevert_Implementation(UAnimSequence* Animation) override;
 };

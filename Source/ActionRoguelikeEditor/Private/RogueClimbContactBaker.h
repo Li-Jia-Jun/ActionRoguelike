@@ -95,6 +95,11 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Climb")
 	FName PhaseCurveName = FName("ClimbPhase");
 
+	// Stamp the phase curve. Turn OFF for the IDLE clip: only move clips may carry it once they carry ClimbMoveWeight (the
+	// component divides one by the other for the clean move phase). Off also removes an existing one (apply reverts first).
+	UPROPERTY(EditAnywhere, Category = "Climb")
+	bool bStampPhaseCurve = true;
+
 	virtual void OnApply_Implementation(UAnimSequence* Animation) override;
 	virtual void OnRevert_Implementation(UAnimSequence* Animation) override;
 };

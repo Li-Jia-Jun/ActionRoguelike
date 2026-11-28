@@ -125,19 +125,35 @@ void URogueClimbDistanceBaker::OnApply_Implementation(UAnimSequence* Animation)
 			Accum * DistanceScale, TargetLength, DistanceScale);
 	}
 
+	// The move-clip marker: a constant 1 over the whole clip (two keys). Blended, it reads how much of the pose is move clips.
+	if (!MoveWeightCurveName.IsNone())
+	{
+		UAnimationBlueprintLibrary::AddCurve(Animation, MoveWeightCurveName, ERawCurveTrackTypes::RCT_Float);
+		UAnimationBlueprintLibrary::AddFloatCurveKey(Animation, MoveWeightCurveName, 0.0f, 1.0f);
+		UAnimationBlueprintLibrary::AddFloatCurveKey(Animation, MoveWeightCurveName, static_cast<float>(TargetLength), 1.0f);
+	}
+
 	Animation->MarkPackageDirty();
 }
 
 void URogueClimbDistanceBaker::OnRevert_Implementation(UAnimSequence* Animation)
 {
-	if (!Animation || DistanceCurveName.IsNone())
+	if (!Animation)
 	{
 		return;
 	}
 
-	if (UAnimationBlueprintLibrary::DoesCurveExist(Animation, DistanceCurveName, ERawCurveTrackTypes::RCT_Float))
+	bool bChanged = false;
+	for (const FName CurveName : { DistanceCurveName, MoveWeightCurveName })
 	{
-		UAnimationBlueprintLibrary::RemoveCurve(Animation, DistanceCurveName);
+		if (!CurveName.IsNone() && UAnimationBlueprintLibrary::DoesCurveExist(Animation, CurveName, ERawCurveTrackTypes::RCT_Float))
+		{
+			UAnimationBlueprintLibrary::RemoveCurve(Animation, CurveName);
+			bChanged = true;
+		}
+	}
+	if (bChanged)
+	{
 		Animation->MarkPackageDirty();
 	}
 }

@@ -13,8 +13,8 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 | [Hang](hang.md) | hang states, a hanging foot letting go, the procedural dead hang, the hang anim recipe, hang-move experiments, the planned tuck |
 | [Limb IK](limb-ik.md) | pins (where + how much: predictive placement, IK follow, corner pins, foot probes) and the Climb Limb IK swivel solver |
 | [Stopping well: the idle retreat](idle-retreat.md) | bad-segment skip, sequenced retreat, re-grip swing, weight shift, reach leash + cap, clip-switch blend |
-| [Climb locomotion](climb-locomotion.md) | the body follows the clip: the ClimbDistance curve, round → square input, scalar vs full root motion |
-| [Mantle up & down](mantle.md) | the shared skeleton, the top-out probe + lip scan + steep tilts, the always-succeed mantle down, the retarget fix, the end-pose seam |
+| [Climb locomotion](climb-locomotion.md) | the body follows the clip: the ClimbDistance curve, speed blending (the math), the 8-direction input settle, the ring-walk blendspace input, round → square, scalar vs full root motion |
+| [Mantle up & down](mantle.md) | the shared skeleton, the top-out probe + lip scan + steep tilts, the always-succeed mantle down, the retarget fix, the start- and end-pose seams |
 | [Corner turns](corner-turns.md) | the corner probe, the input-driven turn, the custom playhead warp |
 
 ## Architecture
@@ -30,6 +30,7 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 - All three share one **skeleton**: grid boundary flag → directed probe finds the target transform → pick clip (chooser or Pose Search) → Motion Warp to target → play as an `AnimRootMotionLayeredMove` (input locked, lip collision relaxed) → hand off to climb/walk.
 - **Mantle:** top rows miss → up-and-over probe finds lip + landing → warp + root motion up and over.
 - **Corner turns:** a side column misses → side probe classifies **inner** (concave, perpendicular wall also hits) vs **outer** (convex, face wraps away) → matching clip warped to the new face → resume climb on the new dominant normal.
+- **Hand-offs fade every published signal.** When a traversal's montage takes over the pose, the component's outputs for the old pose (the blendspace input, the limb IK weights, the weight shift, the flags the AnimBP reads) must stay continuous until the montage is fully in: fade them at its blend-in rate or freeze them. A step in any of them pops, because the montage is still near weight 0 when it happens. See [Mantle: start pose](mantle.md#start-pose-climb--montage).
 - Reference: UE5 **Game Animation Sample** traversal system (chooser + Motion Warping), not a BOTW tutorial.
 
 ### Mode tags — `Mover.Climb.*`
@@ -135,23 +136,18 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 | Climb Limb IK | swivel circle green = allowed, red = blocked · white = chosen spoke · yellow spoke = the preferred one, when moved off it · yellow line = the clamped part of the target · grey = colliders |
 | Climb Surface Warp | cyan = flat → warped hand / foot · orange = the reach rule moved it · fades toward grey as the warp fades past the wall's edge · teal points = the map (`bDrawSurfaceMap`) |
 
-## Status & roadmap
-
-**Done**
-1. **Sustained climb** — detection sweep → 3×5 coverage grid → dominant-plane orient; custom `URogueClimbMode` + contextual entry/exit transition.
-2. **Climb anim sync** — 8-dir blendspace, distance-curve speed (body follows the anim via per-clip `ClimbDistance`, baked from the root-motion siblings), round→square input remap.
-3. **Mantle top-out** — first authored traversal: two-phase motion-warped root-motion montage → Walking; established the reusable traversal skeleton.
-
-**Next — big milestones, roughly ordered**
-4. **Lower-body hang blend** — *C++/detection done* (gross `IsLowerBodyHanging()` now = BOTH feet without a foothold, from the per-foot probes; hand-purchase gate replaced the coverage ratio; `CanMoveWhileClimbing()` locks traversal to a single handhold; `GetClimbMoveSpeedFraction()` gated to 0 when locked). **Remaining (AnimBP):** `FInterpTo` the hang bool into an alpha, then blend per the [*Hang anim recipe*](hang.md) — `Blend(braced, Blend(hang_idle, climb_move ⊕ dangle_legs, speedFraction), hangAlpha)` — plus a subtle dead-hang sway. **Procedural dead hang done** ([Hang](hang.md#dead-hang-procedural)): a full hang at idle lowers the body from the pinned hands to the lowest spot inside both arms' limits; a hanging foot lets go of its IK and warp.
-5. **Per-foot / per-hand IK (Control Rig)** — *done and in use*: predictive placement for the sustained climb (offline contact baker + `ClimbPhase`, destination-clip stance weight, approach→lock, one-rate IK follow), the full stop/release handling ([Stopping well](idle-retreat.md) — bad-segment skip, staged contralateral retreat, Bézier swing + peel, weight shift with hip-in and chest, reach leash + reach cap, clip-switch blend), and reactive two-face pins for corner turns; the Control Rig consumes `Weight` + `LocalLocation`/`LocalNormal` and `ClimbBodyShift` / `ClimbChestRotation`. Full design in [Limb IK](limb-ik.md) and [Stopping well: the idle retreat](idle-retreat.md). **Solver:** the **Climb Limb IK** node (swivel search: FK-hinge reference, fold/reach range, wall + body colliders, side hysteresis, swivel speed cap) replaces Basic IK on all four limbs - in use; see [Limb IK](limb-ik.md#part-2--solver-how-the-limb-bends). **Remaining:** that section's *Next* ((optional) world blockers, one-source body colliders, the reachability-aware leash + drag budget); the per-foot **procedural tuck** on `bHanging`. (Sync markers for phase-aligned in-between blends are deferred: climbing is 8-directional for now, so the blendspace sits on one clip except while changing direction.)
-6. **Corner turns** — *C++ done*: probe + debug draw and the input-driven turn ([Corner turns](corner-turns.md): stick-driven playhead, settle-to-rest, deterministic per-strike warp onto Mid/End, plane seeding). **Remaining:** clip setup (root yaw check, Force Root Lock, `CornerRest` notify, assign the 4 clips), AnimBP corner state (Sequence Evaluator + hang-legs layer + masked breathing additive), then in-editor tuning (commit fractions, Mid/End offsets via the silver ghosts).
-7. **Climb feel polish** — wall-distance vs into-wall bias; **edge-clamp** (don't walk off a side edge — a cheap safety add-on).
-8. **Uneven surfaces** — climb across surface intersections / non-planar geometry.
-
-**Later polish** — ledge shimmy; stamina + UI.
 
 ## TODO
+
+- Climbing + Combat
+
+  - GAS stamina
+
+  - Mantle takedown (on moving platform): grab ankle (IK), Enemy fall clip + Ragdoll takeover
+ 
+  - On hit loose grip (L+R)
+
+  - Warp settings into UDAtaAsset for designers to tweak
 
 - Sync markers for diagnoal blends
 
@@ -171,12 +167,4 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 
 - Async probe.
 
-- Climb stamina via GAS.
-
-- Custom anim graph nodes for better performance?
-
 - Camera zooming out when climbing.                     
-
-- Precise mantle up (use hand pos as probe)?
-
-- Mantle down — **C++ implemented & compiling** (`URogueMantleDownMode` / `URogueMantleDownTransition` / `RefreshMantleDownProbe` / `FRogueTraversalInputs`). Remaining: montage + warp windows, `IA_MantleDown` + F binding, tilt event tag, and in-editor validation. See [Mantle up & down](mantle.md#mantle-down).

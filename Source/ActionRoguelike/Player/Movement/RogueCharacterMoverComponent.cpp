@@ -283,6 +283,35 @@ namespace
 		const FVector Intent = Comp.GetMovementIntent(); // world-space, magnitude 0-1
 		return FVector2D(FVector::DotProduct(Intent, WallUp), FVector::DotProduct(Intent, WallRight));
 	}
+
+	// A clip's curve at a time (seconds) - the non-deprecated extract-context read.
+	float EvaluateClipCurve(const UAnimSequence& Clip, FName CurveName, double Time)
+	{
+		const FAnimExtractContext Context(Time);
+		return Clip.EvaluateCurveData(CurveName, Context);
+	}
+
+	// Signed angle (deg) that turns A onto B in the intent plane, and a 2D rotation by an angle - the same handedness.
+	double SignedAngleDegrees(const FVector2D& A, const FVector2D& B)
+	{
+		return FMath::RadiansToDegrees(FMath::Atan2(A.X * B.Y - A.Y * B.X, FVector2D::DotProduct(A, B)));
+	}
+
+	// Which of the 8 climb directions (45 degrees each, 0 = up, counting toward right) a stick input points along (X = up the
+	// wall, Y = right) - the nearest one, so each covers +-22.5 degrees around its axis or diagonal.
+	int32 ClimbDirection8(const FVector& Input)
+	{
+		const double Degrees = FMath::RadiansToDegrees(FMath::Atan2(Input.Y, Input.X));
+		return ((FMath::RoundToInt(Degrees / 45.0) % 8) + 8) % 8;
+	}
+
+	FVector2D Rotate2D(const FVector2D& V, double Degrees)
+	{
+		double Sin = 0.0;
+		double Cos = 1.0;
+		FMath::SinCos(&Sin, &Cos, FMath::DegreesToRadians(Degrees));
+		return FVector2D(V.X * Cos - V.Y * Sin, V.X * Sin + V.Y * Cos);
+	}
 }
 
 FVector2D URogueCharacterMoverComponent::GetClimbMoveIntent() const
@@ -309,6 +338,98 @@ float URogueCharacterMoverComponent::GetClimbMoveSpeedFraction() const
 	return FMath::Min(1.0f, ComputeRoundClimbWallIntent(*this).Size());
 }
 
+void URogueCharacterMoverComponent::RefreshClimbBlendInput()
+{
+	const float Dt = LastPreSimDeltaSeconds;
+
+	// Off the climb: ease to the centre (idle) like a release, keeping the last direction. The blendspace has no smoothing of
+	// its own any more, so snapping here jumped the climb pose to idle while it was still crossfading out under a mantle.
+	if (!IsClimbing())
+	{
+		bClimbBlendReversing = false;
+		ClimbBlendPush = (ClimbIdleBlendSpeed > 0.0f && Dt > 0.0f) ? FMath::FInterpTo(ClimbBlendPush, 0.0f, Dt, ClimbIdleBlendSpeed) : 0.0f;
+		if (ClimbBlendPush <= 0.01f)
+		{
+			ClimbBlendPush = 0.0f;
+		}
+		ClimbBlendInput = CircleToSquare(ClimbBlendDir * ClimbBlendPush);
+		return;
+	}
+
+	constexpr float RestPush = 0.05f; // this close to the centre, the direction can change without turning through anything
+
+	// The target in POLAR terms: a direction (round, unit) and a push (0..1). No real push = no direction to head for.
+	const FVector2D Round = ComputeRoundClimbWallIntent(*this);
+	const float TargetPush = FMath::Min(1.0f, static_cast<float>(Round.Size()));
+	const bool bHasDirection = TargetPush > FootPlantIdleInputDeadzone;
+
+	if (bHasDirection)
+	{
+		const FVector2D TargetDir = Round.GetSafeNormal();
+		if (ClimbBlendPush <= RestPush)
+		{
+			// At (or back at) the centre: take the new direction straight away - nothing to turn through.
+			ClimbBlendDir = TargetDir;
+			bClimbBlendReversing = false;
+		}
+		else
+		{
+			const double Turn = SignedAngleDegrees(ClimbBlendDir, TargetDir);
+			if (FMath::Abs(Turn) > ClimbStopAndGoAngle)
+			{
+				bClimbBlendReversing = true; // too big to turn: go through the centre instead
+			}
+			if (!bClimbBlendReversing)
+			{
+				// Turn the shorter way, at most ClimbDirectionBlendSpeed: the input walks the edge of the square, crossfading
+				// neighbouring clips one after another.
+				const double MaxStep = (ClimbDirectionBlendSpeed > 0.0f && Dt > 0.0f) ? ClimbDirectionBlendSpeed * Dt : 360.0;
+				ClimbBlendDir = Rotate2D(ClimbBlendDir, FMath::Clamp(Turn, -MaxStep, MaxStep)).GetSafeNormal();
+			}
+		}
+	}
+
+	// The push: toward the stick's - or to the centre while released or while a reversal passes through it.
+	const float PushTarget = (bHasDirection && !bClimbBlendReversing) ? TargetPush : 0.0f;
+	ClimbBlendPush = (ClimbIdleBlendSpeed > 0.0f && Dt > 0.0f)
+		? FMath::FInterpTo(ClimbBlendPush, PushTarget, Dt, ClimbIdleBlendSpeed)
+		: PushTarget;
+	if (bClimbBlendReversing && ClimbBlendPush <= RestPush)
+	{
+		bClimbBlendReversing = false; // reached the centre: the next tick takes the new direction and grows again
+	}
+
+	ClimbBlendInput = CircleToSquare(ClimbBlendDir * ClimbBlendPush);
+}
+
+bool URogueCharacterMoverComponent::GetClimbMovePhase(float& OutPhase01) const
+{
+	OutPhase01 = 0.0f;
+	float Raw = 0.0f;
+	if (!GetStanceCurveValue(ClimbPhaseCurveName, Raw))
+	{
+		return false;
+	}
+	float Presence = 0.0f;
+	if (GetStanceCurveValue(ClimbMoveWeightCurveName, Presence) && Presence > 0.02f)
+	{
+		// Blended ClimbPhase = presence x the move phase, as long as nothing but the move clips carries ClimbPhase - so it can
+		// never exceed the presence. If it does, the idle clip still has ClimbPhase: use the raw value and say so (once).
+		if (Raw <= Presence + 0.02f)
+		{
+			Raw /= Presence;
+		}
+		else if (!bWarnedClimbPhaseOnIdle)
+		{
+			bWarnedClimbPhaseOnIdle = true;
+			UE_LOG(LogTemp, Warning, TEXT("[ClimbSpeed] '%s' reads above '%s' - the idle clip still carries '%s'. Remove it there (the move phase is diluted otherwise)."),
+				*ClimbPhaseCurveName.ToString(), *ClimbMoveWeightCurveName.ToString(), *ClimbPhaseCurveName.ToString());
+		}
+	}
+	OutPhase01 = FMath::Clamp(Raw, 0.0f, 1.0f);
+	return true;
+}
+
 void URogueCharacterMoverComponent::HandlePreSimulationTick(const FMoverTimeStep& TimeStep, const FMoverInputCmdContext& InputCmd)
 {
 	// Sim time + step duration: the per-foot hang-flip debounce uses the time, the idle pin-weight ramp uses the step
@@ -322,7 +443,8 @@ void URogueCharacterMoverComponent::HandlePreSimulationTick(const FMoverTimeStep
 	SweepAndStoreWallHits();
 	RefreshClimbSurfaceInfo();
 	RefreshClimbSurfaceMap();     // the wall around the climber marched over the surface (needs this tick's dominant plane)
-	RefreshClimbDistanceSpeed(); // along-wall speed from the authored ClimbDistance curve
+	RefreshClimbBlendInput();    // the blendspace input, eased in polar terms (GetClimbBlendInput)
+	RefreshClimbDistanceSpeed(); // along-wall speed from the clips' ClimbDistance (speed blending)
 	RefreshFootProbes();   // per-foot foothold probes + the both-feet gross-hang flag (self-gates on IsClimbing)
 	RefreshLimbPins();     // per-limb world-locked plant/grip pins for the Control Rig (predictive climb, reactive corner)
 	RefreshCornerProbes(); // left/right inner/outer corner detection + turn transforms (self-gates on IsClimbing)
@@ -637,12 +759,97 @@ void URogueCharacterMoverComponent::RefreshClimbDistanceSpeed()
 	{
 		bClimbDistanceSpeedValid = false;
 		bHasClimbDistancePrev = false;
+		bHasClimbMovePhasePrev = false;
 		ClimbDistanceStride = 0.0f;
 		ClimbAlongWallSpeedThisTick = 0.0f;
 		return;
 	}
 
-	// Blended ClimbDistance (cumulative along-wall travel) at the current anim position. Absent -> invalid (solver speed).
+	// The input gate (both paths): the clips drive the body only while the player commands a stride (or a struck strike is
+	// finishing - the commit latch keeps the push up). Idle -> invalid, so the climb mode's solver brakes the body to a stop.
+	const bool bCommanding = GetClimbMoveSpeedFraction() > FootPlantIdleInputDeadzone;
+
+	// SPEED BLENDING - the move clips carry ClimbMoveWeight. The pose blends the clips, so the body blends their SPEEDS: each
+	// clip's own ClimbDistance advance between last tick's and this tick's move phase, weighted as the pose weights it:
+	//     advance = presence x sum( w_i x (D_i(p x L_i) - D_i(p_prev x L_i)) ) / sum(w_i)        (move clips only)
+	// presence = the blended ClimbMoveWeight = how much of the pose is move clips (the centre idle and the idle state carry
+	// none); w_i = the blendspace's weights for the input it's fed (GetClimbBlendInput - stateless with its own smoothing off);
+	// p = the clean move phase (all samples share one normalized time). Root-motion style: a weight changing never adds or
+	// removes distance - differencing the BLENDED curve did (d(wD)/dt = wD' + Dw': a re-press surged, a turn hitched).
+	float Presence = 0.0f;
+	if (ClimbBlendSpace && GetStanceCurveValue(ClimbMoveWeightCurveName, Presence))
+	{
+		bHasClimbDistancePrev = false; // the legacy read isn't in use
+		float Phase = 0.0f;
+		if (Presence <= 0.02f || !GetClimbMovePhase(Phase))
+		{
+			// No move clip in the pose (the idle state) - nothing moves the body; re-seed when the move pose returns.
+			bHasClimbMovePhasePrev = false;
+			ClimbAlongWallSpeedThisTick = 0.0f;
+			bClimbDistanceSpeedValid = false;
+			return;
+		}
+		if (!bHasClimbMovePhasePrev)
+		{
+			ClimbMovePhasePrev = Phase;
+			bHasClimbMovePhasePrev = true;
+			ClimbAlongWallSpeedThisTick = 0.0f;
+			bClimbDistanceSpeedValid = bCommanding;
+			return;
+		}
+
+		// The phase step: forward, or across the loop seam (a drop of more than half a cycle in one tick). A small backward
+		// step (blend noise) is no advance.
+		const float From = ClimbMovePhasePrev;
+		float To = Phase;
+		ClimbMovePhasePrev = Phase;
+		bool bWrapped = false;
+		if (To < From)
+		{
+			if (From - To > 0.5f)
+			{
+				bWrapped = true;
+			}
+			else
+			{
+				To = From;
+			}
+		}
+
+		double AdvanceSum = 0.0;
+		double WeightSum = 0.0;
+		TArray<FBlendSampleData> Samples;
+		if (ClimbBlendSpace->GetSamplesFromBlendInput(FVector(ClimbBlendInput.Y, ClimbBlendInput.X, 0.0), Samples,
+			ClimbBlendInputTriangulationCache, /*bCombineAnimations*/ true))
+		{
+			for (const FBlendSampleData& Sample : Samples)
+			{
+				const UAnimSequence* Clip = Sample.Animation;
+				const double Weight = Sample.GetClampedWeight();
+				if (!Clip || Weight <= UE_KINDA_SMALL_NUMBER || !Clip->HasCurveData(ClimbDistanceCurveName, /*bForceUseRawData*/ false))
+				{
+					continue; // the centre idle (no ClimbDistance) moves nothing
+				}
+				const double Length = Clip->GetPlayLength();
+				auto D = [&](double Time) { return static_cast<double>(EvaluateClipCurve(*Clip, ClimbDistanceCurveName, Time)); };
+				const double Advance = bWrapped
+					? (D(Length) - D(From * Length)) + (D(To * Length) - D(0.0))
+					: D(To * Length) - D(From * Length);
+				AdvanceSum += Weight * FMath::Max(0.0, Advance);
+				WeightSum += Weight;
+			}
+		}
+		const double Advance = (WeightSum > UE_KINDA_SMALL_NUMBER) ? Presence * AdvanceSum / WeightSum : 0.0;
+
+		ClimbAlongWallSpeedThisTick = (bCommanding && LastPreSimDeltaSeconds > 0.0f)
+			? static_cast<float>(Advance / LastPreSimDeltaSeconds) : 0.0f;
+		bClimbDistanceSpeedValid = bCommanding;
+		return;
+	}
+	bHasClimbMovePhasePrev = false;
+
+	// LEGACY (no ClimbMoveWeight on the clips): the blended ClimbDistance (cumulative along-wall travel) at the current anim
+	// position, differenced across ticks. Absent -> invalid (solver speed).
 	float DistNow = 0.0f;
 	if (!GetStanceCurveValue(ClimbDistanceCurveName, DistNow))
 	{
@@ -704,23 +911,64 @@ FVector URogueCharacterMoverComponent::ResolveClimbMoveInput(const FVector& RawI
 	{
 		ClimbLastMoveInput = FVector::ZeroVector;
 		bClimbStrikeCommitting = false;
+		ClimbPendingDirection = INDEX_NONE;
 		return RawInput;
 	}
 
-	// Commanding a stride: pass it through and remember it.
+	const bool bDebugLog = CVarClimbingDebugDrawing.GetValueOnGameThread();
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+
+	// Commanding a stride: pass it through and remember it - unless it turns to ANOTHER of the 8 directions, which only counts
+	// once held ClimbDirectionSettleSeconds; until then the last settled input goes on. Releasing two keys on different frames
+	// (up-right -> up -> nothing) is the case: the one-or-two-frame "up" would switch the limbs' destination clip and be
+	// replayed by the strike commit. A press from idle (nothing settled) and staying in the same direction pass at once.
 	if (FVector2D(RawInput.X, RawInput.Y).Size() > FootPlantIdleInputDeadzone)
 	{
-		ClimbLastMoveInput = RawInput;
 		bClimbStrikeCommitting = false;
-		return RawInput;
+		const int32 Direction = ClimbDirection8(RawInput);
+		const bool bHasSettled = !ClimbLastMoveInput.IsNearlyZero();
+		if (!bHasSettled || Direction == ClimbDirection8(ClimbLastMoveInput) || ClimbDirectionSettleSeconds <= 0.0f)
+		{
+			if (ClimbPendingDirection != INDEX_NONE && bDebugLog)
+			{
+				UE_LOG(LogTemp, Log, TEXT("[ClimbInput] ignored a %.0f ms turn to direction %d (back to the settled one)"),
+					(Now - ClimbPendingDirectionSinceSeconds) * 1000.0, ClimbPendingDirection);
+			}
+			ClimbPendingDirection = INDEX_NONE;
+			ClimbLastMoveInput = RawInput;
+			return RawInput;
+		}
+
+		if (Direction != ClimbPendingDirection)
+		{
+			ClimbPendingDirection = Direction;
+			ClimbPendingDirectionSinceSeconds = Now;
+		}
+		if (Now - ClimbPendingDirectionSinceSeconds >= ClimbDirectionSettleSeconds)
+		{
+			ClimbPendingDirection = INDEX_NONE;
+			ClimbLastMoveInput = RawInput;
+			return RawInput;
+		}
+		return ClimbLastMoveInput; // still settling: the last settled input goes on
 	}
 
-	// Released. While the strike in progress is past its commit marker, keep feeding the last stride - the clip, the body
+	// Released: a turn still settling never happened (that was the blip of keys coming up on different frames).
+	if (ClimbPendingDirection != INDEX_NONE)
+	{
+		if (bDebugLog)
+		{
+			UE_LOG(LogTemp, Log, TEXT("[ClimbInput] ignored a %.0f ms turn to direction %d before the release"),
+				(Now - ClimbPendingDirectionSinceSeconds) * 1000.0, ClimbPendingDirection);
+		}
+		ClimbPendingDirection = INDEX_NONE;
+	}
+
+	// While the strike in progress is past its commit marker, keep feeding the last settled stride - the clip, the body
 	// (ClimbDistance) and the limb IK all carry on exactly as if the stick were still held - until the clip crosses that
 	// strike's end marker. Then drop the latch for good (until the next press), so an idle phase can't re-trigger a commit.
 	// The first evaluation after a release logs its decision (debug cvar), so marker placement can be checked per release.
 	const bool bWasCommitting = bClimbStrikeCommitting;
-	const bool bDebugLog = CVarClimbingDebugDrawing.GetValueOnGameThread();
 	bClimbStrikeCommitting = bCommitClimbStrikes && !ClimbLastMoveInput.IsNearlyZero()
 		&& IsPastClimbStrikeCommit(/*bLogDecision*/ bDebugLog && !bWasCommitting);
 	if (!bClimbStrikeCommitting)
@@ -742,7 +990,7 @@ bool URogueCharacterMoverComponent::IsPastClimbStrikeCommit(bool bLogDecision)
 	float DominantWeight = 0.0f;
 	const UAnimSequence* Clip = GetDominantClimbClip(DominantWeight);
 	float Phase01 = 0.0f;
-	if (!Clip || !GetStanceCurveValue(ClimbPhaseCurveName, Phase01))
+	if (!Clip || !GetClimbMovePhase(Phase01))
 	{
 		if (bLogDecision)
 		{
@@ -821,7 +1069,9 @@ void URogueCharacterMoverComponent::RefreshFootProbes()
 	// began, so IsLowerBodyHanging() / the foot flags stay true to the climb through the turn instead of reading "braced".
 	// The probes can't run meaningfully mid-turn anyway (they sweep toward one plane while the body straddles two, from
 	// foot bones the clip is swinging); they resume on the first Climbing tick after the hand-off.
-	if (IsCornerTurning())
+	// A mantle up freezes them the same way, so the climb pose crossfading out under the montage keeps its legs as they were
+	// (a hanging leg doesn't swing back in during the blend-in); the walk that follows clears them.
+	if (IsCornerTurning() || IsMantling())
 	{
 		return;
 	}
@@ -843,23 +1093,18 @@ void URogueCharacterMoverComponent::RefreshFootProbes()
 		return;
 	}
 
-	LeftFootProbe = ProbeFoot(LeftFootSocketName, bLeftWasHanging);
-	RightFootProbe = ProbeFoot(RightFootSocketName, bRightWasHanging);
-
-	// Idle latch: while the player isn't driving movement, don't let a hanging foot RE-PLANT. That removes the
-	// hang->plant edge of the plant/hang limit cycle (the probe rides the animated foot, whose pose depends on the very
-	// decision it drives), so an idle foot at an edge settles into a stationary dangle near the surface - the only place
-	// the flicker is visible, and the acceptable pose - instead of pawing at the void. Moving re-enables re-planting.
-	if (GetClimbMoveSpeedFraction() <= FootPlantIdleInputDeadzone)
-	{
-		if (bLeftWasHanging && !LeftFootProbe.bHanging)   { LeftFootProbe = FClimbFootProbeResult();  LeftFootProbe.bHanging = true; }
-		if (bRightWasHanging && !RightFootProbe.bHanging) { RightFootProbe = FClimbFootProbeResult(); RightFootProbe.bHanging = true; }
-	}
+	// At idle the probe starts where the idle clip puts the foot, not at the animated foot (GetFootProbeOrigin). That is what
+	// keeps the idle decision stable: the animated foot's pose depends on the very decision it drives (the AnimBP's leg-hang
+	// layers), and on climb entry it is still mid-blend toward the brace pose. The old idle latch (a hanging foot may not
+	// re-plant at idle) papered over that loop, but it also froze an entry miss into a dead hang. Moving keeps the live foot.
+	const bool bIdle = GetClimbMoveSpeedFraction() <= FootPlantIdleInputDeadzone;
+	LeftFootProbe = ProbeFoot(GetFootProbeOrigin(RogueClimbLimb::LeftFoot, bIdle), bLeftWasHanging);
+	RightFootProbe = ProbeFoot(GetFootProbeOrigin(RogueClimbLimb::RightFoot, bIdle), bRightWasHanging);
 
 	// Temporal debounce (FootHangCooldownSeconds): once a foot's plant<->hang state flips, hold it for the cooldown before
 	// it may flip again, so the state can't switch too frequently at a ledge edge. Restore the WHOLE previous result (not
 	// just the bool) when suppressed, so bHanging and the foothold target stay consistent - the pin layer then reads one
-	// stable decision. (A time rule, separate from the position-based idle latch above.)
+	// stable decision. (A time rule, separate from the idle probe origin above.)
 	if (FootHangCooldownSeconds > 0.0f)
 	{
 		if (LeftFootProbe.bHanging != bLeftWasHanging)
@@ -889,22 +1134,45 @@ bool URogueCharacterMoverComponent::IsFootHanging(int32 Limb) const
 	}
 }
 
-FClimbFootProbeResult URogueCharacterMoverComponent::ProbeFoot(FName FootSocketName, bool bWasHanging) const
+FVector URogueCharacterMoverComponent::GetFootProbeOrigin(int32 Limb, bool bIdle) const
 {
-	// Dynamic per-foot probe: sphere-sweep from the ANIMATED foot bone toward the dominant climb plane to find a
-	// reachable climbable foothold. Independent of the grid's leg rows (the grid only supplies the plane). Because it
-	// follows the live foot, the plant/hang decision - and later the IK snap - can happen during motion.
+	const USkeletalMeshComponent* Mesh = CacheOwnerCharacter ? CacheOwnerCharacter->GetMesh() : nullptr;
+	if (!Mesh)
+	{
+		const USceneComponent* Updated = GetUpdatedComponent();
+		return Updated ? Updated->GetComponentLocation() : FVector::ZeroVector;
+	}
+
+	const bool bLeft = (Limb == RogueClimbLimb::LeftFoot);
+	if (bIdle)
+	{
+		// The idle clip's baked landing for this foot (component space, at the contact bone the baker sampled), placed by the
+		// mesh's CURRENT transform - recomputed every tick, nothing cached in world space, so it rides the capsule (and any
+		// base it stands on). The idle clip holds each foot for the whole loop: one plant, its first.
+		const FRogueClimbLimbContact* Contact = GetLimbContact(ClimbIdleClip, bLeft ? LeftFootStanceCurveName : RightFootStanceCurveName);
+		if (Contact && Contact->Plants.Num() > 0)
+		{
+			return Mesh->GetComponentTransform().TransformPosition(Contact->Plants[0].Landing.GetLocation());
+		}
+	}
+	return Mesh->GetSocketLocation(bLeft ? LeftFootSocketName : RightFootSocketName);
+}
+
+FClimbFootProbeResult URogueCharacterMoverComponent::ProbeFoot(const FVector& FootLoc, bool bWasHanging) const
+{
+	// Dynamic per-foot probe: sphere-sweep from the foot (GetFootProbeOrigin: the animated foot while moving, the idle clip's
+	// foot at idle) toward the dominant climb plane to find a reachable climbable foothold. Independent of the grid's leg
+	// rows (the grid only supplies the plane). Following the live foot while moving lets the plant/hang decision - and
+	// later the IK snap - happen during motion.
 	FClimbFootProbeResult Result;
 	Result.bHanging = true;   // assume no foothold until one is found within reach
 
-	const USkeletalMeshComponent* Mesh = CacheOwnerCharacter ? CacheOwnerCharacter->GetMesh() : nullptr;
-	if (!Mesh || !GetWorld())
+	if (!GetWorld())
 	{
 		return Result;
 	}
 
 	const FVector WallNormal = ClimbDominantSurfaceNormalCache; // points out of the wall
-	const FVector FootLoc = Mesh->GetSocketLocation(FootSocketName);
 
 	// Release hysteresis: a foot that was already PLANTED searches wider (radius + reach) so a clearly-gone foothold is
 	// needed to switch to hanging; a hanging foot uses the base extents to acquire. Stops the flicker at ledge edges.
@@ -1026,15 +1294,23 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 
 	if (!bClimb && !bCorner)
 	{
-		// Not in a pin state (falling, mantles): ease every pin OUT. Keep each Location FROZEN at its last pin (never zero
-		// it) so a Control Rig effector still blending out isn't dragged toward origin. bPinned/Weight -> 0 so the CR drops
-		// the IK; re-entry acquires a fresh pin on the next stance.
+		// Not in a pin state (falling, mantles): let every pin go. Keep each Location FROZEN at its last pin (never zero it)
+		// so a Control Rig effector still blending out isn't dragged toward origin; re-entry acquires a fresh pin on the next
+		// stance. Into a mantle up the weight FADES with the montage's blend-in (GetClimbExitFadeSpeed), so each limb lets go
+		// of its hold as the montage takes over - dropping it at once popped the limbs to the climb clip's FK pose (reaching
+		// over the edge) before the montage was in. Any other exit drops it at once: the body is leaving the wall.
+		const float ExitFadeSpeed = GetClimbExitFadeSpeed();
+		const float Dt = LastPreSimDeltaSeconds;
 		for (FClimbLimbPin* Pin : AllPins)
 		{
 			Pin->bPinned = false;
 			Pin->bApproaching = false;
-			Pin->Weight = 0.0f;
 			Pin->bClipSwitchRegripped = false;
+			Pin->Weight = (ExitFadeSpeed > 0.0f && Dt > 0.0f) ? FMath::FInterpTo(Pin->Weight, 0.0f, Dt, ExitFadeSpeed) : 0.0f;
+			if (Pin->Weight <= 0.01f)
+			{
+				Pin->Weight = 0.0f;
+			}
 		}
 		ResetIdleRetreat();
 		LastDominantClimbClip.Reset();
@@ -1313,6 +1589,17 @@ void URogueCharacterMoverComponent::RefreshLimbIKPlanes(const USkeletalMeshCompo
 	if (IsClimbing())
 	{
 		AddPlane(ClimbDominantSurfaceLocationCache, ClimbDominantSurfaceNormalCache);
+		LimbIKLastWallPoint = ClimbDominantSurfaceLocationCache;
+		LimbIKLastWallNormal = ClimbDominantSurfaceNormalCache;
+	}
+	else if (IsMantling())
+	{
+		// The pins fade out on their last holds into a mantle up (RefreshLimbPins): keep the wall they hold until they're gone.
+		const bool bAnyPinShown = LeftFootPin.Weight > 0.0f || RightFootPin.Weight > 0.0f || LeftHandPin.Weight > 0.0f || RightHandPin.Weight > 0.0f;
+		if (bAnyPinShown)
+		{
+			AddPlane(LimbIKLastWallPoint, LimbIKLastWallNormal);
+		}
 	}
 	else if (IsCornerTurning() && CornerTurn.Type == ERogueClimbCornerType::Inner)
 	{
@@ -1606,9 +1893,29 @@ float URogueCharacterMoverComponent::GetClimbClipSwitchBlendTime() const
 	}
 
 	// Else the per-axis Input Interpolation smooths the input itself (the pose passes through the samples in between); each
-	// Smoothing Type treats its time differently, but all settle in roughly that time. Neither set -> the pose switches
-	// instantly, and so does the IK.
-	return FMath::Max(ClimbBlendSpace->InterpolationParam[0].InterpolationTime, ClimbBlendSpace->InterpolationParam[1].InterpolationTime);
+	// Smoothing Type treats its time differently, but all settle in roughly that time.
+	const float AxisTime = FMath::Max(ClimbBlendSpace->InterpolationParam[0].InterpolationTime, ClimbBlendSpace->InterpolationParam[1].InterpolationTime);
+	if (AxisTime > KINDA_SMALL_NUMBER)
+	{
+		return AxisTime;
+	}
+
+	// Else the blendspace's own smoothing is off and the component eases its input (GetClimbBlendInput): turning between
+	// neighbouring clips - 45 degrees apart on the edge of the input square - takes 45 / ClimbDirectionBlendSpeed. 0 = instant.
+	return (ClimbDirectionBlendSpeed > KINDA_SMALL_NUMBER) ? 45.0f / ClimbDirectionBlendSpeed : 0.0f;
+}
+
+float URogueCharacterMoverComponent::GetClimbExitFadeSpeed() const
+{
+	// Only the hand-off into a mantle up: its montage crossfades the climb pose out over its own Blend In (Montage_Play uses
+	// the asset's), so the climb's IK and weight shift fade with it - FInterpTo's 3 time constants = ~95% in that time. With
+	// an Inertialization blend-in the time is the inertialization's, which settles over about the same span.
+	if (!IsMantling() || !MantleMontage)
+	{
+		return 0.0f;
+	}
+	const float BlendInTime = MantleMontage->GetBlendInArgs().BlendTime; // real seconds - the montage's play rate doesn't scale it
+	return (BlendInTime > KINDA_SMALL_NUMBER) ? 3.0f / BlendInTime : 0.0f;
 }
 
 bool URogueCharacterMoverComponent::IsInClimbClipSwitchBlend() const
@@ -1738,7 +2045,7 @@ void URogueCharacterMoverComponent::ResolveLimbPinPredictive(FClimbLimbPin& Pin,
 	// crossfade it is suppressed toward 0 (the incoming clip is at its start, the outgoing idle state carries no phase) - which
 	// is exactly what we want below.
 	float Phase01 = 0.0f;
-	GetStanceCurveValue(ClimbPhaseCurveName, Phase01);
+	GetClimbMovePhase(Phase01); // the clean move phase (not diluted by the centre idle / the idle state)
 	const float PhaseTime = Phase01 * static_cast<float>(DominantClip->GetPlayLength());
 
 	// WEIGHT comes from the DOMINANT (destination) clip's OWN stance curve at that phase - NOT the blended pose. So a crossfade
@@ -1912,7 +2219,7 @@ void URogueCharacterMoverComponent::BuildIdleRetreatPlan(const UAnimSequence* Id
 	// The idle grips, picked + resolved exactly as the predictive resolver will (same plant at the live phase, same target
 	// trace), so the spot measured to here is where a released limb re-locks.
 	float Phase01 = 0.0f;
-	GetStanceCurveValue(ClimbPhaseCurveName, Phase01);
+	GetClimbMovePhase(Phase01); // the clean move phase (not diluted by the centre idle / the idle state)
 	const float ClipLength = static_cast<float>(IdleClip->GetPlayLength());
 	const float PhaseTime = Phase01 * ClipLength;
 
@@ -2319,7 +2626,7 @@ void URogueCharacterMoverComponent::RegripLockedLimbsOnClipSwitch(const UAnimSeq
 	// Where the NEW clip is (its samples share the blendspace's normalized time, so the live phase is its phase too), and for
 	// each locked limb the plant it has there - picked + resolved exactly as the resolver will re-lock it.
 	float Phase01 = 0.0f;
-	GetStanceCurveValue(ClimbPhaseCurveName, Phase01);
+	GetClimbMovePhase(Phase01); // the clean move phase (not diluted by the centre idle / the idle state)
 	const float ClipLength = static_cast<float>(Clip->GetPlayLength());
 	const float PhaseTime = Phase01 * ClipLength;
 
@@ -2813,14 +3120,25 @@ void URogueCharacterMoverComponent::RefreshDeadHang(const USkeletalMeshComponent
 
 void URogueCharacterMoverComponent::RefreshClimbWeightShift(const USkeletalMeshComponent* Mesh)
 {
-	// Off the wall (falling, mantles): no shift, and nothing left to ease back from.
+	// Off the wall (falling, mantles): no shift. Into a mantle up the PUBLISHED shift and chest rotation (the dead hang's drop
+	// included) fade with the montage's blend-in like the limb IK; any other exit drops them at once.
 	if (!IsClimbing() && !IsCornerTurning())
 	{
 		BodyShiftWorld = FVector::ZeroVector;
 		BodyShiftRate = FVector::ZeroVector;
-		ClimbBodyShift = FVector::ZeroVector;
-		ClimbChestRotation = FRotator::ZeroRotator;
 		LastPublishedBodyShiftWorld = FVector::ZeroVector;
+		const float ExitFadeSpeed = GetClimbExitFadeSpeed();
+		const float Dt = LastPreSimDeltaSeconds;
+		if (ExitFadeSpeed > 0.0f && Dt > 0.0f)
+		{
+			ClimbBodyShift = FMath::VInterpTo(ClimbBodyShift, FVector::ZeroVector, Dt, ExitFadeSpeed);
+			ClimbChestRotation = FMath::QInterpTo(ClimbChestRotation.Quaternion(), FQuat::Identity, Dt, ExitFadeSpeed).Rotator();
+		}
+		else
+		{
+			ClimbBodyShift = FVector::ZeroVector;
+			ClimbChestRotation = FRotator::ZeroRotator;
+		}
 		return;
 	}
 

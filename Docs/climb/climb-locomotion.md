@@ -1,50 +1,130 @@
 # Climbing — Climb locomotion
 
-The climb clips are **in place** and move in bursts: *reach (body nearly still) → pull (body surges) → reach…*. If the capsule moves at a smooth speed against that rhythm, gripped hands and feet slide on the wall. So **the clip drives the body's speed**. Each clip carries a `ClimbDistance` curve (cumulative travel along the wall), and the body moves by its change:
+The climb clips are **in place** and move in bursts: *reach (body nearly still) → pull (body surges) → reach…*. If the capsule moves at a smooth speed against that rhythm, gripped hands and feet slide on the wall. So **the clip drives the body's speed**. Each move clip carries a `ClimbDistance` curve (cumulative travel along the wall). Because the pose blends several clips, the body blends their **speeds**: each clip's own advance this tick, weighted the way the pose weights it, the way root motion blends. The component also eases the blendspace input itself, in polar terms (direction × push), so a turn walks around the ring of clips instead of cutting through the idle.
 
 ```
-v_body = Δ ClimbDistance / dt       (along-wall magnitude; the direction stays the solver's)
+v_body   = presence · Σ ŵᵢ · ΔDᵢ / dt        ΔDᵢ = Dᵢ(p·Lᵢ) − Dᵢ(p_prev·Lᵢ)    (along-wall magnitude; the direction stays the solver's)
+BS input = CircleToSquare(direction · push)  (GetClimbBlendInput; the blendspace's own smoothing is off)
 playrate = GetClimbMoveSpeedFraction() · scale
 ```
 
-A planted contact slides back through the in-place clip exactly as far as the body advances, so they cancel at every instant, not just on average. The stick's round input is also remapped onto the square blendspace, so diagonal clips play fully. Part of the [Climbing docs](README.md).
+A planted contact slides back through the in-place clip exactly as far as the body advances, so they cancel at every instant, not just on average. Part of the [Climbing docs](README.md).
 
 ![Climb locomotion: left, the ClimbDistance curve over one cycle (flat reach, steep pull, a big then a small pulse, the wrap at the loop seam); right, the round stick remapped onto the square blendspace](images/climb-locomotion.svg)
 
 ## Pipeline
 ```
-stick → round intent ─┬─ CircleToSquare ──→ blendspace AXES      (which clip)
-                      ├─ min(1, |round|) ─→ blendspace PLAYRATE  (how fast)
-                      └─ normalized ──────→ physics DIRECTION    (where)
-clip's ClimbDistance → Δ / dt → v_body → climb mode: velocity = direction · min(v_body, ClimbMaxSpeed)
+stick → round intent ─┬─ polar ease → CircleToSquare → GetClimbBlendInput ─┬─→ blendspace AXES      (which clips, how much)
+                      │                                                     └─→ the same weights ─┐  (GetSamplesFromBlendInput)
+                      ├─ min(1, |round|) ──→ blendspace PLAYRATE  (how fast)                       │
+                      └─ normalized ───────→ physics DIRECTION    (where)                          │
+each clip's ClimbDistance at the clean phase ──→ speed blending ←──────────────────────────────────┘
+                                                   → v_body → climb mode: velocity = direction · min(v_body, ClimbMaxSpeed)
 ```
 
 ## The distance curve
-- **Authoring:** a monotonic float curve per clip: 0 at frame 0, rising to the stride at the end. Flat = hold / reach, steep = pull.
-- **Bake:** `URogueClimbDistanceBaker` (editor Animation Modifier) builds it from the root-motion sibling's root path, then you hand-tune keys.
+- **Authoring:** a monotonic float curve per move clip: 0 at frame 0, rising to the stride at the end. Flat = hold / reach, steep = pull.
+- **Bake:** `URogueClimbDistanceBaker` (editor Animation Modifier) builds it from the root-motion sibling's root path, then you hand-tune keys. It also stamps `ClimbMoveWeight` (see [Speed blending](#speed-blending)).
   - `AxisWeights` drops an axis before measuring (e.g. Z, so a vertical bob doesn't add distance).
   - `DistanceScale` trims for no-skate without re-baking.
-- **Every clip needs it:** curves blend, so diagonals stay right. A curveless direction dilutes the blend, and a curveless clip moves at plain solver speed (push × `ClimbMaxSpeed`), which is a visible tell.
+- **Every move clip needs it.** A clip without it adds no advance, and a climb with no curves at all moves at plain solver speed (push × `ClimbMaxSpeed`), which is a visible tell.
 - **What riding the clip buys:**
   - **phase-locked:** the body's pull lands on the clip's pull, with no separate sim phase to drift;
   - **auto-shaped:** the clip's two uneven pulls (big, then ~⅓) are already in the curve;
-  - **playrate-proof:** the curve advances by playrate · dt, so **playrate is the climb-speed knob** (`scale` = a free multiplier, e.g. 1.5 = 50% faster).
+  - **playrate-proof:** the phase advances by playrate · dt / L, so **playrate is the climb-speed knob** (`scale` = a free multiplier, e.g. 1.5 = 50% faster).
 
-## Reading a blended curve (`RefreshClimbDistanceSpeed`)
+## Speed blending
+
+**Motive.** The obvious read (difference the *blended* `ClimbDistance` between ticks) breaks whenever a weight changes. A blend is a weighted sum, and its derivative has two terms:
+
+```
+d/dt Σ wᵢ·Dᵢ  =  Σ wᵢ·Dᵢ'   +   Σ wᵢ'·Dᵢ
+                 the clips     the weights changing,
+                 moving        times where each counter stands   ← an artifact
+```
+
+Speed blending keeps only the first term: each clip's own advance, weighted like the pose. A weight change is a change of **pose**, not of **place**, so it should move the body nowhere.
+
+![Speed blending vs differencing the blend over a re-press: the presence ramps back from 0.35, the blended distance w·D climbs although the clip barely moves, so differencing it surges to ~190 cm/s while speed blending stays at w·D'](images/climb-speed-blending.svg)
+
+### Intuition: odometers, not positions
+- `D` is an **odometer**: how far this clip has travelled since its cycle began. It isn't a place on the wall.
+- Averaging odometers is meaningless. Shift the weight from a clip reading 40 cm to one reading 10 cm and the average drops 30 cm, though nobody moved. Shift it back and it "travels" 30 cm.
+- Root motion blends the right thing: each clip's **delta this frame** (Σ wᵢ · Δrootᵢ), never the delta of a blended position. Speed blending is that, along the wall.
+- No skate, by construction: each in-place clip slides its planted contact back at its own `Dᵢ'`. Weighted like the pose, the slide is `Σ wᵢ·Dᵢ'`, which is exactly the body speed, so the two cancel.
+
+### Where the artifact shows
+- **Re-press mid-stride** (the figure). One move clip at presence `w`, the centre idle carrying no curve: `d(w·D)/dt = w·D' + D·w'`. Release, then press again before the pose is back at idle: `w` climbs 0.35 → 1 while `D` sits 38% into the stride (~39 cm), so `w·D` gains ~25 cm without the clip moving. Differencing reads that as travel: the body **surges** to ~190 cm/s, even through the reach where the clip holds still.
+- **Turning between neighbours** a, b (`w_b = 1 − w_a`, same phase): the artifact is `w_a' · (D_a − D_b)`. The two-wave clips pull at different phases, so `D_a − D_b` is large mid-stride. Turning toward the clip that is further ahead **surges**. Turning toward the one behind goes negative, the `max(0, ·)` clamp stops it, and the body **hitches**.
+- **Why locomotion rarely shows it:** root motion blends per-frame deltas, distance matching reads each sequence's own curve, and walk/run cycles share a cadence (sync markers), so `D_a ≈ D_b` anyway.
+
+### The method (`RefreshClimbDistanceSpeed`)
+```
+p      = ClimbPhase / ClimbMoveWeight                      the clean move phase
+ŵᵢ     = wᵢ / Σⱼ wⱼ   over the move clips                  the pose's own blendspace weights
+ΔDᵢ    = Dᵢ(p·Lᵢ) − Dᵢ(p_prev·Lᵢ)                          clip i's own advance since last tick
+v_body = presence · Σ ŵᵢ · max(0, ΔDᵢ) / dt                presence = the blended ClimbMoveWeight
+```
+- **Presence = how much of the final pose is move clips.** `ClimbMoveWeight` is a constant 1 on every move clip and absent everywhere else, so its blended value is that share. It covers both kinds of idle:
+  - the **centre idle sample** inside the blendspace;
+  - the **move → idle state** crossfade outside it, which the blendspace's weights can't see.
+- **The same weights as the pose.** With the blendspace's own smoothing off, its weights are a pure function of the input. The component asks the same asset (`ClimbBlendSpace`) for the weights at the input it fed the AnimBP (`GetSamplesFromBlendInput(GetClimbBlendInput())`), so `wᵢ` is the pose's, frame for frame. Samples without `ClimbDistance` (the centre idle) are skipped; `ŵᵢ` renormalizes over the move clips, and presence puts the idle share back.
+- **The clean phase.** All samples play at one normalized time `p`. Only the move clips carry `ClimbPhase`, so its blended value is `presence · p`, and dividing gives `p` back, undiluted.
+  - **The idle clip must not carry `ClimbPhase`.** If it does, the blended value is `presence · p + (1 − presence) · p_idle`, and the division is wrong. The runtime spots it (the raw value exceeds the presence) and warns once: `[ClimbSpeed] 'ClimbPhase' reads above 'ClimbMoveWeight' - the idle clip still carries 'ClimbPhase'`.
+  - The limb pins, the strike commit and the idle retreat plan read this clean phase too (`GetClimbMovePhase`).
+- **The phase step.**
+  - A drop of more than half a cycle in one tick = the **loop seam**: `ΔDᵢ = (Dᵢ(Lᵢ) − Dᵢ(p_prev·Lᵢ)) + (Dᵢ(p·Lᵢ) − Dᵢ(0))`.
+  - A smaller backward step is blend noise: no advance.
+  - Each clip's advance is clamped at ≥ 0.
+- **Gates.** Presence ≤ 0.02 (the idle state) or push ≤ `FootPlantIdleInputDeadzone` (0.05) → invalid, and the solver's `ClimbDeceleration` brakes the body. The [strike commit](idle-retreat.md) keeps the push up while a struck pull finishes, so the clip still drives the body then.
+- **Seeding.** The first tick with a move pose stores `p_prev` and moves nothing, so leaving the idle state never spikes.
+
+### Legacy read (clips without `ClimbMoveWeight`)
+The blended curve differenced across ticks, with two guards:
 ```
 Δd = d_now − d_prev
 if Δd < −½ stride:  Δd += stride      // a real loop-seam wrap (one-tick drop)
 Δd = max(0, Δd)                        // a gradual dip from blending = no advance
 ```
-- **Wrap needs a real jump.** Crossfades and diagonal phase offsets make the blended curve dip gradually. The old "any negative = wrap" rule added a full stride every tick of the move → idle blend-out, and the body lunged forward after release.
-- **Input gate:** at push ≤ `FootPlantIdleInputDeadzone` (0.05), the curve stops driving and the solver's `ClimbDeceleration` brakes the body. Otherwise the clip, still genuinely advancing while it blends out, would glide the body on with no input.
-  - Exception: during a **bad-segment skip**, `ResolveClimbMoveInput` keeps feeding the last input after release, so the curve keeps driving the body until the skip ends ([Stopping well](idle-retreat.md), layer 1).
-- `d_prev` is tracked every tick, even when gated, so resuming from idle doesn't spike.
+- It still has the `Σ wᵢ'·Dᵢ` artifact (the re-press surge, the turn hitch). Kept only so un-baked clips still climb.
 
-## Speed caps and the deadlock
-- **`ClimbMaxSpeed` (150) is only a safety cap** on a spiking blended curve (a fast direction change, an authoring error).
-  - It caps the *instantaneous* speed (the pull peak), so keep it above `peak ClimbDistance slope × max playrate`, or real pulls get clipped and planted limbs skate.
-- **Deadlock:** playrate must come from the *steady* push (`GetClimbMoveSpeedFraction()`), never from the body speed. Otherwise a flat hold gives speed 0 → playrate 0 → the clip freezes at the reach.
+## Input settle: 8 directions
+**Motive.** Two keys rarely come up on the same frame. Releasing up-right reads as up for a frame or two, then nothing. That blip used to switch the limbs' destination clip (a hand re-gripped toward the Up clip's hold, above the head), and the strike commit replayed it. Climbing is 8-directional, so the filter works on the 8 directions and needs no angle threshold of its own:
+
+```
+sector(v) = round(atan2(v.y, v.x) / 45°) mod 8
+nothing settled, or the settled sector  → pass the stick through; it becomes the settled input
+another sector                          → keep feeding the settled input until the new one is held ClimbDirectionSettleSeconds
+released                                → drop a pending turn; the strike commit replays the settled input
+```
+
+- **One choke point.** It runs in `ResolveClimbMoveInput`, called from the player's `ProduceInput`, so every consumer reads the settled stick: the body's direction, the blendspace input, the pins' destination clip, the strike commit and the mantle's input.
+- **Immediate:** a press from idle, any change inside the settled sector, and a release. It doesn't snap: inside a sector the stick passes through unchanged.
+- **Delayed:** only a real turn, by `ClimbDirectionSettleSeconds` (0.08 s). That's small next to the turn itself, since one neighbouring clip takes `45 / ClimbDirectionBlendSpeed` (0.375 s).
+- **A stick going back** to the settled sector before the time is up cancels the turn, so a stick wobbling across a sector boundary keeps its sector.
+- **Debug** (`game.climbing.DebugDraw`): `[ClimbInput] ignored a N ms turn to direction D before the release` (the two-key blip) or `(back to the settled one)`. Direction 0 = up, counting toward right.
+
+## The blendspace input: ring walk
+**Motive.** The component eases the blendspace input itself and hands it over (`GetClimbBlendInput`), with the blendspace's own smoothing off. That gives two things: **stateless weights**, so speed blending can read exactly the pose's weights (above); and control over the **path** the input takes, so a turn crossfades neighbouring clips instead of cutting across the square. It's the classic polar (direction × speed) blendspace idea, applied to the input.
+
+```
+direction ← rotate toward the stick, the shorter way, by at most ClimbDirectionBlendSpeed · dt
+push      ← FInterpTo(push, |stick|, dt, ClimbIdleBlendSpeed)
+input     = CircleToSquare(direction · push)
+```
+
+![The blendspace input square: 8 direction clips on the edge, idle at the centre. A vector ease from up to right cuts the chord (dips toward idle); the ring walk goes up → up-right → right; a reversal past the stop-and-go angle passes through idle](images/climb-blend-input.svg)
+
+- **Around the ring, not across it.** A unit direction lands on the square's edge, so rotating it walks the edge: up → up-right → right, two neighbours at a time.
+  - Easing the input as a vector cuts the chord instead. Mid-turn it sits at (0.5, 0.5): half push, so the pose dips toward idle and 3-4 clips blend. Every turn becomes a partial stop.
+- **Two knobs, two motions.**
+  - The **direction** blend (`ClimbDirectionBlendSpeed`, °/s) decides *which* clip: one neighbour, 45° away, takes `45 / speed` (120 → 0.375 s).
+  - The **idle** blend (`ClimbIdleBlendSpeed`, 1/s) decides *how much* of any clip: start, stop, re-press. It's exponential, ~95% in `3 / speed` (6 → 0.5 s).
+  - One knob would tie the turn speed to the stop speed.
+- **Stop and go.** A change bigger than `ClimbStopAndGoAngle` (135°) doesn't turn through the side clips. The push eases to the centre first; at push ≤ 0.05 the direction snaps (nothing to turn through), then the push grows again. A reversal reads as a stop, then a go.
+- **Partial push** shrinks the ring; the idle share is `1 − push`.
+- **Off the climb** (a mantle, a fall) the push eases to idle at `ClimbIdleBlendSpeed`, like a release, keeping the last direction. It never snaps, because the blendspace no longer smooths anything itself ([Mantle: start pose](mantle.md#start-pose-climb--montage)).
+- **The limbs follow the same timing.** With the blendspace's smoothing off, the limbs' clip-switch window (`GetClimbClipSwitchBlendTime`) is `45 / ClimbDirectionBlendSpeed`. A Weight Speed or axis Interpolation Time on the blendspace still wins if set ([Stopping well](idle-retreat.md), layer 6).
 
 ## Round stick → square blendspace
 - The intent is a **round** unit direction (full diagonal = `(0.707, 0.707)`), but the blendspace is a **square** with diagonal clips at `(±1, ±1)`. Without a remap, the diagonals cap at 70.7% and never fully play.
@@ -55,38 +135,67 @@ dir = in / |in|
 out = dir / max(|dir.x|, |dir.y|) · |in|     // (0.707, 0.707) → (1, 1);  (1, 0) → (1, 0);  half stays half
 ```
 
-- **Keep the three consumers apart.** `|GetClimbMoveIntent()|` is √2 on a diagonal; used as the playrate it would play 1.41× too fast, and since the body follows the clip, it would also *move* 1.41× too fast.
+- **Keep the consumers apart.** The square input is √2 long on a diagonal; used as the playrate it would play 1.41× too fast, and since the body follows the clip, it would also *move* 1.41× too fast.
 
 | Consumer | Reads | Shape |
 |---|---|---|
-| Blendspace axes | `GetClimbMoveIntent()` | Square |
-| Blendspace playrate | `GetClimbMoveSpeedFraction()` = `min(1, \|round\|)`, 0 when locked to one handhold | Round scalar |
-| Physics direction | The climb mode's `WallMoveDir`, normalized | Round |
+| Blendspace axes | `GetClimbBlendInput()`: eased (polar), then `CircleToSquare` | Square |
+| Body-speed weights | The same input → `GetSamplesFromBlendInput` on `ClimbBlendSpace` | Square |
+| Blendspace playrate | `GetClimbMoveSpeedFraction()` = `min(1, \|round\|)`, raw; 0 when locked to one handhold | Round scalar |
+| Physics direction | The climb mode's `WallMoveDir`, raw, normalized | Round |
+| Limb pins' destination clip | `GetClimbMoveIntent()`, raw → `GetDominantClimbClip` | Square |
 
-- Blendspace input order is `(Intent.Y, Intent.X)`: the axes are swapped relative to the intent.
+- *Raw* here means not eased. Every row reads the stick after the [8-direction settle](#input-settle-8-directions).
+- Blendspace input order is `(Input.Y, Input.X)`: the axes are swapped relative to the intent.
+- **Open:** the body's direction follows the raw stick, not the animated direction. During a turn the clip still leans the old way for up to `45 / ClimbDirectionBlendSpeed` per neighbour.
+
+## Speed caps and the deadlock
+- **`ClimbMaxSpeed` (150) is only a safety cap** on a spiking curve read (an authoring error, the legacy read's artifacts).
+  - It caps the *instantaneous* speed (the pull peak), so keep it above `peak ClimbDistance slope × max playrate`, or real pulls get clipped and planted limbs skate.
+- **Deadlock:** playrate must come from the *steady* push (`GetClimbMoveSpeedFraction()`), never from the body speed. Otherwise a flat hold gives speed 0 → playrate 0 → the clip freezes at the reach.
 
 ## Why scalar, not full root motion
-- The clip drives the along-wall **magnitude** only; the mode keeps the **direction** (on the wall plane) and player control. In effect, it's scalar root motion.
+- The clip drives the along-wall **magnitude** only; the mode keeps the **direction** (on the wall plane) and player control. In effect, it's scalar root motion, and speed blending blends it the way root motion is blended.
 - Full root-motion climbing would fight Mover (fixed tick, rollback, a looping blendspace) and arbitrary geometry, for a rhythm the curve already gives.
 - Determinism is a networking concern; moot for single-player / Standalone.
 - Root motion + motion warping is kept for **discrete traversals** on known geometry ([Mantle](mantle.md), [Corner turns](corner-turns.md)).
 
+## Setup
+1. **Move clips:** apply `URogueClimbDistanceBaker`. It stamps `ClimbDistance` and `ClimbMoveWeight` (constant 1, keys at 0 and the clip length). Never on the idle.
+2. **Idle clip(s):** apply `URogueClimbContactBaker` with `bStampPhaseCurve` off. Re-applying reverts first, so it removes an old `ClimbPhase`.
+3. **Blendspace:** Sample Smoothing's Weight Speed = 0 and each axis's Interpolation Time = 0. The component does the smoothing.
+4. **AnimBP:** blendspace axes ← `GetClimbBlendInput()` (as `(Y, X)`), playrate ← `GetClimbMoveSpeedFraction()`.
+5. **Component:** `ClimbBlendSpace` = the same blendspace asset (also needed by the limb IK).
+
 ## Code
 | Where | What |
 |---|---|
-| `RefreshClimbDistanceSpeed()` (pre-sim) | Reads `ClimbDistanceCurveName` off the anim instance; wrap rule + input gate → `GetClimbAlongWallSpeed()` |
+| `ResolveClimbMoveInput()` (the player's `ProduceInput`) | The 8-direction settle + the strike commit → the Mover input every consumer reads |
+| `RefreshClimbBlendInput()` (pre-sim) | The polar ease (direction rotates, push eases, stop and go) → `GetClimbBlendInput()` |
+| `RefreshClimbDistanceSpeed()` (pre-sim) | Speed blending (or the legacy read) + the input gate → `GetClimbAlongWallSpeed()` |
+| `GetClimbMovePhase()` | The clean move phase `ClimbPhase / ClimbMoveWeight`; warns once if the idle carries `ClimbPhase` |
+| `GetClimbClipSwitchBlendTime()` | The limbs' clip-switch window: blendspace Weight Speed → axis interpolation → `45 / ClimbDirectionBlendSpeed` |
 | `URogueClimbMode::GenerateMove` | `velocity = solverDir · min(v_body, ClimbMaxSpeed)` along the wall. Invalid (idle, or no curve) → the solver's own velocity (brakes with no input). The standoff correction is added on top, unscaled |
-| `GetClimbMoveIntent()` | Round intent (`ComputeRoundClimbWallIntent`) → `CircleToSquare` → blendspace axes |
+| `GetClimbMoveIntent()` | Raw round intent (`ComputeRoundClimbWallIntent`) → `CircleToSquare`: the pins' destination clip |
 | `GetClimbMoveSpeedFraction()` | `min(1, \|round intent\|)` → blendspace playrate; 0 when locked |
-| `URogueClimbDistanceBaker` (editor) | Bakes `ClimbDistance` from the root-motion sibling |
-| AnimBP / assets | Playrate wiring, per-clip curves |
+| `URogueClimbDistanceBaker` (editor) | Bakes `ClimbDistance` from the root-motion sibling; stamps `ClimbMoveWeight` |
+| `URogueClimbContactBaker` (editor) | Contact metadata + `ClimbPhase` (`bStampPhaseCurve` off for the idle) |
 
 ## Settings
 | Setting | Default | Meaning |
 |---|---|---|
-| `ClimbDistanceCurveName` | `ClimbDistance` | The curve read off the anim instance |
+| `ClimbDistanceCurveName` | `ClimbDistance` | Each move clip's cumulative along-wall travel |
+| `ClimbMoveWeightCurveName` | `ClimbMoveWeight` | Constant 1 on move clips only; its blended value = presence. Missing = the legacy read |
+| `ClimbPhaseCurveName` (LimbIK Setup) | `ClimbPhase` | 0 → 1 move phase; must match the contact baker's |
+| `ClimbDirectionBlendSpeed` | 120 °/s | Direction blend: one neighbouring clip takes `45 / this` (0.375 s); also the limbs' clip-switch window. 0 = instant |
+| `ClimbIdleBlendSpeed` | 6 /s | Idle blend: start, stop, re-press, the dip of a stop and go; ~95% in `3 / this` (0.5 s). 0 = instant |
+| `ClimbStopAndGoAngle` | 135° | A bigger direction change goes through the centre idle |
+| `ClimbDirectionSettleSeconds` | 0.08 s | A turn to another of the 8 directions counts only once held this long. 0 = off |
 | `ClimbMaxSpeed` (mode) | 150 cm/s | Safety cap on the curve speed; also the solver's speed for a curveless clip |
 | `ClimbAcceleration` / `ClimbDeceleration` (mode) | 512 / 1024 | Solver ramps (the deceleration brakes at idle) |
 | `FootPlantIdleInputDeadzone` | 0.05 | Push below this = idle (shared with the limb IK) |
 
-*History:* this replaced (2026-10-31) a speed-led model. The body moved at `fraction · ClimbMaxSpeed` with the playrate synced to it, plus a per-clip cadence surge curve. Three numbers had to stay consistent; the distance curve makes the clip the only source of truth.
+*History:*
+- 2026-10-31: the distance curve replaced a speed-led model. The body moved at `fraction · ClimbMaxSpeed` with the playrate synced to it, plus a per-clip cadence surge curve. Three numbers had to stay consistent; the distance curve makes the clip the only source of truth.
+- 2026-11-23: speed blending replaced differencing the blended curve (the re-press surge, the turn hitch), and the input easing moved from the blendspace's Weight Speed into the component (the ring walk).
+- 2026-11-27: the 8-direction settle, so a two-key release no longer switches the limbs' clip or gets replayed by the strike commit.

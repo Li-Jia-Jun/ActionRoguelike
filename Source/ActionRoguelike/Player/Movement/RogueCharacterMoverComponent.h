@@ -328,11 +328,21 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool IsInClimbState() const;
 	
-	// Climb move intent in wall-relative axes for the climb blendspace: X = up(+)/down(-) the wall, Y = right(+)/left(-).
-	// Derived from GetMovementIntent() projected onto the wall basis, then circle->square remapped so full diagonals
-	// reach the blendspace corners. Feed this to the blendspace AXES. Meaningful while climbing.
+	// The RAW climb move intent in wall-relative axes: X = up(+)/down(-) the wall, Y = right(+)/left(-). Derived from
+	// GetMovementIntent() projected onto the wall basis, then circle->square remapped so full diagonals reach the blendspace
+	// corners. The limb pins' destination clip reads this (the clip you're heading into decides the plants). Feed the
+	// blendspace with GetClimbBlendInput instead.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	FVector2D GetClimbMoveIntent() const;
+
+	// The climb blendspace's INPUT (same axes as GetClimbMoveIntent): the intent eased in polar terms (RefreshClimbBlendInput).
+	// The direction ROTATES toward the stick the shorter way (ClimbDirectionBlendSpeed), so the input walks the edge of the square
+	// - only two neighbouring direction clips ever blend; the push eases separately (ClimbIdleBlendSpeed), toward the centre
+	// idle on release; a change past ClimbStopAndGoAngle goes through the centre (a stop, then a go). Feed this to the
+	// blendspace AXES with the blendspace's own smoothing OFF (Sample Smoothing "Weight Speed" 0, no axis interpolation):
+	// then its weights are a pure function of this input, and the component reads the same weights for the body speed.
+	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
+	FVector2D GetClimbBlendInput() const { return ClimbBlendInput; }
 
 	// Round (pre-square) climb push amount (0..1), direction-independent: 1 at any full push. Feed this to the blendspace
 	// PLAYRATE (x your motion-speed scale); the body follows the anim via ClimbDistance, so the playrate IS the climb speed.
@@ -342,9 +352,13 @@ public:
 	float GetClimbMoveSpeedFraction() const;
 
 	// The climb move input to feed the simulation this frame - called by the player's ProduceInput with the raw stick while
-	// climbing or corner turning. Normally the raw input, passed through. STRIKE COMMIT: if the stick is released while the
-	// strike in progress is past its StrikeCommit marker, it keeps returning the last commanded input until the clip crosses
-	// that strike's StrikeEnd marker - so the climb finishes pulling over instead of stopping mid-strike - then lets go.
+	// climbing or corner turning. Everything downstream reads it (the body's direction, the blendspace input, the limbs'
+	// destination clip, the strike commit), so it filters once for all of them. Normally the raw input, passed through.
+	// DIRECTION SETTLE: a change to another of the 8 climb directions only counts once held ClimbDirectionSettleSeconds (until
+	// then the last settled input is returned), so the blip of releasing two keys on different frames never lands.
+	// STRIKE COMMIT: if the stick is released while the strike in progress is past its StrikeCommit marker, it keeps returning
+	// the last settled input until the clip crosses that strike's StrikeEnd marker - so the climb finishes pulling over
+	// instead of stopping mid-strike - then lets go.
 	FVector ResolveClimbMoveInput(const FVector& RawInput);
 
 	// True while a released stick is being held to finish a committed strike (see ResolveClimbMoveInput).
@@ -516,20 +530,37 @@ protected:
 
 	void RefreshClimbSurfaceInfo();
 
-	// Reads the blended ClimbDistance curve and differences it across pre-sim ticks to get the along-wall speed (Δdistance /
-	// Δt), wrap-handled via a tracked loop stride. Run each pre-sim tick; resets when not climbing, or when no ClimbDistance
-	// curve is present (then GetClimbAlongWallSpeed returns false and the climb mode keeps the solver's own velocity).
+	// The along-wall speed from the clips (GetClimbAlongWallSpeed). SPEED BLENDING when the move clips carry the
+	// ClimbMoveWeight curve: each clip's OWN ClimbDistance advance between last tick's and this tick's move phase, weighted
+	// like the pose (the blendspace's weights for GetClimbBlendInput, x the move presence) - root-motion style, so a weight
+	// change (a re-press, a direction change) never adds or removes speed. Without that curve: the legacy read, the blended
+	// ClimbDistance differenced across ticks. Resets when not climbing (the climb mode then keeps the solver's own velocity).
 	void RefreshClimbDistanceSpeed();
 
-	// Per-foot foothold probes (run each pre-sim tick while climbing; reads the animated foot sockets). Populates
+	// Eases ClimbBlendInput toward the intent (GetClimbBlendInput): polar - the direction rotates, the push eases, a reversal
+	// goes through the centre. Before RefreshClimbDistanceSpeed, which reads the blendspace weights for it.
+	void RefreshClimbBlendInput();
+
+	// The clean MOVE phase (0..1): ClimbPhase / ClimbMoveWeight - exact through the centre idle sample and the move <-> idle
+	// state crossfade, as long as only the move clips carry those curves. Without ClimbMoveWeight (or with almost no move clip
+	// in the pose): the raw ClimbPhase. False when there's no ClimbPhase at all.
+	bool GetClimbMovePhase(float& OutPhase01) const;
+
+	// Per-foot foothold probes (run each pre-sim tick while climbing; from GetFootProbeOrigin). Populates
 	// LeftFootProbe/RightFootProbe and, from them, bLowerBodyHanging (BOTH feet without a foothold). Self-gates on
 	// IsClimbing() + a valid plane.
 	void RefreshFootProbes();
 
-	// Sphere-sweeps one foot (by socket) from just off the wall toward the dominant plane; returns the foothold result
-	// (bHanging when none reachable). Uses the coverage grid's plane only for the sweep direction, not the leg rows.
+	// Where a foot's foothold probe starts. Moving: the ANIMATED foot socket (the decision follows the foot through its
+	// swing). Idle: where the idle clip PUTS the foot - its baked landing (ClimbIdleClip's contact metadata) in the current
+	// mesh frame - so nothing animated can move it: not the entry blend toward the brace pose, not the AnimBP's leg-hang
+	// layers the decision itself drives, not the dead hang's drop. Falls back to the socket without a baked idle foot.
+	FVector GetFootProbeOrigin(int32 Limb, bool bIdle) const;
+
+	// Sphere-sweeps from FootLoc (GetFootProbeOrigin) from just off the wall toward the dominant plane; returns the foothold
+	// result (bHanging when none reachable). Uses the coverage grid's plane only for the sweep direction, not the leg rows.
 	// bWasHanging is the foot's previous state, for release hysteresis (a planted foot searches wider).
-	FClimbFootProbeResult ProbeFoot(FName FootSocketName, bool bWasHanging) const;
+	FClimbFootProbeResult ProbeFoot(const FVector& FootLoc, bool bWasHanging) const;
 
 	// Sphere-sweeps from FromLoc toward a given (Normal, PlanePoint) plane with explicit extents; returns the climbable
 	// contact (bFound when hit), else FromLoc projected onto the plane. The general probe behind the predictive plant target
@@ -671,10 +702,16 @@ protected:
 	// component drives that input, so it can self-serve without AnimBP plumbing). Null when no BS / no samples. OutWeight = its weight.
 	UAnimSequence* GetDominantClimbClip(float& OutWeight);
 
-	// How long the climb POSE takes to crossfade on a clip switch, read off ClimbBlendSpace's own settings (0 when it doesn't
-	// smooth, or bClipSwitchBlend is off): Sample Smoothing's Weight Speed if set, else the axes' Input Interpolation time.
-	// The limb IK's clip-switch blend uses it, so it always matches the pose.
+	// How long the climb POSE takes to crossfade on a clip switch (0 when bClipSwitchBlend is off): ClimbBlendSpace's Sample
+	// Smoothing Weight Speed if set, else its axes' Input Interpolation time, else (its smoothing off, the component easing
+	// the input) one neighbouring clip = 45 / ClimbDirectionBlendSpeed. The limb IK's clip-switch blend uses it, so it always
+	// matches the pose.
 	float GetClimbClipSwitchBlendTime() const;
+
+	// The rate (1/s) the climb's presentation outputs - the limb IK weights, the weight shift, the IK wall plane - ease out at
+	// on the hand-off into a mantle up: ~95% over the mantle montage's own Blend In, so they fade exactly as the montage takes
+	// over the pose. 0 = drop at once: any other exit (a fall, a jump-off - the body leaves the wall) or a 0 blend-in.
+	float GetClimbExitFadeSpeed() const;
 
 	// Inside the blendspace clip-switch window (GetClimbClipSwitchBlendTime after the last switch)?
 	bool IsInClimbClipSwitchBlend() const;
@@ -1328,6 +1365,39 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Speed")
 	FName ClimbDistanceCurveName = FName("ClimbDistance");
 
+	// A constant 1 curve on every MOVE clip and on nothing else (URogueClimbDistanceBaker stamps it). Its blended value = how
+	// much of the pose is move clips (the centre idle sample and the idle state carry none), so the component can undo that
+	// dilution: the clean move phase = ClimbPhase / this, and the body speed blends each clip's own advance (speed blending).
+	// Requires the idle clip(s) NOT to carry ClimbPhase. Missing = the legacy blended-distance read.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Speed")
+	FName ClimbMoveWeightCurveName = FName("ClimbMoveWeight");
+
+	// --- Blendspace input (RefreshClimbBlendInput -> GetClimbBlendInput) ---
+
+	// DIRECTION blend: how fast the clips turn to a new direction (deg/s, the shorter way). The input walks the edge of the
+	// square, so a turn crossfades neighbouring direction clips, 45 degrees apart, one after another: one neighbour takes
+	// 45 / this (120 -> 0.375 s). Also sizes the limbs' clip-switch window. 0 = instant.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|BlendInput", meta = (ForceUnits = "deg/s", ClampMin = "0.0"))
+	float ClimbDirectionBlendSpeed = 120.0f;
+
+	// IDLE blend: how fast the pose eases between idle (the blendspace centre) and moving - start, stop, re-press, and the dip
+	// through the centre on a stop-and-go (1/s, exponential: ~95% in 3 / this, 6 -> 0.5 s). 0 = instant.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|BlendInput", meta = (ClampMin = "0.0"))
+	float ClimbIdleBlendSpeed = 6.0f;
+
+	// STOP AND GO: a direction change bigger than this (deg) doesn't turn through the side clips - the pose eases to idle
+	// first (the idle blend), then out in the new direction - so a reversal reads as a stop, then a go.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|BlendInput", meta = (ForceUnits = "deg", ClampMin = "0.0", ClampMax = "180.0"))
+	float ClimbStopAndGoAngle = 135.0f;
+
+	// DIRECTION SETTLE: a change to another of the 8 climb directions (45 degrees each) only counts once it has been held this
+	// long; until then the last settled input is fed on (ResolveClimbMoveInput). Releasing two keys rarely happens on the same
+	// frame - up-right briefly reads as up alone - and that blip would switch the limbs' destination clip and be replayed by
+	// the strike commit. A press from idle and a release are immediate; only a real turn waits (the pose takes 45 /
+	// ClimbDirectionBlendSpeed per neighbour anyway). 0 = off.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|BlendInput", meta = (ForceUnits = "s", ClampMin = "0.0"))
+	float ClimbDirectionSettleSeconds = 0.08f;
+
 	// --- Strike commit (finish the pull on release) ---
 	// The climb clips are two-strike: each strike is a reach, then a pull. Author two markers per strike on every climb clip:
 	// a commit marker (the point of no return - e.g. once the reaching limbs have planted) and an end marker (the end of the
@@ -1744,6 +1814,11 @@ protected:
 	FTransform LimbFollowMeshXform = FTransform::Identity;
 	bool bHasLimbFollowMeshXform = false;
 
+	// The climb wall the limb IK was last given (world), so the pins fading out into a mantle up keep their wall collider
+	// (RefreshLimbIKPlanes) instead of losing it the tick the climb ends.
+	FVector LimbIKLastWallPoint = FVector::ZeroVector;
+	FVector LimbIKLastWallNormal = FVector::ZeroVector;
+
 	// Per-foot sim time (ms) until which that foot's plant/hang state may not flip again (FootHangCooldownSeconds debounce).
 	double LeftFootHangUnlockSimTimeMs = 0.0;
 	double RightFootHangUnlockSimTimeMs = 0.0;
@@ -1756,10 +1831,29 @@ protected:
 	bool bHasClimbDistancePrev = false;
 	float ClimbDistanceStride = 0.0f;
 
-	// Strike commit (ResolveClimbMoveInput): the last commanded (non-idle) climb input - held after a release to finish a
-	// committed strike - and whether it is being held right now.
+	// Speed blending (RefreshClimbDistanceSpeed): the clean move phase last tick, and the triangulation cache for querying the
+	// blendspace with ClimbBlendInput.
+	float ClimbMovePhasePrev = 0.0f;
+	bool bHasClimbMovePhasePrev = false;
+	int32 ClimbBlendInputTriangulationCache = INDEX_NONE;
+	mutable bool bWarnedClimbPhaseOnIdle = false;
+
+	// The blendspace input (RefreshClimbBlendInput): its direction (round, unit - same axes as the intent) and push (0..1),
+	// whether a reversal is passing through the centre, and the published square-mapped input.
+	FVector2D ClimbBlendDir = FVector2D(1.0, 0.0);
+	float ClimbBlendPush = 0.0f;
+	bool bClimbBlendReversing = false;
+	FVector2D ClimbBlendInput = FVector2D::ZeroVector;
+
+	// Strike commit (ResolveClimbMoveInput): the last SETTLED commanded (non-idle) climb input - held after a release to finish
+	// a committed strike - and whether it is being held right now.
 	FVector ClimbLastMoveInput = FVector::ZeroVector;
 	bool bClimbStrikeCommitting = false;
+
+	// Direction settle (ResolveClimbMoveInput): another of the 8 directions waiting to be adopted (INDEX_NONE = none) and the
+	// game time it started.
+	int32 ClimbPendingDirection = INDEX_NONE;
+	double ClimbPendingDirectionSinceSeconds = 0.0;
 
 	FVector ClimbDominantSurfaceNormalCache = FVector::ZeroVector;
 	FVector ClimbDominantSurfaceLocationCache = FVector::ZeroVector;

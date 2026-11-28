@@ -147,7 +147,7 @@ void URogueClimbContactBaker::OnApply_Implementation(UAnimSequence* Animation)
 
 	// Stamp a monotonic 0..1 phase curve so the runtime can read the clip's position live (OnRevert above cleared any prior
 	// one). Two endpoint keys = a linear ramp; the runtime maps this phase to the upcoming plant.
-	if (!PhaseCurveName.IsNone())
+	if (bStampPhaseCurve && !PhaseCurveName.IsNone())
 	{
 		UAnimationBlueprintLibrary::AddCurve(Animation, PhaseCurveName, ERawCurveTrackTypes::RCT_Float);
 		UAnimationBlueprintLibrary::AddFloatCurveKey(Animation, PhaseCurveName, 0.0f, 0.0f);

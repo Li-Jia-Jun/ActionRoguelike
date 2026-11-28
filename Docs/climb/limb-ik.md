@@ -46,12 +46,12 @@ rig (anim):           input pose → weight shift → Climb Surface Warp → Cli
 ### Predictive placement (sustained climb)
 - **Bake, offline:** `URogueClimbContactBaker` (an Animation Modifier) finds each plant at the stance curve's rising crossing of `PlantDetectThreshold`.
   - It stores the contact's **component-space** landing in `URogueClimbContactMetaData`: two per limb on two-strike clips, with holds that wrap the loop seam handled circularly.
-  - It also stamps a monotonic `ClimbPhase` 0 → 1 curve, because a stance value repeats and a phase value doesn't.
+  - It also stamps a monotonic `ClimbPhase` 0 → 1 curve, because a stance value repeats and a phase value doesn't. Turn `bStampPhaseCurve` off for the idle clip: only move clips may carry it ([Speed blending](climb-locomotion.md#speed-blending)).
 - **Destination clip:**
-  - Moving = the dominant blendspace sample (`GetDominantClimbClip`; note the axis swap, BS input = `(Intent.Y, Intent.X)`).
+  - Moving = the dominant blendspace sample (`GetDominantClimbClip`; from the raw intent, so the IK switches at the stick's clip change while the pose crossfades; note the axis swap, BS input = `(Intent.Y, Intent.X)`).
   - Idle = `ClimbIdleClip`, baked the same way.
 - **Per limb, per tick:**
-  1. Phase from the live `ClimbPhase` curve.
+  1. Phase = the clean move phase (`GetClimbMovePhase`: `ClimbPhase / ClimbMoveWeight`, so the centre idle and the idle state don't dilute it; see [Speed blending](climb-locomotion.md#speed-blending)).
   2. `W` = the **destination clip's own** stance curve at that phase, never the blended pose (crossfades smear it).
   3. Plant = the nearest in phase, circularly (`FindNearestPlant`).
   4. While unlocked: target = `MeshXform · Landing`, warped through the surface map and traced onto the wall (`ResolvePlantTarget`). It's re-resolved every tick, so the body's travel is folded in.
@@ -86,10 +86,16 @@ flowchart LR
   - Leg: stays unpinned, and the foot probe's `bHanging` drives the hang.
 
 ### Foot probes (hang detection)
-- `ProbeFoot` sphere-sweeps from the **animated foot** toward the dominant plane, within `FootProbeReach`. A climbable same-face hit = a foothold; otherwise `bHanging`.
+- `ProbeFoot` sphere-sweeps toward the dominant plane, within `FootProbeReach`, from the origin `GetFootProbeOrigin` gives. A climbable same-face hit = a foothold; otherwise `bHanging`.
+  - **Moving:** from the **animated foot**, so plant and hang change during the swing.
+  - **Idle** (push ≤ `FootPlantIdleInputDeadzone`): from where the **idle clip puts the foot**. That is its baked landing (`ClimbIdleClip`'s contact data, `Plants[0].Landing`, component space) placed by the mesh's current transform. With no baked idle foot it falls back to the animated foot.
 - **Release hysteresis:** a planted foot searches wider (`FootProbeReleaseHysteresis`), so it's harder to release than to acquire.
-- **The flicker was a feedback loop, not noise:** the climb pose puts the foot farther out than the hang pose, so plant → foot out → miss → hang → foot in → hit → plant, round and round.
-- **Fix: the idle latch.** While idle, a hanging foot may not re-plant, so hang becomes an absorbing state and converges to a still dangle. Moving re-enables re-planting (motion hides the loop).
+- **Debounce:** once a foot flips, it holds for `FootHangCooldownSeconds` (0.12 s) before it may flip again.
+- **Why idle probes the destination.** At idle the animated foot depends on the decision it drives. The climb pose puts the foot farther out than the hang pose, so plant → foot out → miss → hang → foot in → hit → plant, round and round. The idle origin breaks that loop by construction: nothing animated can move it. That covers the entry blend toward the brace pose, the AnimBP's leg-hang layers and the dead hang's drop.
+  - It's the same data the idle pins resolve against, so the probe asks the question the idle pins act on: *will the idle foot have a hold?*
+  - **Moving platforms:** compatible. The origin is recomputed every tick from the live mesh transform and nothing is cached in world space, so it rides the capsule and whatever it climbs on.
+- **What it replaced: the idle latch.** At idle a hanging foot wasn't allowed to re-plant, which made hang an absorbing state. It stopped the loop, but it also froze any passing miss. On climb entry the foot is still blending into the brace pose, so the first probes missed. The latch held that miss: both feet hanging → a dead hang 0.3 s later, mid-wall too.
+- **Behaviour at idle now:** a foot that stops over a void re-plants if the idle pose has a foothold (the retreat brings it to its idle grip). A foothold under the live foot but not under the idle foot reads as hanging.
 
 ### When the feet hang
 - **A hanging foot lets go:** its pin releases and its weight fades out at `FootHangBlendSpeed`; nothing approaches or locks until a foothold is back ([Hang](hang.md#a-hanging-foot-lets-go)).

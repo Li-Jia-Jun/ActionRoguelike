@@ -9,9 +9,10 @@ T* = the lowest T with  |Sᵢ + T − Hᵢ| ≤ Lᵢ  (both hands)   and   (Sᵢ
 Here `Sᵢ` is a shoulder, `Hᵢ` its hand pin, `Lᵢ` the hand's leash limit at the dead-hang angle, and `P`, `N` the wall the hands are on. Part of the [Climbing docs](README.md).
 
 ## Hang states
-- **Per foot:** `ProbeFoot` sphere-sweeps from the **animated foot** toward the dominant plane, within `FootProbeReach`. A climbable same-face hit = a foothold; none = that foot hangs (`LeftFootProbe` / `RightFootProbe.bHanging`, `IsLeftFootHanging()` / `IsRightFootHanging()`).
-  - Following the live foot lets plant and hang change **during motion**.
-  - Steadying it: a planted foot searches wider (`FootProbeReleaseHysteresis`); at idle a hanging foot can't re-plant (the idle latch); a flip holds for `FootHangCooldownSeconds`. Details in [Limb IK](limb-ik.md#foot-probes-hang-detection).
+- **Per foot:** `ProbeFoot` sphere-sweeps toward the dominant plane, within `FootProbeReach`. A climbable same-face hit = a foothold; none = that foot hangs (`LeftFootProbe` / `RightFootProbe.bHanging`, `IsLeftFootHanging()` / `IsRightFootHanging()`).
+  - **Moving**, it starts at the **animated foot**, so plant and hang change during motion.
+  - **Idle**, it starts where the **idle clip puts the foot**: its baked landing, in the current mesh frame. Nothing animated moves that point, so the decision can't chase the pose it drives. A foot still blending into the brace pose on climb entry can't fake a hang either.
+  - Steadying it: a planted foot searches wider (`FootProbeReleaseHysteresis`), and a flip holds for `FootHangCooldownSeconds`. Details in [Limb IK](limb-ik.md#foot-probes-hang-detection).
 - **Gross hang:** `IsLowerBodyHanging()` = **both** feet hanging.
   - It used to be "either foot" from the grid's leg rows. That over-fired: one foot over a void made both legs hang off a good foothold. The single-foot case is now handled per foot.
 - **Through a corner turn**, the probes and the gross hang freeze at their pre-turn values, so one smoothed alpha spans climb ↔ corner ([Corner turns](corner-turns.md)).

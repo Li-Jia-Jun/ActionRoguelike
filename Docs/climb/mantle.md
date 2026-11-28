@@ -110,6 +110,28 @@ Before the fix, on 30–40° walls leaning away, the lip scan failed (no cyan or
   - A CMC-less Mover character keeps the lock for free, if the clip has real root motion.
   - That's why `ForceRootLock`, `IgnoreRootMotion` and `RootMotionAttribute` all failed: there was nothing to lock.
 
+## Start pose: climb → montage
+The montage crossfades the climb pose out over its own **Blend In**, but the climb's outputs used to stop on the tick the mode changed. The blend can't hide a step in them. Some feed the pose under the montage (the blendspace input, the hang flags); others sit on top of it in the Control Rig (the limb IK, the weight shift). On that frame the montage is still near weight 0, so for one frame the climb clip's FK reach showed (over the edge), and then the montage's first frame (below it) blended in. The fix is that every climb output eases out at one rate, so it is gone exactly when the montage is fully in:
+
+```
+fade rate = 3 / montage Blend In        (FInterpTo: ~95% done by the end of the blend-in)     GetClimbExitFadeSpeed
+```
+
+| Climb output | On the hand-off |
+|---|---|
+| Limb IK weights | Fade. Each limb stays aimed at its last hold; the reach cap bends it as the body rises |
+| `ClimbBodyShift` / `ClimbChestRotation` (the dead-hang drop included) | Fade |
+| IK wall plane | The last climb wall, kept while any pin is still shown |
+| Blendspace input | Eases to idle at `ClimbIdleBlendSpeed`, like a release (any exit) |
+| Foot hang flags | Frozen through the mantle, as in a corner turn; the walk clears them |
+| Surface warp weight | Eases out at `ClimbSurfaceWarpBlendSpeed` on the last map (already did) |
+
+- **The rule:** when another system takes over the pose, every signal the component publishes for the old pose stays continuous until the new pose is fully in. Either fade it at the receiver's blend-in rate, or freeze it.
+- **Only into a mantle up.** A fall or a jump-off still drops at once: the body leaves the wall, and a held hand would stretch after it.
+- **Removing an asset's smoothing moves its job into code, exits included.** The input snapping to (0, 0) off the climb only became visible when the blendspace's Weight Speed went off ([the ring walk](climb-locomotion.md#the-blendspace-input-ring-walk)).
+- **AnimBP:** keep the Control Rig evaluated while the weights fade. Gate it on the pin weights, not on "is climbing".
+- **Tune** with the montage's Blend In: the IK and the weight shift follow it.
+
 ## End pose: montage → locomotion
 - **Problem:** the mantle ends in a tall arms-down stand far from the aim idle, so handing back to locomotion popped.
 - **Fix: three levers together**, each closing a different gap:
