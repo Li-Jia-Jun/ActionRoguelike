@@ -55,8 +55,12 @@ rig (anim):           input pose → weight shift → Climb Surface Warp → Cli
   2. `W` = the **destination clip's own** stance curve at that phase, never the blended pose (crossfades smear it).
   3. Plant = the nearest in phase, circularly (`FindNearestPlant`).
   4. While unlocked: target = `MeshXform · Landing`, warped through the surface map and traced onto the wall (`ResolvePlantTarget`). It's re-resolved every tick, so the body's travel is folded in.
-  5. `W ≥ PredictiveLockStanceValue` → world-lock. The [reach leash](idle-retreat.md) then keeps the held pin within the limb's reach.
+  5. `W ≥ PredictiveLockStanceValue` **and the target within the limb's full reach** → world-lock. The [reach leash](idle-retreat.md) then keeps the held pin within the limb's reach.
+     - Out of reach, it keeps **approaching** instead: re-aimed from the live body each tick, the reach cap bending the limb toward it. It locks once the body brings it within reach.
+     - *Why:* on a grab the idle clip's stance is 1 from its first frame. A hold locked while the body was still flying in was out of reach for good (the leash can't drag it back), and swung the hands behind the back.
   6. A trace miss (over a void) aims at the predicted anchor itself.
+- **Armed with the grab's entry.** The climb's pins stay off until the [entry phase](climb-enter-detection.md#6-the-entry-phase) arms them (`bClimbPinsArmed`): the body has arrived at the standoff and the brace pose has blended in. A hand-off (corner turn, mantle down) arms at once.
+- **The hold must be touchable:** a same-face hit (facing the frame, dot > 0.3) that isn't a ceiling (`IsTouchableSurface`). The body's lean is judged once, on the climb frame, so a steep facet or a hold's top still holds a hand.
 - **"The transition-to decides":** code state picks the regime (moving / idle / corner); the destination clip's own curve supplies the clean signal; inertialization smooths the pose.
 
 ```mermaid
@@ -71,7 +75,7 @@ flowchart LR
 - `LimbIKFollowSpeed` (1/s, default 15, `Mover|Climbing|LimbIK|Follow`) drives **both** the target given to the rig and the weight.
 - **Exponential** (`VInterpTo` / `FInterpTo`): each tick closes speed × dt of the gap. That's ~63% after 1/speed and ~95% after 3/speed (0.2 s at 15). 0 = raw.
 - **Frames:** a held pin is followed **in world** (it doesn't move). An approaching one is followed **in the body's frame**, so the body's own travel adds no lag.
-- A limb **not shown last tick** (weight 0) starts **at** its target.
+- A limb **not shown last tick** (weight 0) starts **at** its target. A [re-grip swing](idle-retreat.md) on such a limb starts from its **animated contact** (the socket), not from its last shown target, which is a frozen grip from an earlier climb (or nothing).
 - Inside a blendspace clip-switch window, both run at that window's rate.
 - Keep it high enough that the weight tracks the authored ramps.
 - **Why it replaced the target spring:** the spring started stale on an approach's first tick and trailed body-moving targets by ~0.18 s × speed, then slid into the hold after the lock. Both came from easing in the wrong frame and resetting on the wrong tick.
@@ -86,7 +90,7 @@ flowchart LR
   - Leg: stays unpinned, and the foot probe's `bHanging` drives the hang.
 
 ### Foot probes (hang detection)
-- `ProbeFoot` sphere-sweeps toward the dominant plane, within `FootProbeReach`, from the origin `GetFootProbeOrigin` gives. A climbable same-face hit = a foothold; otherwise `bHanging`.
+- `ProbeFoot` sphere-sweeps toward the climb frame's plane, within `FootProbeReach`, from the origin `GetFootProbeOrigin` gives. A touchable same-face hit (not a ceiling, facing the frame) = a foothold; otherwise `bHanging`.
   - **Moving:** from the **animated foot**, so plant and hang change during the swing.
   - **Idle** (push ≤ `FootPlantIdleInputDeadzone`): from where the **idle clip puts the foot**. That is its baked landing (`ClimbIdleClip`'s contact data, `Plants[0].Landing`, component space) placed by the mesh's current transform. With no baked idle foot it falls back to the animated foot.
 - **Release hysteresis:** a planted foot searches wider (`FootProbeReleaseHysteresis`), so it's harder to release than to acquire.
@@ -201,7 +205,7 @@ flowchart TD
 - **Spheres and capsules** test the mid joint **and** the middle of the lower bone (not its end, which touches the wall by design), padded by `JointRadius`.
 - **Body colliders:** capsules on bones (`BodyColliders`: torso, pelvis, head, the other limb), resolved each frame.
 - **The wall:** `ClimbLimbIKPlanes` from the component (mesh space, `RefreshLimbIKPlanes`) → the node's `Planes` pin.
-  - While climbing: the dominant plane.
+  - While climbing: the climb frame's plane.
   - Inner corner turn: both faces.
   - Outer corner, or off the wall: none (around a convex edge the old face's plane runs through open air).
   - `LimbIKWallMargin` = how far the joint's centre stays off the surface.
@@ -224,7 +228,7 @@ flowchart TD
 5. Check each limb's `SecondaryAxis`. A mirrored axis on one limb shows up as that limb shaking with `SecondaryAxisWeight` 1.
 
 ### Next
-- **Optional, world blockers:** let the wall check use the real surface instead of the flat dominant plane.
+- **Optional, world blockers:** let the wall check use the real surface instead of the flat climb frame.
   - Only worth it if knees / elbows clip into concave or bumpy walls, or splay near a cylinder's sides.
   - The preferred bend stays the clip's; only what counts as "in the wall" changes.
   - Cheapest form: each limb's `Planes` = the [surface map](surface-warp.md)'s tangent plane near its knee / elbow.

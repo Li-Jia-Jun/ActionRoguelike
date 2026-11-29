@@ -22,6 +22,7 @@
 #include "Player/Movement/RogueClimbContactMetaData.h"
 #include "MotionWarpingComponent.h"
 #include "MoveLibrary/MovementUtils.h"
+#include "MoverDataModelTypes.h"
 #include "DefaultMovementSet/LayeredMoves/AnimRootMotionLayeredMove.h"
 #include "CollisionShape.h"
 #include "CollisionQueryParams.h"
@@ -44,6 +45,12 @@ TAutoConsoleVariable<bool> CVarClimbingDebugSurfaceMap(TEXT("game.climbing.Debug
 	TEXT("Draw the climb surface map: the surface it found (teal points + wireframe + normals), the gap between the flat wall the ")
 	TEXT("clips are authored on and the real surface (orange = surface behind it, a flat-wall pose floats there; blue = in front, ")
 	TEXT("it would sink in), empty cells (red), and a gap readout. (0 = off, 1 = enabled)"),
+	ECVF_Cheat);
+
+TAutoConsoleVariable<float> CVarClimbingDebugSurfaceMapLift(TEXT("game.climbing.DebugSurfaceMapLift"), 2.0f,
+	TEXT("Draw the climb surface map this many cm off the surface: each cell along its own normal, the flat-wall draws (empty ")
+	TEXT("cells, the outline) along the plane normal. A line between two cells is a chord, so on a convex curve or over a bump ")
+	TEXT("it passes inside the wall; the lift keeps it visible. Draw only - the map itself is unchanged. (0 = on the surface)"),
 	ECVF_Cheat);
 
 
@@ -271,14 +278,21 @@ namespace
 			return FVector2D::ZeroVector;
 		}
 
-		// Same wall basis the climb mode uses, so the blendspace axes match the actual movement.
-		const FVector Up = Comp.GetUpDirection();
-		FVector WallUp = (Up - Up.ProjectOnToNormal(WallNormal)).GetSafeNormal();
-		if (WallUp.IsNearlyZero())
+		// Same wall basis the climb mode moved along, so the blendspace axes match the actual movement: the surface's basis where
+		// the body was heading (GetClimbMoveBasis) - reading the move back in the plane's axes would shrink it by the cosine of
+		// the turn between them - else the plane's.
+		FVector WallUp;
+		FVector WallRight;
+		if (!Comp.GetLastClimbMoveBasis(WallUp, WallRight))
 		{
-			WallUp = Up;
+			const FVector Up = Comp.GetUpDirection();
+			WallUp = (Up - Up.ProjectOnToNormal(WallNormal)).GetSafeNormal();
+			if (WallUp.IsNearlyZero())
+			{
+				WallUp = Up;
+			}
+			WallRight = FVector::CrossProduct(WallNormal, WallUp).GetSafeNormal();
 		}
-		const FVector WallRight = FVector::CrossProduct(WallNormal, WallUp).GetSafeNormal();
 
 		const FVector Intent = Comp.GetMovementIntent(); // world-space, magnitude 0-1
 		return FVector2D(FVector::DotProduct(Intent, WallUp), FVector::DotProduct(Intent, WallRight));
@@ -327,7 +341,9 @@ float URogueCharacterMoverComponent::GetClimbMoveSpeedFraction() const
 	// already zeros the along-wall velocity, so a non-zero fraction here would just skate the playrate against a body
 	// that isn't moving. It also collapses the hang idle<->move blend to the (dead-hang) idle - the relaxed pose you
 	// want when pinned - matching the body's held position.
-	if (!bCanMoveOnWall)
+	// The same while the stride check holds the climb (IsClimbMoveBlocked): the body holds still, so the anim does too. And
+	// through the grab's ENTRY (IsClimbEntryActive): the climb braces - its brace (idle) pose - until the limb IK arms.
+	if (!bCanMoveOnWall || bClimbMoveBlocked || IsClimbEntryActive())
 	{
 		return 0.0f;
 	}
@@ -440,9 +456,9 @@ void URogueCharacterMoverComponent::HandlePreSimulationTick(const FMoverTimeStep
 			? FMath::Min(static_cast<float>((NowMs - LastPreSimTimeMs) / 1000.0), 0.1f) : 0.0f;
 		LastPreSimTimeMs = NowMs;
 	}
-	SweepAndStoreWallHits();
-	RefreshClimbSurfaceInfo();
-	RefreshClimbSurfaceMap();     // the wall around the climber marched over the surface (needs this tick's dominant plane)
+	RefreshClimbSurface(TimeStep, InputCmd); // the surface map -> the climb frame -> grab / stay / move (the hands decide)
+	RefreshClimbEntry();                     // the grab's approach + brace: arrived, pose ready -> the limb IK arms
+	RefreshClimbStrideCheck(InputCmd);       // the stride the stick asks for, checked at its destination once per strike
 	RefreshClimbBlendInput();    // the blendspace input, eased in polar terms (GetClimbBlendInput)
 	RefreshClimbDistanceSpeed(); // along-wall speed from the clips' ClimbDistance (speed blending)
 	RefreshFootProbes();   // per-foot foothold probes + the both-feet gross-hang flag (self-gates on IsClimbing)
@@ -468,278 +484,69 @@ void URogueCharacterMoverComponent::HandlePreSimulationTick(const FMoverTimeStep
 	}
 }
 
-void URogueCharacterMoverComponent::SweepAndStoreWallHits()
-{
-	// Sweeps a capsule just in front of the character and stores any wall hits into CurrentWallHits.
-	
-	const USceneComponent* Updated = GetUpdatedComponent();
-	if (!Updated)
-	{
-		CurrentWallHits.Reset();
-		return;
-	}
-	
-	const FCollisionShape CapsuleShape = FCollisionShape::MakeCapsule(ClimbDetectionCapsuleRadius, ClimbDetectionCapsuleHalfHeight);
-	const FVector Forward = Updated->GetForwardVector();
-	FVector Start = Updated->GetComponentLocation() + Forward * ClimbDetectionForwardOffset;
-	FVector End = Start + Forward; // Sweep slightly ahead of the character
-	
-	if (IsClimbing())
-	{
-		// Bias up the WALL (not world up) so a tilted, receding surface is still caught. ClimbDominantSurfaceNormalCache
-		// still holds the previous frame's plane here (this runs before RefreshClimbSurfaceInfo resets it).
-		const FVector UpBias = GetClimbSampleUpBias(ClimbDominantSurfaceNormalCache);
-		Start += UpBias;
-		End += UpBias;
-	}
-	
-	FCollisionQueryParams QueryParams;
-	QueryParams.AddIgnoredActor(GetOwner());
-
-	TArray<FHitResult> Hits;
-	const bool bHitWall = GetWorld()->SweepMultiByChannel(Hits, Start, End, FQuat::Identity, ECC_WorldStatic, CapsuleShape, QueryParams);
-
-	if (bHitWall)
-	{
-		CurrentWallHits = MoveTemp(Hits);
-	}
-	else
-	{
-		CurrentWallHits.Reset();
-	}
-
-#if ENABLE_DRAW_DEBUG
-	const bool bDebugDrawEnable = CVarClimbingDebugDrawing.GetValueOnGameThread(); 
-	if (bDebugDrawEnable)
-	{
-		const FColor CapsuleColor = (CurrentWallHits.Num() > 0) ? FColor::Green : FColor::White;
-		DrawDebugCapsule(GetWorld(), Start, ClimbDetectionCapsuleHalfHeight, ClimbDetectionCapsuleRadius, FQuat::Identity, CapsuleColor, false, -1.0f, 0, 0.6f);
-
-		for (const FHitResult& Hit : CurrentWallHits)
-		{
-			DrawDebugPoint(GetWorld(), Hit.ImpactPoint, 30.0f, FColor::Blue, false, -1.0f);
-			DrawDebugDirectionalArrow(GetWorld(), Hit.ImpactPoint, Hit.ImpactPoint + Hit.ImpactNormal * 20.0f, 5.0f, FColor::Cyan, false, -1.0f, 0, 1.0f);
-		}
-	}
-#endif
-}
-
-void URogueCharacterMoverComponent::RefreshClimbSurfaceInfo()
-{
-	// Keep the previous dominant plane so we can smooth toward the new grid average (damps curved-surface jitter).
-	const FVector PrevNormal = ClimbDominantSurfaceNormalCache;
-	const FVector PrevLocation = ClimbDominantSurfaceLocationCache;
-
-	// Reset cached outputs each refresh. (bLowerBodyHanging is NOT reset here - RefreshFootProbes owns it, and freezes it
-	// through a corner turn.)
-	bFacingClimbableSurface = false;
-	bCanMoveOnWall = false;
-	ClimbDominantSurfaceNormalCache = FVector::ZeroVector;
-	ClimbDominantSurfaceLocationCache = FVector::ZeroVector;
-	LowerBodySupport = UpperBodySupport = LeftSupport = RightSupport = 0.0f;
-	ClimbSurfaceSamplesCache.Reset();
-
-	const USceneComponent* Updated = GetUpdatedComponent();
-	// Cheap gate: if the capsule sweep found nothing ahead, skip the (up to Rows*Cols) grid traces entirely.
-	if (!Updated || CurrentWallHits.Num() == 0)
-	{
-		return;
-	}
-
-	const int32 Rows = FMath::Max(1, ClimbGridRows);
-	const int32 Cols = FMath::Max(1, ClimbGridColumns);
-	
-	// While climbing, bias the whole grid up the wall (hands reach high, legs curl). Follow the WALL's up-slope
-	// (via PrevNormal — this frame's cache was reset above) so the samples stay on a tilted/receding surface. As a
-	// world-space vector added to each Origin below, it shifts the grid without changing its spacing.
-	const FVector ClimbUpBias = IsClimbing() ? GetClimbSampleUpBias(PrevNormal) : FVector::ZeroVector;
-
-	// Even spacing over the grid. Divide the span by (count - 1) so the first/last samples land exactly on
-	// the bottom/top (and left/right) bounds; step is 0 for a single row/column.
-	const float RowStep = (Rows > 1) ? (ClimbGridTopOffset - ClimbGridBottomOffset) / (Rows - 1) : 0.0f;
-	const float ColStep = (Cols > 1) ? (ClimbGridHalfWidth * 2.0f) / (Cols - 1) : 0.0f;
-
-	const FVector Base = Updated->GetComponentLocation();
-	const FVector Forward = Updated->GetForwardVector(); // trace direction; while climbing the tilted capsule already faces into the wall
-	const FVector Up = GetUpDirection();
-
-	// Grid STACKING axes. At entry the character is upright (world up/right are correct) AND there is no plane yet. While
-	// climbing the capsule is TILTED to the wall, so stack the grid along the WALL (WallUp/WallRight from the cached plane)
-	// - a world-up grid skews across a tilted face (the same class of bug as the mantle feet reference). GridRight uses the
-	// climb mode's cross(Normal, WallUp) convention, so the left/right columns match on vertical AND tilted walls.
-	FVector GridUp = Up;
-	FVector GridRight = FVector::CrossProduct(Up, Forward).GetSafeNormal();
-	if (IsClimbing() && !PrevNormal.IsNearlyZero())
-	{
-		GridUp = (Up - Up.ProjectOnToNormal(PrevNormal)).GetSafeNormal();
-		if (GridUp.IsNearlyZero()) { GridUp = Up; }
-		GridRight = FVector::CrossProduct(PrevNormal, GridUp).GetSafeNormal();
-	}
-
-	ClimbSurfaceSamplesCache.Reserve(Rows * Cols);
-
-	int32 ValidCount = 0;
-	FVector NormalSum = FVector::ZeroVector;
-	FVector PointSum = FVector::ZeroVector;
-
-	// Regional hit info (valid means climbable)
-	int32 GripValid = 0, GripTotal = 0;		// Upper body
-	int32 LowerValid = 0, LowerTotal = 0;
-	int32 LeftValid = 0, LeftTotal = 0;
-	int32 RightValid = 0, RightTotal = 0;
-
-	// Hand purchase for the climbability / move gates (see below). The LEG hang is no longer derived from the grid -
-	// each foot has its own foothold probe (RefreshFootProbes / ProbeFoot), so the bottom rows only feed the legacy
-	// LowerBodySupport scalar now.
-	int32 TopRowValid = 0;                  // valid cells in the hand (top) row
-
-	// Grid-based line-tracing
-	for (int32 Row = 0; Row < Rows; ++Row)
-	{
-		const float VOffset = ClimbGridBottomOffset + Row * RowStep; // row 0 = bottom, last row = top
-		const bool bLowerRow = (Row < ClimbLowerBodyRowCount);
-
-		for (int32 Col = 0; Col < Cols; ++Col)
-		{
-			const float HOffset = -ClimbGridHalfWidth + Col * ColStep; // col 0 = left, last col = right
-
-			const FVector Origin = Base + GridUp * VOffset + GridRight * HOffset + ClimbUpBias;
-			const FVector End = Origin + Forward * ClimbSampleReach;
-
-			FClimbSurfaceSample Sample;
-			FHitResult Hit;
-			const bool bTraceHit = GetWorld()->LineTraceSingleByChannel(Hit, Origin, End, ECC_WorldStatic, ClimbQueryParams);
-
-			if (bTraceHit)
-			{
-				const float SteepnessDot = FVector::DotProduct(Hit.ImpactNormal, Up);
-				const FVector HorizontalNormal = Hit.ImpactNormal.GetSafeNormal2D();
-				// Facing is a HORIZONTAL question, so compare the FLATTENED forward - else while climbing the tilted
-				// capsule's forward carries a vertical component that shrinks the dot and tightens the gate on steep walls.
-				FVector FlatForward = Forward.GetSafeNormal2D();
-				if (FlatForward.IsNearlyZero()) { FlatForward = Forward; }
-				// Clamp before Acos: dot of two unit vectors can drift slightly outside [-1,1] and yield NaN.
-				const float FacingDot = FMath::Clamp(FVector::DotProduct(FlatForward, -HorizontalNormal), -1.0f, 1.0f);
-				const float FacingDegrees = FMath::RadiansToDegrees(FMath::Acos(FacingDot));
-
-				if (IsSurfaceClimbable(SteepnessDot) && FacingDegrees <= MinHorizontalDegreesToStartClimbing)
-				{
-					Sample.bHit = true;
-					Sample.Point = Hit.ImpactPoint;
-					Sample.Normal = Hit.ImpactNormal;
-
-					++ValidCount;
-					NormalSum += Hit.ImpactNormal;
-					PointSum += Hit.ImpactPoint;
-				}
-			}
-			
-			// Record each hit sample
-			ClimbSurfaceSamplesCache.Add(Sample);
-
-			// Record regional result
-			const int32 ValidInc = Sample.bHit ? 1 : 0;
-			if (bLowerRow) { ++LowerTotal; LowerValid += ValidInc; }
-			else           { ++GripTotal;  GripValid  += ValidInc; }
-
-			if (Cols > 1)
-			{
-				if (Col < Cols / 2)             { ++LeftTotal;  LeftValid  += ValidInc; }
-				else if (Col >= (Cols + 1) / 2) { ++RightTotal; RightValid += ValidInc; }
-			}
-
-			// Hand row (top): counts only VALID (climbable) hits, for the hand-purchase / move gates.
-			if (Sample.bHit && Row == Rows - 1)
-			{
-				++TopRowValid;
-			}
-
-#if ENABLE_DRAW_DEBUG
-			if (CVarClimbingDebugDrawing.GetValueOnGameThread())
-			{
-				const FColor SampleColor = Sample.bHit ? FColor::Green : (bTraceHit ? FColor::Orange : FColor::Red);
-				DrawDebugLine(GetWorld(), Origin, bTraceHit ? Hit.ImpactPoint : End, SampleColor, false, -1.0f, 0, 0.5f);
-			}
-#endif
-		}
-	}
-
-	// Anim-facing support scalars, published whenever a wall is present (independent of the entry gate).
-	LowerBodySupport = (LowerTotal > 0) ? static_cast<float>(LowerValid) / LowerTotal : 0.0f;
-	UpperBodySupport = (GripTotal  > 0) ? static_cast<float>(GripValid)  / GripTotal  : 0.0f;
-	LeftSupport      = (LeftTotal  > 0) ? static_cast<float>(LeftValid)  / LeftTotal  : 0.0f;
-	RightSupport     = (RightTotal > 0) ? static_cast<float>(RightValid) / RightTotal : 0.0f;
-
-	if (ValidCount > 0)
-	{
-		const FVector TargetNormal = NormalSum.GetSafeNormal();
-		const FVector TargetLocation = PointSum / ValidCount;
-
-		// Snap on the first frame we (re)acquire a surface (no prior value to interp from), otherwise ease toward
-		// the new grid average to damp per-frame jitter on curved surfaces.
-		const float DeltaSeconds = GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.0f;
-		if (ClimbNormalSmoothingSpeed <= 0.0f || PrevNormal.IsNearlyZero() || DeltaSeconds <= 0.0f)
-		{
-			ClimbDominantSurfaceNormalCache = TargetNormal;
-			ClimbDominantSurfaceLocationCache = TargetLocation;
-		}
-		else
-		{
-			ClimbDominantSurfaceNormalCache = FMath::VInterpTo(PrevNormal, TargetNormal, DeltaSeconds, ClimbNormalSmoothingSpeed).GetSafeNormal();
-			ClimbDominantSurfaceLocationCache = FMath::VInterpTo(PrevLocation, TargetLocation, DeltaSeconds, ClimbNormalSmoothingSpeed);
-		}
-	}
-
-	// Gate 1 - hand purchase: the top (hand) row must have >= ClimbTopRowMinHits cells on wall. This is the SOLE
-	// coverage requirement (no torso/grip ratio): hands are what hold you on, legs are free to hang. Clamped to the
-	// column count so a narrow grid can still satisfy it.
-	const int32 TopRowHitsToClimb = FMath::Min(ClimbTopRowMinHits, Cols);
-	const bool bHandPurchasePass = (TopRowValid >= TopRowHitsToClimb);
-
-	// Gate 2 - consistency: every valid sample normal agrees with the average (rejects corners / fragments).
-	bool bConsistencyPass = (ValidCount > 0);
-	if (bConsistencyPass)
-	{
-		const float MinConsistencyDot = FMath::Cos(FMath::DegreesToRadians(MaxClimbNormalDeviationDegrees));
-		for (const FClimbSurfaceSample& Sample : ClimbSurfaceSamplesCache)
-		{
-			if (Sample.bHit && FVector::DotProduct(Sample.Normal, ClimbDominantSurfaceNormalCache) < MinConsistencyDot)
-			{
-				bConsistencyPass = false;
-				break;
-			}
-		}
-	}
-
-	bFacingClimbableSurface = bHandPurchasePass && bConsistencyPass;
-
-	// Movement needs more hand purchase than clinging: below the move threshold the character holds position (the climb
-	// mode zeros the along-wall intent) so a single handhold reads as an idle cling rather than a slide.
-	const int32 TopRowHitsToMove = FMath::Min(ClimbTopRowMinHitsToMove, Cols);
-	bCanMoveOnWall = bFacingClimbableSurface && (TopRowValid >= TopRowHitsToMove);
-
-	// bLowerBodyHanging is set from the per-foot probes (RefreshFootProbes), not the grid: it's true only when BOTH
-	// feet lack a reachable foothold. A single foot over a void stays braced and is handled per-foot (tuck / IK).
-
-#if ENABLE_DRAW_DEBUG
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread() && ValidCount > 0)
-	{
-		const FColor PlaneColor = bFacingClimbableSurface ? FColor::Green : FColor::Red;
-		DrawDebugDirectionalArrow(GetWorld(), ClimbDominantSurfaceLocationCache, ClimbDominantSurfaceLocationCache + ClimbDominantSurfaceNormalCache * 40.0f, 8.0f, PlaneColor, false, -1.0f, 0, 2.0f);
-	}
-#endif
-}
-
 bool URogueCharacterMoverComponent::IsSurfaceClimbable(float SteepnessDotProduct) const
 {
-	// SteepnessDotProduct = dot(surfaceNormal, up): ~0 for a vertical wall, ~+1 for a floor, ~-1 for a ceiling.
-	// A surface is a WALL when (1) it is near-vertical - leaning no more than MaxWallTiltFromVerticalDegrees from vertical,
+	// The MANTLE probes' strict face rule. SteepnessDotProduct = dot(surfaceNormal, up): ~0 for a vertical wall, ~+1 for a
+	// floor, ~-1 for a ceiling. A face when (1) it leans no more than MaxWallTiltFromVerticalDegrees from vertical either way,
 	// tested as |dot| = sin(tilt-from-vertical) <= sin(MaxWallTiltFromVerticalDegrees) - AND (2) it is NOT a walkable top
-	// (dot < MantleMinWalkableDot). Clause (2) is the explicit walk/wall gate: it keeps a walkable surface from ever
-	// counting as a wall even if the tilt limit is (mis)set above the walkable slope. With the default 40deg (< ~44deg
-	// walkable) it is redundant but free insurance.
+	// (dot < MantleMinWalkableDot): the explicit walk/wall gate, in case the tilt limit is (mis)set above the walkable slope.
 	const float MaxSteepnessDot = FMath::Sin(FMath::DegreesToRadians(MaxWallTiltFromVerticalDegrees));
 	return FMath::Abs(SteepnessDotProduct) <= MaxSteepnessDot && SteepnessDotProduct < MantleMinWalkableDot;
+}
+
+bool URogueCharacterMoverComponent::IsClimbableLean(const FVector& Normal) const
+{
+	// The BODY's lean, judged once (the climb frame, a corner turn's new face): no walkable slab - the climb hands off to
+	// walking there - and no steeper an overhang than MaxWallTiltFromVerticalDegrees. dot(n, up) = sin of the lean from
+	// vertical, + facing up (a slab), - facing down (an overhang).
+	const double UpDot = FVector::DotProduct(Normal.GetSafeNormal(), GetUpDirection());
+	return UpDot < MantleMinWalkableDot && UpDot >= -FMath::Sin(FMath::DegreesToRadians(MaxWallTiltFromVerticalDegrees));
+}
+
+bool URogueCharacterMoverComponent::IsTouchableSurface(const FVector& Normal) const
+{
+	// One SAMPLE (a map cell, a hand / foot hold): anything a hand or a foot can press on - all but a ceiling, facing down no
+	// more than ClimbSurfaceCeilingDegrees past vertical. Deliberately looser than the body's lean: a steep facet, the top of a
+	// hold or a band of an overhang doesn't end the wall - the frame's lean does.
+	const double UpDot = FVector::DotProduct(Normal.GetSafeNormal(), GetUpDirection());
+	return UpDot >= -FMath::Sin(FMath::DegreesToRadians(ClimbSurfaceCeilingDegrees));
+}
+
+void URogueCharacterMoverComponent::GetClimbCapsuleSize(float& OutRadius, float& OutHalfHeight) const
+{
+	OutRadius = 34.0f;
+	OutHalfHeight = 88.0f;
+	if (const UCapsuleComponent* Capsule = Cast<UCapsuleComponent>(GetUpdatedComponent()))
+	{
+		OutRadius = Capsule->GetScaledCapsuleRadius();
+		OutHalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+	}
+}
+
+bool URogueCharacterMoverComponent::DoesClimbCapsuleFit(const FVector& Center, const FVector& FaceNormal) const
+{
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+	float CapR = 0.0f;
+	float CapHH = 0.0f;
+	GetClimbCapsuleSize(CapR, CapHH);
+	// Facing into the face, up along its up-slope - the climb's own orientation rule.
+	const FVector Up = GetUpDirection();
+	const FVector N = FaceNormal.GetSafeNormal();
+	FVector FaceUp = FVector::VectorPlaneProject(Up, N).GetSafeNormal();
+	if (FaceUp.IsZero())
+	{
+		FaceUp = Up;
+	}
+	const FQuat Rotation = FRotationMatrix::MakeFromZX(FaceUp, -N).ToQuat();
+	// Shrunk by the shared skin: resting one radius off a face, or a hair's penetration the move resolves, still fits.
+	const float Skin = FMath::Max(ClimbFitSkin, 0.0f);
+	const float Radius = FMath::Max(CapR - Skin, 1.0f);
+	const FCollisionShape Shape = FCollisionShape::MakeCapsule(Radius, FMath::Max(CapHH - Skin, Radius));
+	return !World->OverlapAnyTestByChannel(Center, Rotation, ECC_WorldStatic, Shape, ClimbQueryParams);
 }
 
 FVector URogueCharacterMoverComponent::GetClimbSampleUpBias(const FVector& PlaneNormal) const
@@ -1121,7 +928,7 @@ void URogueCharacterMoverComponent::RefreshFootProbes()
 
 	// Gross lower-body hang (drives the dead-hang UPPER body) only when BOTH feet lack a foothold. A single foot over a
 	// void stays braced and is resolved per-foot (tuck / IK) - this is the OR->both flip enabled by the per-foot probes.
-	bLowerBodyHanging = bFacingClimbableSurface && LeftFootProbe.bHanging && RightFootProbe.bHanging;
+	bLowerBodyHanging = bCanClimb && LeftFootProbe.bHanging && RightFootProbe.bHanging;
 }
 
 bool URogueCharacterMoverComponent::IsFootHanging(int32 Limb) const
@@ -1191,11 +998,10 @@ FClimbFootProbeResult URogueCharacterMoverComponent::ProbeFoot(const FVector& Fo
 
 	if (bHit && !Hit.bStartPenetrating)
 	{
-		const float SteepnessDot = FVector::DotProduct(Hit.ImpactNormal, GetUpDirection());
-		// A foothold must be a climbable wall (not a floor/ceiling) and roughly on the same face as the climb plane
-		// (rejects a perpendicular inner-corner wall that happens to be within reach).
+		// A foothold: anything a foot can press on (not a ceiling) roughly on the same face as the climb frame (rejects a
+		// perpendicular inner-corner wall that happens to be within reach, and a floor below).
 		const bool bSameFace = FVector::DotProduct(Hit.ImpactNormal, WallNormal) > 0.3f;
-		if (IsSurfaceClimbable(SteepnessDot) && bSameFace)
+		if (IsTouchableSurface(Hit.ImpactNormal) && bSameFace) // a hold: anything but a ceiling (the body's lean is the frame's)
 		{
 			Result.bHanging = false;
 			Result.bHasTarget = true;
@@ -1239,9 +1045,8 @@ FClimbHandGrip URogueCharacterMoverComponent::ProbeContactToward(const FVector& 
 	if (GetWorld()->SweepSingleByChannel(Hit, Origin, End, FQuat::Identity, ECC_WorldStatic, Sphere, ClimbQueryParams)
 		&& !Hit.bStartPenetrating)
 	{
-		const float SteepnessDot = FVector::DotProduct(Hit.ImpactNormal, GetUpDirection());
 		const bool bSameFace = FVector::DotProduct(Hit.ImpactNormal, Normal) > 0.3f;
-		if (IsSurfaceClimbable(SteepnessDot) && bSameFace)
+		if (IsTouchableSurface(Hit.ImpactNormal) && bSameFace) // a hold: anything but a ceiling (the body's lean is the frame's)
 		{
 			Grip.bFound = true;
 			// Raw surface hit; the pin's LimbPinSurfaceOffset (the "lip" standoff) is applied once at consume (RefreshLimbPins).
@@ -1288,12 +1093,29 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 
 	// Pins run in BOTH the sustained climb and the corner turn. Climb uses the dominant plane; the corner uses its two
 	// cached faces. Anything else (falling, mantles) releases.
-	const bool bClimb = IsClimbing() && !ClimbDominantSurfaceNormalCache.IsNearlyZero() && Updated;
+	bool bClimb = IsClimbing() && !ClimbDominantSurfaceNormalCache.IsNearlyZero() && Updated;
 	const bool bCorner = IsCornerTurning() && Updated
 		&& !CornerTurn.OldWallNormal.IsNearlyZero() && !CornerTurn.NewWallNormal.IsNearlyZero();
 
+	// PINS ARM WITH THE ENTRY (RefreshClimbEntry): grabbing on from the air, the pins wait until the body has reached the wall
+	// and the brace pose is ready - a hold taken out of reach would be re-gripped from a point the body leaves behind (the
+	// hands swung behind the back). Until then the clip's own pose plays. Armed once, they stay on for the climb; a hand-off
+	// (a corner turn, the mantle down) arms at once; the corner turn's reactive pins never wait.
+	if (bClimb && !bClimbPinsArmed)
+	{
+		bClimb = false;
+	}
+	if (bCorner)
+	{
+		bClimbPinsArmed = true; // the turn hands back at the wall
+	}
+
 	if (!bClimb && !bCorner)
 	{
+		if (!IsClimbing())
+		{
+			bClimbPinsArmed = false; // off the climb: the next one arms again at the wall
+		}
 		// Not in a pin state (falling, mantles): let every pin go. Keep each Location FROZEN at its last pin (never zero it)
 		// so a Control Rig effector still blending out isn't dragged toward origin; re-entry acquires a fresh pin on the next
 		// stance. Into a mantle up the weight FADES with the montage's blend-in (GetClimbExitFadeSpeed), so each limb lets go
@@ -1609,46 +1431,201 @@ void URogueCharacterMoverComponent::RefreshLimbIKPlanes(const USkeletalMeshCompo
 	}
 }
 
-void URogueCharacterMoverComponent::RefreshClimbSurfaceMap()
+void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& TimeStep, const FMoverInputCmdContext& InputCmd)
 {
 	const USceneComponent* Updated = GetUpdatedComponent();
 	UWorld* World = GetWorld();
-	const FVector N = ClimbDominantSurfaceNormalCache.GetSafeNormal();
-	const bool bCanBuild = bBuildClimbSurfaceMap && IsClimbing() && Updated && World && !N.IsZero();
+	const bool bClimbing = IsClimbing();
+	bCanClimb = false;
+	bCanMoveOnWall = false;
+	bool bSeedRowsFromIdleClip = false;
+	bool bBuiltMap = false;
 
-	// The pose warp's strength: eased toward 1 while the map is being built, toward 0 otherwise.
-	const float WarpTarget = (bCanBuild && bClimbSurfaceWarp) ? 1.0f : 0.0f;
+	if (Updated && World && bClimbing)
+	{
+		// --- CLIMBING. The build frame: last tick's climb frame (the capsule's orientation now); else the caches a hand-off
+		// left (a grab hands over its entry frame, a corner turn snaps them onto the new face); else a hand-row probe along the
+		// capsule's forward (the mantle down hands over facing the wall, with no frame).
+		const FVector Center = Updated->GetComponentLocation();
+		FVector N = FVector::ZeroVector;
+		FVector PlanePoint = FVector::ZeroVector;
+		if (bClimbFrameValid)
+		{
+			N = ClimbFrameNormal;
+			PlanePoint = ClimbFrameLocation;
+		}
+		else if (!ClimbDominantSurfaceNormalCache.IsNearlyZero())
+		{
+			N = ClimbDominantSurfaceNormalCache.GetSafeNormal();
+			PlanePoint = ClimbDominantSurfaceLocationCache;
+		}
+		else
+		{
+			FClimbSurfaceMap Probe;
+			BuildClimbSurfaceMap(Probe, Center, -Updated->GetForwardVector(), Center, /*bHandRowOnly*/ true, 0.0, ClimbSampleReach);
+			FVector HoldPoint = FVector::ZeroVector;
+			FVector HoldNormal = FVector::ZeroVector;
+			if (Probe.CountHandRowCells(ClimbHandWindowHalfWidth, &HoldPoint, &HoldNormal) > 0)
+			{
+				N = HoldNormal;
+				PlanePoint = HoldPoint;
+			}
+		}
+
+		// The full map, the frame from it, then the gates: the hands' holds decide (grab / move), the frame's lean decides
+		// whether the body can stay at all (walkable = hand off to walking; too steep an overhang = fall).
+		int32 Holds = 0;
+		if (!N.IsNearlyZero())
+		{
+			BuildClimbSurfaceMap(ClimbSurfaceMap, Center, N, PlanePoint, /*bHandRowOnly*/ false, -1.0, -1.0, &bSeedRowsFromIdleClip);
+			bBuiltMap = true;
+			if (RefreshClimbFrame())
+			{
+				Holds = ClimbSurfaceMap.CountHandRowCells(ClimbHandWindowHalfWidth);
+				bCanClimb = Holds >= ClimbHandRowMinCells && IsClimbableLean(ClimbFrameNormal);
+				bCanMoveOnWall = bCanClimb && Holds >= FMath::Max(ClimbHandRowMinCellsToMove, ClimbHandRowMinCells);
+			}
+		}
+		if (!bCanClimb && CVarClimbingDebugDrawing.GetValueOnGameThread())
+		{
+			const double UpDot = bClimbFrameValid ? FVector::DotProduct(ClimbFrameNormal, GetUpDirection()) : 0.0;
+			UE_LOG(LogTemp, Log, TEXT("[ClimbSurface] the climb can't hold: %s"),
+				!bClimbFrameValid ? TEXT("no wall at the hand row (no frame)")
+				: (Holds < ClimbHandRowMinCells) ? TEXT("the hand row lost its holds")
+				: (UpDot >= MantleMinWalkableDot) ? TEXT("the frame turned walkable - handing off to walking")
+				: TEXT("the frame overhangs past MaxWallTiltFromVerticalDegrees"));
+		}
+	}
+	else if (Updated && World && !IsInClimbState())
+	{
+		// --- OFF THE WALL: no frame, no caches - unless the entry probe grabs and hands its frame to the climb.
+		bClimbFrameValid = false;
+		bClimbMoveBasisValid = false;
+		ClimbDominantSurfaceNormalCache = FVector::ZeroVector;
+		ClimbDominantSurfaceLocationCache = FVector::ZeroVector;
+
+		const bool bAirborneOk = !RequiresAirborneToGrab() || IsAirborne();
+		const FVector Up = GetUpDirection();
+		const FVector FlatForward = FVector::VectorPlaneProject(Updated->GetForwardVector(), Up).GetSafeNormal();
+		if (bAirborneOk && !IsClimbReentryOnCooldown(TimeStep.BaseSimTimeMs) && !FlatForward.IsZero())
+		{
+			// THE HANDS FIRST: the hand row only, traced ahead of the capsule centre (ClimbSampleReach) - the cheap grab probe
+			// (1-3 traces in open air, ~13 facing a wall).
+			const FVector Center = Updated->GetComponentLocation();
+			BuildClimbSurfaceMap(ClimbSurfaceMap, Center, -FlatForward, Center, /*bHandRowOnly*/ true, 0.0, ClimbSampleReach,
+				&bSeedRowsFromIdleClip);
+			bBuiltMap = true;
+			FVector HoldPoint = FVector::ZeroVector;
+			FVector HoldNormal = FVector::ZeroVector;
+			const int32 Holds = ClimbSurfaceMap.CountHandRowCells(ClimbHandWindowHalfWidth, &HoldPoint, &HoldNormal);
+
+			// The holds' wall faces the climber (horizontally, MinHorizontalDegreesToStartClimbing) and the stick pushes into it.
+			bool bCandidate = false;
+			if (Holds >= ClimbHandRowMinCells)
+			{
+				const FVector FlatNormal = FVector::VectorPlaneProject(HoldNormal, Up).GetSafeNormal();
+				const bool bFacing = !FlatNormal.IsZero()
+					&& FVector::DotProduct(FlatForward, -FlatNormal) >= FMath::Cos(FMath::DegreesToRadians(MinHorizontalDegreesToStartClimbing));
+				const FCharacterDefaultInputs* Inputs = InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
+				const FVector Intent = Inputs ? Inputs->GetMoveInput_WorldSpace().GetSafeNormal() : FVector::ZeroVector;
+				bCandidate = bFacing && FVector::DotProduct(Intent, -HoldNormal) >= ClimbEnterIntoWallDot;
+			}
+
+			// An ENTRY CANDIDATE: the full map in the holds' frame and the frame from it, which must lean climbably; then the
+			// capsule must fit at its climb pose (moved along the frame's normal to the standoff off the surface under it).
+			if (bCandidate)
+			{
+				BuildClimbSurfaceMap(ClimbSurfaceMap, Center, HoldNormal, HoldPoint, /*bHandRowOnly*/ false, -1.0, -1.0, &bSeedRowsFromIdleClip);
+				if (RefreshClimbFrame() && IsClimbableLean(ClimbFrameNormal)
+					&& ClimbSurfaceMap.CountHandRowCells(ClimbHandWindowHalfWidth) >= ClimbHandRowMinCells)
+				{
+					float CapR = 0.0f;
+					float CapHH = 0.0f;
+					GetClimbCapsuleSize(CapR, CapHH);
+					const FVector Pose = Center - ClimbFrameNormal * (FVector::DotProduct(Center - ClimbFrameLocation, ClimbFrameNormal) - CapR);
+					bCanClimb = DoesClimbCapsuleFit(Pose, ClimbFrameNormal);
+#if ENABLE_DRAW_DEBUG
+					if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+					{
+						// The grab's fit test: green = fits (the grab is available), red = blocked.
+						FVector FaceUp = FVector::VectorPlaneProject(Up, ClimbFrameNormal).GetSafeNormal();
+						if (FaceUp.IsZero())
+						{
+							FaceUp = Up;
+						}
+						DrawDebugCapsule(World, Pose, CapHH, CapR, FRotationMatrix::MakeFromZX(FaceUp, -ClimbFrameNormal).ToQuat(),
+							bCanClimb ? FColor::Green : FColor::Red, false, -1.0f, 0, 0.8f);
+					}
+#endif
+				}
+				if (!bCanClimb)
+				{
+					// No grab: nothing to hand over.
+					bClimbFrameValid = false;
+					ClimbDominantSurfaceNormalCache = FVector::ZeroVector;
+					ClimbDominantSurfaceLocationCache = FVector::ZeroVector;
+				}
+			}
+		}
+	}
+	else
+	{
+		// --- A TRAVERSAL (mantle, corner turn): its own mode owns the pose; the last map stays while the warp fades. No frame
+		// carries over - the next climb starts from the caches the hand-off leaves (a corner turn and the mantle down seed them
+		// with the face they validated).
+		bClimbFrameValid = false;
+		bClimbMoveBasisValid = false;
+		// The gate stays OPEN: a traversal only hands back to the climb onto a face it validated (the always-succeed contract),
+		// and the climb's exit check may run on the hand-off tick itself - before the climb's own pass here can judge the face.
+		// Read as "can't hold", it dropped the body the instant the mantle down handed over. (The entry branch of the climb
+		// transition ignores it in a traversal; nothing else reads it then.)
+		bCanClimb = true;
+	}
+
+	// The pose warp's strength: eased toward 1 while climbing on a map, toward 0 otherwise - off the wall the last map is kept
+	// while it fades (world space, so it still describes that surface), then dropped.
+	const bool bWarpOn = bClimbing && bClimbSurfaceWarp && ClimbSurfaceMap.bValid && ClimbSurfaceMap.StartCell != INDEX_NONE;
+	const float WarpTarget = bWarpOn ? 1.0f : 0.0f;
 	ClimbSurfaceWarpWeight = (ClimbSurfaceWarpBlendSpeed > 0.0f && LastPreSimDeltaSeconds > 0.0f)
 		? FMath::FInterpTo(ClimbSurfaceWarpWeight, WarpTarget, LastPreSimDeltaSeconds, ClimbSurfaceWarpBlendSpeed)
 		: WarpTarget;
-
-	if (!bCanBuild)
+	if (!bClimbing && !bBuiltMap && ClimbSurfaceWarpWeight <= 0.01f)
 	{
-		// Off the wall (a mantle, a corner turn, a fall): keep the LAST map while the warp fades out - it's world space, so it
-		// still describes that surface - then drop it.
-		if (ClimbSurfaceWarpWeight <= 0.01f)
-		{
-			ClimbSurfaceWarpWeight = 0.0f;
-			ClimbSurfaceMap.bValid = false;
-		}
-		return;
+		ClimbSurfaceWarpWeight = 0.0f;
+		ClimbSurfaceMap.bValid = false;
 	}
 
-	// Frame: the capsule centre projected onto the dominant plane (the flat wall the clips are played against), with Up =
-	// gravity flattened onto it - the same wall frame as the weight shift.
-	const FVector Center = Updated->GetComponentLocation();
-	const FVector Origin = Center - N * FVector::DotProduct(Center - ClimbDominantSurfaceLocationCache, N);
+	if (bBuiltMap && (bClimbing || ClimbSurfaceMap.StartCell != INDEX_NONE))
+	{
+		DrawClimbSurfaceMapDebug(bSeedRowsFromIdleClip);
+	}
+}
 
-	// MARCHED over the surface (FClimbSurfaceMap::Build): one start cell traced straight into the wall, every other cell
-	// stepped to one spacing along the surface from a neighbour - so the grid wraps round a curve. Line traces, not spheres: a
-	// sphere's first contact on a curved surface is off its centre line, which is exactly the error this map exists to remove.
+void URogueCharacterMoverComponent::BuildClimbSurfaceMap(FClimbSurfaceMap& OutMap, const FVector& Center, const FVector& PlaneNormal,
+	const FVector& PlanePoint, bool bHandRowOnly, double FrontReach, double BackReach, bool* bOutSeedRowsFromIdleClip) const
+{
+	const UWorld* World = GetWorld();
+	const FVector N = PlaneNormal.GetSafeNormal();
+	if (!World || N.IsZero())
+	{
+		OutMap = FClimbSurfaceMap();
+		return;
+	}
+	const FVector Up = GetUpDirection();
+
+	// Frame: the capsule centre projected onto the plane (the flat wall the clips are played against), with Up = gravity
+	// flattened onto it - the same wall frame as the weight shift.
+	const FVector Origin = Center - N * FVector::DotProduct(Center - PlanePoint, N);
+
+	// MARCHED over the surface (FClimbSurfaceMap::BuildFromSeedRows). Line traces, not spheres: a sphere's first contact on a
+	// curved surface is off its centre line, which is exactly the error this map exists to remove.
 	FClimbSurfaceMapBuildSettings Settings;
 	Settings.Columns = ClimbSurfaceMapColumns;
 	Settings.Rows = ClimbSurfaceMapRows;
 	Settings.Min = FVector2D(-ClimbSurfaceMapHalfWidth, ClimbSurfaceMapBottom);
 	Settings.Max = FVector2D(ClimbSurfaceMapHalfWidth, ClimbSurfaceMapTop);
-	Settings.FrontReach = ClimbSurfaceMapFrontReach;
-	Settings.BackReach = ClimbSurfaceMapBackReach;
+	Settings.FrontReach = (FrontReach >= 0.0) ? FrontReach : ClimbSurfaceMapFrontReach;
+	Settings.BackReach = (BackReach >= 0.0) ? BackReach : ClimbSurfaceMapBackReach;
 	Settings.MaxTurnPerCellDegrees = ClimbSurfaceMapMaxTurnPerCell;
 	{
 		// The snap radius in cm: ClimbSurfaceMapSnapCells x the mean cell spacing (across and up).
@@ -1656,116 +1633,781 @@ void URogueCharacterMoverComponent::RefreshClimbSurfaceMap()
 		const double SpacingY = (ClimbSurfaceMapTop - ClimbSurfaceMapBottom) / FMath::Max(ClimbSurfaceMapRows - 1, 1);
 		Settings.SnapRadius = ClimbSurfaceMapSnapCells * 0.5 * (FMath::Abs(SpacingX) + FMath::Abs(SpacingY));
 	}
-	// START ANCHOR: the coverage grid's valid hit nearest the body - wall the climb itself confirmed this tick (in a full hang,
-	// that's up at the hands). The map puts its start cell exactly on it.
+
+	// TWO SEED ROWS: the hands (traced first; they own every cell they can reach), then the feet (fill what the hands can't
+	// reach: past a ledge or a gap).
+	FClimbSurfaceMapSeedRows Seeds;
+	const bool bFromIdleClip = GetClimbSeedRowHeights(Seeds.HandHeight, Seeds.FeetHeight);
+	Seeds.SideCells = ClimbSurfaceMapSeedSideCells;
+	Seeds.LipSearch = ClimbHandRowLipSearch;
+	Seeds.bHandRowOnly = bHandRowOnly;
+	if (bOutSeedRowsFromIdleClip)
 	{
-		double BestDistSq = TNumericLimits<double>::Max();
-		for (const FClimbSurfaceSample& Sample : ClimbSurfaceSamplesCache)
-		{
-			if (!Sample.bHit)
-			{
-				continue;
-			}
-			const double DistSq = FVector::VectorPlaneProject(Sample.Point - Origin, N).SizeSquared();
-			if (DistSq < BestDistSq)
-			{
-				BestDistSq = DistSq;
-				Settings.StartHint = Sample.Point;
-				Settings.bHasStartHint = true;
-			}
-		}
+		*bOutSeedRowsFromIdleClip = bFromIdleClip;
 	}
-	const FVector UpDirection = GetUpDirection();
-	ClimbSurfaceMap.Build(Origin, N, UpDirection, Settings,
-		[this, World, &UpDirection](const FVector& Start, const FVector& End, FClimbSurfaceMapHit& OutHit)
+	if (!bWarnedSeedRowOutsideMap && (Seeds.HandHeight > ClimbSurfaceMapTop || Seeds.HandHeight < ClimbSurfaceMapBottom
+		|| Seeds.FeetHeight > ClimbSurfaceMapTop || Seeds.FeetHeight < ClimbSurfaceMapBottom))
+	{
+		bWarnedSeedRowOutsideMap = true;
+		UE_LOG(LogTemp, Warning, TEXT("[ClimbMap] A seed row lies outside the surface map (hand row %.0f cm, feet row %.0f cm, map %.0f .. %.0f cm along the wall's up): it is traced at the map's edge row instead. Widen ClimbSurfaceMapBottom / Top."),
+			Seeds.HandHeight, Seeds.FeetHeight, ClimbSurfaceMapBottom, ClimbSurfaceMapTop);
+	}
+
+	// The map only DESCRIBES: each hit records whether a hand or a foot may touch it (IsTouchableSurface) and its lean; a march
+	// carries on over anything, stopping only on geometry.
+	auto TraceWall = [this, World, &Up](const FVector& Start, const FVector& End, FClimbSurfaceMapHit& OutHit)
+	{
+		FHitResult Hit;
+		if (!World->LineTraceSingleByChannel(Hit, Start, End, ECC_WorldStatic, ClimbQueryParams) || Hit.bStartPenetrating)
 		{
-			FHitResult Hit;
-			if (!World->LineTraceSingleByChannel(Hit, Start, End, ECC_WorldStatic, ClimbQueryParams) || Hit.bStartPenetrating)
-			{
-				return false; // nothing there (a hole, past an edge), or the trace began inside geometry
-			}
-			OutHit.Point = Hit.ImpactPoint;
-			OutHit.Normal = Hit.ImpactNormal;
-			// The same wall rule as every climb probe (near-vertical, not walkable): a floor under the feet or a ledge top stops
-			// the march there.
-			OutHit.bClimbable = IsSurfaceClimbable(static_cast<float>(FVector::DotProduct(Hit.ImpactNormal, UpDirection)));
-			return true;
-		});
-	if (!ClimbSurfaceMap.bValid)
+			return false; // nothing there (a hole, past an edge), or the trace began inside geometry
+		}
+		OutHit.Point = Hit.ImpactPoint;
+		OutHit.Normal = Hit.ImpactNormal;
+		OutHit.bTouchable = IsTouchableSurface(Hit.ImpactNormal);
+		OutHit.UpDot = static_cast<float>(FVector::DotProduct(Hit.ImpactNormal, Up));
+		return true;
+	};
+	OutMap.BuildFromSeedRows(Origin, N, Up, Settings, Seeds, TraceWall);
+}
+
+void URogueCharacterMoverComponent::DrawClimbSurfaceMapDebug(bool bSeedRowsFromIdleClip) const
+{
+#if ENABLE_DRAW_DEBUG
+	UWorld* World = GetWorld();
+	if (!World || !ClimbSurfaceMap.bValid || !CVarClimbingDebugSurfaceMap.GetValueOnGameThread())
 	{
 		return;
 	}
-
-#if ENABLE_DRAW_DEBUG
-	if (CVarClimbingDebugSurfaceMap.GetValueOnGameThread())
+	const FColor SurfaceColor(0, 200, 170);    // teal: the surface found (marched from the hand seed)
+	const FColor FeetSeedColor(170, 210, 60);  // olive: marched from the FEET seed - the hands couldn't reach it (past a ledge / gap)
+	const FColor WalkableColor(120, 220, 255); // sky-blue dot: a walkable lean (n.up >= MantleMinWalkableDot) - recorded, not a stop
+	const FColor CeilingColor(255, 90, 200);   // pink dot: a ceiling (not touchable) - recorded, not a stop
+	const FColor BehindColor(255, 140, 0);     // orange: the cell sits behind its flat-wall spot - a flat-wall pose floats here
+	const FColor InFrontColor(60, 140, 255);   // blue: it sits in front - a flat-wall pose would sink in
+	const FColor PlaneColor(150, 150, 150);
+	const bool bSeedRows = ClimbSurfaceMap.HandRow != INDEX_NONE;
+	// Draw LIFTED off the surface (game.climbing.DebugSurfaceMapLift): a cell point sits exactly on the wall, and the
+	// wireframe line between two cells is a chord that passes inside a convex curve (by spacing^2 / 8R) or through a bump
+	// between them. Cells lift along their own normal; flat-wall draws along the plane normal. The gaps are measured unlifted.
+	const double Lift = FMath::Max(0.0f, CVarClimbingDebugSurfaceMapLift.GetValueOnGameThread());
+	const FVector PlaneLift = ClimbSurfaceMap.Normal * Lift;
+	auto LiftedCellPoint = [this, Lift](int32 Column, int32 Row)
 	{
-		const FColor SurfaceColor(0, 200, 170);   // teal: the surface found
-		const FColor BehindColor(255, 140, 0);    // orange: the cell sits behind its flat-wall spot - a flat-wall pose floats here
-		const FColor InFrontColor(60, 140, 255);  // blue: it sits in front - a flat-wall pose would sink in
-		const FColor PlaneColor(150, 150, 150);
-		int32 NumValid = 0;
-		double MinGap = TNumericLimits<double>::Max();
-		double MaxGap = TNumericLimits<double>::Lowest();
-		for (int32 Row = 0; Row < ClimbSurfaceMap.Rows; ++Row)
+		const FClimbSurfaceMapCell& Cell = ClimbSurfaceMap.Cell(Column, Row);
+		return Cell.Point + Cell.Normal * Lift;
+	};
+	int32 NumValid = 0;
+	double MinGap = TNumericLimits<double>::Max();
+	double MaxGap = TNumericLimits<double>::Lowest();
+	for (int32 Row = 0; Row < ClimbSurfaceMap.Rows; ++Row)
+	{
+		for (int32 Column = 0; Column < ClimbSurfaceMap.Columns; ++Column)
 		{
-			for (int32 Column = 0; Column < ClimbSurfaceMap.Columns; ++Column)
+			const FClimbSurfaceMapCell& Cell = ClimbSurfaceMap.Cell(Column, Row);
+			// The cell's FLAT-wall spot: where the clip's pose has a point with this (s, t) as its (u, v).
+			const FVector OnPlane = ClimbSurfaceMap.PlanePoint(ClimbSurfaceMap.CellUV(Column, Row));
+			if (!Cell.bValid)
 			{
-				const FClimbSurfaceMapCell& Cell = ClimbSurfaceMap.Cell(Column, Row);
-				// The cell's FLAT-wall spot: where the clip's pose has a point with this (s, t) as its (u, v).
-				const FVector OnPlane = ClimbSurfaceMap.PlanePoint(ClimbSurfaceMap.CellUV(Column, Row));
-				if (!Cell.bValid)
-				{
-					DrawDebugPoint(World, OnPlane, 6.0f, FColor::Red, false, -1.0f, 0);
-					continue;
-				}
-				++NumValid;
-				const double Gap = -ClimbSurfaceMap.HeightAbovePlane(Cell.Point);  // > 0 = behind the flat wall
-				MinGap = FMath::Min(MinGap, Gap);
-				MaxGap = FMath::Max(MaxGap, Gap);
-				const FVector Surface = Cell.Point;
-				DrawDebugPoint(World, Surface, 6.0f, SurfaceColor, false, -1.0f, 0);
-				DrawDebugLine(World, Surface, Surface + Cell.Normal * 6.0f, SurfaceColor, false, -1.0f, 0, 0.5f);
-				// Flat spot -> surface cell: how the warp moves the clip's pose here (round a curve it also slides sideways).
-				if (FVector::DistSquared(OnPlane, Surface) > 1.0)
-				{
-					DrawDebugLine(World, OnPlane, Surface, Gap > 0.0 ? BehindColor : InFrontColor, false, -1.0f, 0, 1.0f);
-				}
-				if (Column + 1 < ClimbSurfaceMap.Columns && ClimbSurfaceMap.Cell(Column + 1, Row).bValid)
-				{
-					DrawDebugLine(World, Surface, ClimbSurfaceMap.CellSurfacePoint(Column + 1, Row), SurfaceColor, false, -1.0f, 0, 0.5f);
-				}
-				if (Row + 1 < ClimbSurfaceMap.Rows && ClimbSurfaceMap.Cell(Column, Row + 1).bValid)
-				{
-					DrawDebugLine(World, Surface, ClimbSurfaceMap.CellSurfacePoint(Column, Row + 1), SurfaceColor, false, -1.0f, 0, 0.5f);
-				}
+				DrawDebugPoint(World, OnPlane + PlaneLift, 6.0f, FColor::Red, false, -1.0f, 0);
+				continue;
+			}
+			++NumValid;
+			const double Gap = -ClimbSurfaceMap.HeightAbovePlane(Cell.Point);  // > 0 = behind the flat wall
+			MinGap = FMath::Min(MinGap, Gap);
+			MaxGap = FMath::Max(MaxGap, Gap);
+			const FVector Surface = LiftedCellPoint(Column, Row);
+			const FColor CellColor = Cell.bFromFeetSeed ? FeetSeedColor : SurfaceColor;
+			// The dot carries the cell's CLASS (the wireframe its seed): a walkable or a ceiling lean is recorded, not a stop.
+			const FColor DotColor = !Cell.bTouchable ? CeilingColor : (Cell.UpDot >= MantleMinWalkableDot ? WalkableColor : CellColor);
+			DrawDebugPoint(World, Surface, 6.0f, DotColor, false, -1.0f, 0);
+			DrawDebugLine(World, Surface, Surface + Cell.Normal * 6.0f, CellColor, false, -1.0f, 0, 0.5f);
+			// Flat spot -> surface cell: how the warp moves the clip's pose here (round a curve it also slides sideways).
+			if (FVector::DistSquared(OnPlane, Cell.Point) > 1.0)
+			{
+				DrawDebugLine(World, OnPlane + PlaneLift, Surface, Gap > 0.0 ? BehindColor : InFrontColor, false, -1.0f, 0, 1.0f);
+			}
+			// The seed rows' own segments are drawn thicker.
+			const bool bSeedRow = bSeedRows && (Row == ClimbSurfaceMap.HandRow || Row == ClimbSurfaceMap.FeetRow);
+			if (Column + 1 < ClimbSurfaceMap.Columns && ClimbSurfaceMap.Cell(Column + 1, Row).bValid)
+			{
+				DrawDebugLine(World, Surface, LiftedCellPoint(Column + 1, Row), CellColor, false, -1.0f, 0, bSeedRow ? 2.0f : 0.5f);
+			}
+			if (Row + 1 < ClimbSurfaceMap.Rows && ClimbSurfaceMap.Cell(Column, Row + 1).bValid)
+			{
+				DrawDebugLine(World, Surface, LiftedCellPoint(Column, Row + 1), CellColor, false, -1.0f, 0, 0.5f);
 			}
 		}
+	}
 
-		// The flat wall's outline (the grid's extent laid flat on the dominant plane) and a readout of the gap range.
-		const FVector Corners[4] = {
-			ClimbSurfaceMap.PlanePoint(ClimbSurfaceMap.Min),
-			ClimbSurfaceMap.PlanePoint(FVector2D(ClimbSurfaceMap.Max.X, ClimbSurfaceMap.Min.Y)),
-			ClimbSurfaceMap.PlanePoint(ClimbSurfaceMap.Max),
-			ClimbSurfaceMap.PlanePoint(FVector2D(ClimbSurfaceMap.Min.X, ClimbSurfaceMap.Max.Y)) };
-		for (int32 Index = 0; Index < 4; ++Index)
+	// The seed rows: a label at each row's left end, and a white ring on each seed's cell (the feet seed's when it found wall).
+	if (bSeedRows)
+	{
+		const TCHAR* Source = bSeedRowsFromIdleClip ? TEXT("idle clip") : TEXT("fallback height");
+		const FVector HandLabel = ClimbSurfaceMap.PlanePoint(ClimbSurfaceMap.CellUV(0, ClimbSurfaceMap.HandRow)) + PlaneLift
+			- ClimbSurfaceMap.Right * 15.0;
+		const int32 Holds = ClimbSurfaceMap.CountHandRowCells(ClimbHandWindowHalfWidth);
+		const FString Lip = (ClimbSurfaceMap.HandRowDrop > 0.5f) ? FString::Printf(TEXT(", on a lip %.0f cm below"), ClimbSurfaceMap.HandRowDrop) : FString();
+		DrawDebugString(World, HandLabel, FString::Printf(TEXT("hand row (%s%s): %d hold(s)"), Source, *Lip, Holds),
+			nullptr, Holds >= ClimbHandRowMinCells ? FColor::White : FColor::Red, -1.0f, false, 1.0f);
+		if (ClimbSurfaceMap.FeetRow != INDEX_NONE)
 		{
-			DrawDebugLine(World, Corners[Index], Corners[(Index + 1) % 4], PlaneColor, false, -1.0f, 0, 0.5f);
+			const FVector FeetLabel = ClimbSurfaceMap.PlanePoint(ClimbSurfaceMap.CellUV(0, ClimbSurfaceMap.FeetRow)) + PlaneLift
+				- ClimbSurfaceMap.Right * 15.0;
+			const bool bFeetWall = ClimbSurfaceMap.FeetSeedCell != INDEX_NONE;
+			DrawDebugString(World, FeetLabel, FString::Printf(TEXT("feet row (%s): %s"), Source,
+				bFeetWall ? TEXT("braced") : TEXT("hanging")), nullptr, bFeetWall ? FColor::White : FColor::Orange, -1.0f, false, 1.0f);
+			if (ClimbSurfaceMap.Cells.IsValidIndex(ClimbSurfaceMap.FeetSeedCell))
+			{
+				const FClimbSurfaceMapCell& FeetSeed = ClimbSurfaceMap.Cells[ClimbSurfaceMap.FeetSeedCell];
+				DrawDebugCircle(World, FeetSeed.Point + FeetSeed.Normal * (Lift + 0.5), 5.0f, 12, FColor::White, false, -1.0f, 0, 0.8f,
+					ClimbSurfaceMap.Right, FVector::CrossProduct(FeetSeed.Normal, ClimbSurfaceMap.Right).GetSafeNormal(), false);
+			}
 		}
-		// The start cell: a white ring (the march grew from here).
-		if (ClimbSurfaceMap.Cells.IsValidIndex(ClimbSurfaceMap.StartCell))
+	}
+
+	// The flat wall's outline (the grid's extent laid flat on the frame's plane) and a readout of the gap range.
+	const FVector Corners[4] = {
+		ClimbSurfaceMap.PlanePoint(ClimbSurfaceMap.Min) + PlaneLift,
+		ClimbSurfaceMap.PlanePoint(FVector2D(ClimbSurfaceMap.Max.X, ClimbSurfaceMap.Min.Y)) + PlaneLift,
+		ClimbSurfaceMap.PlanePoint(ClimbSurfaceMap.Max) + PlaneLift,
+		ClimbSurfaceMap.PlanePoint(FVector2D(ClimbSurfaceMap.Min.X, ClimbSurfaceMap.Max.Y)) + PlaneLift };
+	for (int32 Index = 0; Index < 4; ++Index)
+	{
+		DrawDebugLine(World, Corners[Index], Corners[(Index + 1) % 4], PlaneColor, false, -1.0f, 0, 0.5f);
+	}
+	// The start cell (the hand seed): a white ring (the march grew from here), just above its lifted point.
+	if (ClimbSurfaceMap.Cells.IsValidIndex(ClimbSurfaceMap.StartCell))
+	{
+		const FClimbSurfaceMapCell& Start = ClimbSurfaceMap.Cells[ClimbSurfaceMap.StartCell];
+		DrawDebugCircle(World, Start.Point + Start.Normal * (Lift + 0.5), 5.0f, 12, FColor::White, false, -1.0f, 0, 0.8f,
+			ClimbSurfaceMap.Right, FVector::CrossProduct(Start.Normal, ClimbSurfaceMap.Right).GetSafeNormal(), false);
+	}
+	const FString Readout = NumValid > 0
+		? FString::Printf(TEXT("surface map %d/%d cells, gap to the flat wall %+.0f .. %+.0f cm"),
+			NumValid, ClimbSurfaceMap.Cells.Num(), MinGap, MaxGap)
+		: FString::Printf(TEXT("surface map 0/%d cells - no hold at the hand row"), ClimbSurfaceMap.Cells.Num());
+	DrawDebugString(World, Corners[2] + ClimbSurfaceMap.Normal * 10.0f, Readout, nullptr, FColor::White, -1.0f, false, 1.0f);
+#endif
+}
+
+bool URogueCharacterMoverComponent::GetClimbSeedRowHeights(double& OutHandHeight, double& OutFeetHeight) const
+{
+	// Where the idle clip holds: the average of its two baked hand holds / foot holds (each limb's first plant - the idle clip
+	// holds every limb for the whole loop), placed by the mesh's CURRENT transform and measured from the capsule centre along
+	// the CAPSULE's up - the body's own axis, so the heights hold for any pose (the capsule turned to a face is turned to its up).
+	// Static data riding the capsule, not the live pose - which depends on the very decisions these rows drive.
+	OutHandHeight = ClimbHandRowFallbackHeight;
+	OutFeetHeight = ClimbFeetRowFallbackHeight;
+	const USkeletalMeshComponent* Mesh = CacheOwnerCharacter ? CacheOwnerCharacter->GetMesh() : nullptr;
+	const USceneComponent* Updated = GetUpdatedComponent();
+	if (!Mesh || !ClimbIdleClip || !Updated)
+	{
+		return false;
+	}
+	const FVector Center = Updated->GetComponentLocation();
+	const FVector BodyUp = Updated->GetUpVector();
+	const FTransform MeshXform = Mesh->GetComponentTransform();
+	auto AverageHeight = [&](FName LimbA, FName LimbB, double& OutHeight)
+	{
+		const FRogueClimbLimbContact* A = GetLimbContact(ClimbIdleClip, LimbA);
+		const FRogueClimbLimbContact* B = GetLimbContact(ClimbIdleClip, LimbB);
+		if (!A || !B || A->Plants.Num() == 0 || B->Plants.Num() == 0)
 		{
-			const FClimbSurfaceMapCell& Start = ClimbSurfaceMap.Cells[ClimbSurfaceMap.StartCell];
-			DrawDebugCircle(World, Start.Point + Start.Normal * 0.5f, 5.0f, 12, FColor::White, false, -1.0f, 0, 0.8f,
-				ClimbSurfaceMap.Right, FVector::CrossProduct(Start.Normal, ClimbSurfaceMap.Right).GetSafeNormal(), false);
+			return false;
 		}
-		const FString Readout = NumValid > 0
-			? FString::Printf(TEXT("surface map %d/%d cells, gap to the flat wall %+.0f .. %+.0f cm"),
-				NumValid, ClimbSurfaceMap.Cells.Num(), MinGap, MaxGap)
-			: FString::Printf(TEXT("surface map 0/%d cells - no start cell (no wall at the anchor or near the body)"),
-				ClimbSurfaceMap.Cells.Num());
-		DrawDebugString(World, Corners[2] + ClimbSurfaceMap.Normal * 10.0f, Readout, nullptr, FColor::White, -1.0f, false, 1.0f);
+		const FVector Mid = 0.5 * (MeshXform.TransformPosition(A->Plants[0].Landing.GetLocation())
+			+ MeshXform.TransformPosition(B->Plants[0].Landing.GetLocation()));
+		OutHeight = FVector::DotProduct(Mid - Center, BodyUp);
+		return true;
+	};
+	double HandHeight = 0.0;
+	double FeetHeight = 0.0;
+	if (!AverageHeight(LeftHandStanceCurveName, RightHandStanceCurveName, HandHeight)
+		|| !AverageHeight(LeftFootStanceCurveName, RightFootStanceCurveName, FeetHeight))
+	{
+		return false; // keep both fallbacks: a half-baked idle clip shouldn't mix the two sources
+	}
+	OutHandHeight = HandHeight;
+	OutFeetHeight = FeetHeight;
+	return true;
+}
+
+bool URogueCharacterMoverComponent::SampleClimbStrip(const FVector2D& Offset, FVector& OutNormal, FVector& OutPoint, FVector2D& OutMeanUV) const
+{
+	// THE STRIP: the body's column (+- ClimbFrameStripHalfWidth), from the feet row up to the hand row - the whole body, so the
+	// capsule's tilt fits the hands and the feet - shifted by Offset in (s, t) (the stride check samples it at a destination).
+	// A sample every half cell, weighted by its coverage: a hole (a gap at the waist, the void under a hang) carries no
+	// weight, so in a hang the normal is the hands' alone. The bilinear samples ride the body, so the normal moves
+	// continuously as it climbs.
+	const FClimbSurfaceMap& Map = ClimbSurfaceMap;
+	if (!Map.bValid || Map.StartCell == INDEX_NONE || Map.HandRow == INDEX_NONE)
+	{
+		return false;
+	}
+	const FVector2D Step = Map.Spacing();
+	const double TopT = Map.CellUV(0, Map.HandRow).Y + Offset.Y;
+	const double BottomT = ((Map.FeetRow != INDEX_NONE) ? Map.CellUV(0, Map.FeetRow).Y : Map.CellUV(0, Map.HandRow).Y) + Offset.Y;
+	const int32 NumT = (TopT > BottomT) ? FMath::CeilToInt32((TopT - BottomT) / (0.5 * Step.Y)) + 1 : 1;
+	const double HalfWidth = FMath::Max(0.0f, ClimbFrameStripHalfWidth);
+	const int32 NumSideSteps = (HalfWidth > 0.0) ? FMath::Max(1, FMath::CeilToInt32(HalfWidth / (0.5 * Step.X))) : 0;
+
+#if ENABLE_DRAW_DEBUG
+	// White dots = the strip's samples (bigger = more coverage) - for the body's own strip only.
+	UWorld* World = GetWorld();
+	const bool bDraw = Offset.IsNearlyZero() && World && CVarClimbingDebugSurfaceMap.GetValueOnGameThread();
+	const double Lift = FMath::Max(0.0f, CVarClimbingDebugSurfaceMapLift.GetValueOnGameThread());
+#endif
+	FVector NormalSum = FVector::ZeroVector;
+	FVector PointSum = FVector::ZeroVector;
+	FVector2D UVSum = FVector2D::ZeroVector;
+	double WeightSum = 0.0;
+	for (int32 IndexT = 0; IndexT < NumT; ++IndexT)
+	{
+		const double T = (NumT > 1) ? FMath::Lerp(BottomT, TopT, static_cast<double>(IndexT) / (NumT - 1)) : TopT;
+		for (int32 IndexS = -NumSideSteps; IndexS <= NumSideSteps; ++IndexS)
+		{
+			const double S = Offset.X + ((NumSideSteps > 0) ? HalfWidth * IndexS / NumSideSteps : 0.0);
+			FVector Point;
+			FVector SurfaceNormal;
+			double Coverage = 0.0;
+			if (Map.Sample(FVector2D(S, T), Point, SurfaceNormal, &Coverage) && Coverage > UE_KINDA_SMALL_NUMBER)
+			{
+				NormalSum += SurfaceNormal * Coverage;
+				PointSum += Point * Coverage;
+				UVSum += FVector2D(S, T) * Coverage;
+				WeightSum += Coverage;
+#if ENABLE_DRAW_DEBUG
+				if (bDraw)
+				{
+					DrawDebugPoint(World, Point + SurfaceNormal * Lift, static_cast<float>(2.0 + 3.0 * Coverage), FColor::White, false, -1.0f, 0);
+				}
+#endif
+			}
+		}
+	}
+	OutNormal = NormalSum.GetSafeNormal();
+	if (WeightSum <= UE_KINDA_SMALL_NUMBER || OutNormal.IsZero())
+	{
+		return false;
+	}
+	OutPoint = PointSum / WeightSum;
+	OutMeanUV = UVSum / WeightSum;
+	return true;
+}
+
+bool URogueCharacterMoverComponent::RefreshClimbFrame()
+{
+	const USceneComponent* Updated = GetUpdatedComponent();
+	const FClimbSurfaceMap& Map = ClimbSurfaceMap;
+	const bool bHadFrame = bClimbFrameValid;
+	bClimbFrameValid = false;
+	bClimbFramePointUnderBody = false;
+	FVector StripNormal;
+	FVector StripPoint;
+	FVector2D StripUV;
+	if (!Updated || !SampleClimbStrip(FVector2D::ZeroVector, StripNormal, StripPoint, StripUV))
+	{
+		return false; // no surface along the body's strip (no hold at the hand row): no frame
+	}
+	const FVector Center = Updated->GetComponentLocation();
+
+	// Light smoothing for faceted meshes (ClimbFrameNormalSmoothingSpeed): eased from last tick's frame, raw on the first tick.
+	FVector FrameNormal = StripNormal;
+	if (bHadFrame && ClimbFrameNormalSmoothingSpeed > 0.0f && LastPreSimDeltaSeconds > 0.0f)
+	{
+		FrameNormal = FMath::VInterpTo(ClimbFrameNormal, StripNormal, LastPreSimDeltaSeconds, ClimbFrameNormalSmoothingSpeed).GetSafeNormal();
+		if (FrameNormal.IsZero())
+		{
+			FrameNormal = StripNormal;
+		}
+	}
+
+	// THE POINT: the real surface under the body (the standoff's reference) - not an average of points, which sits inside a
+	// curve and jumps in depth when a cell drops. Where there's no surface under the body (a hole at the waist, a hang), the
+	// strip's covered surface instead: the hands and feet, or the hands alone. Blended on the coverage under the body, so the
+	// standoff's target doesn't jump as the body crosses a wall's edge.
+	// The move direction looks ahead from the same spot (GetClimbMoveBasis): the body's (s, t), or the strip's covered middle.
+	FVector FramePoint = StripPoint;
+	ClimbMoveReferenceUV = StripUV;
+	{
+		FVector2D BodyUV;
+		FVector UnderPoint;
+		FVector UnderNormal;
+		double UnderCoverage = 0.0;
+		if (Map.Locate(Center, BodyUV) && Map.Sample(BodyUV, UnderPoint, UnderNormal, &UnderCoverage))
+		{
+			const double UnderWeight = FMath::SmoothStep(0.25, 0.75, UnderCoverage);
+			FramePoint = FMath::Lerp(FramePoint, UnderPoint, UnderWeight);
+			ClimbMoveReferenceUV = FMath::Lerp(ClimbMoveReferenceUV, BodyUV, UnderWeight);
+			bClimbFramePointUnderBody = UnderWeight >= 0.5;
+		}
+	}
+
+	ClimbFrameNormal = FrameNormal;
+	ClimbFrameLocation = FramePoint;
+	bClimbFrameValid = true;
+	// Every climb consumer (the climb mode's standoff and tilt, the probes, the pins, the weight shift, ...) reads the caches.
+	ClimbDominantSurfaceNormalCache = FrameNormal;
+	ClimbDominantSurfaceLocationCache = FramePoint;
+	// The map's flat frame becomes this frame: the plane the capsule turns to this tick, so the one the clip's pose is read in.
+	ClimbSurfaceMap.Rebase(Center - FrameNormal * FVector::DotProduct(Center - FramePoint, FrameNormal), FrameNormal, GetUpDirection());
+
+#if ENABLE_DRAW_DEBUG
+	if (CVarClimbingDebugSurfaceMap.GetValueOnGameThread() && GetWorld())
+	{
+		// The frame arrow from its point: white = the surface under the body, orange = the strip's surface (nothing under the
+		// body), red = a lean the body can't climb at (walkable, or overhanging past MaxWallTiltFromVerticalDegrees). The label
+		// gives the lean from vertical: + a slab (facing up), - an overhang (facing down).
+		UWorld* World = GetWorld();
+		const double Lift = FMath::Max(0.0f, CVarClimbingDebugSurfaceMapLift.GetValueOnGameThread());
+		const bool bLeanOk = IsClimbableLean(FrameNormal);
+		const FColor FrameColor = !bLeanOk ? FColor::Red : (bClimbFramePointUnderBody ? FColor::White : FColor::Orange);
+		const FVector ArrowStart = FramePoint + FrameNormal * Lift;
+		DrawDebugSphere(World, ArrowStart, 3.0f, 8, FrameColor, false, -1.0f, 0, 0.8f);
+		DrawDebugDirectionalArrow(World, ArrowStart, ArrowStart + FrameNormal * 40.0f, 8.0f, FrameColor, false, -1.0f, 0, 1.5f);
+		const double LeanDegrees = FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(FVector::DotProduct(FrameNormal, GetUpDirection()), -1.0, 1.0)));
+		DrawDebugString(World, ArrowStart + FrameNormal * 42.0f, FString::Printf(TEXT("climb frame (%s), lean %+.0f deg"),
+			bClimbFramePointUnderBody ? TEXT("surface under the body") : TEXT("strip, nothing under the body"), LeanDegrees),
+			nullptr, FrameColor, -1.0f, false, 1.0f);
 	}
 #endif
+	return true;
+}
+
+bool URogueCharacterMoverComponent::GetClimbMoveBasis(const FVector2D& StickUpRight, FVector& OutWallUp, FVector& OutWallRight) const
+{
+	bClimbMoveBasisValid = false;
+	const FClimbSurfaceMap& Map = ClimbSurfaceMap;
+	if (!bClimbFrameValid || !Map.bValid || Map.StartCell == INDEX_NONE)
+	{
+		return false;
+	}
+
+	// Where the body is heading: from its spot on the map, ClimbMoveLookahead cm along the surface in the stick's direction
+	// ((s, t) = (right, up)). No stick = the body's own spot.
+	const FVector2D Heading = FVector2D(StickUpRight.Y, StickUpRight.X).GetSafeNormal();
+	const FVector2D AheadUV = ClimbMoveReferenceUV + Heading * FMath::Max(0.0f, ClimbMoveLookahead);
+
+	// The surface's normal there, blended back to the frame's as the surface runs out (past the wall's edge, over a hole): the
+	// map's flat frame IS the climb frame (RefreshClimbFrame rebased it), so no surface = exactly the plane's basis.
+	FVector AheadPoint = Map.PlanePoint(AheadUV);
+	FVector MoveNormal = Map.Normal;
+	double Coverage = 0.0;
+	FVector SurfaceNormal;
+	if (Map.Sample(AheadUV, AheadPoint, SurfaceNormal, &Coverage))
+	{
+		MoveNormal = FMath::Lerp(Map.Normal, SurfaceNormal, FMath::Clamp(Coverage, 0.0, 1.0)).GetSafeNormal();
+		if (MoveNormal.IsZero())
+		{
+			MoveNormal = Map.Normal;
+		}
+	}
+
+	// The frame's up / right turned onto that tangent plane by the minimal rotation: round a vertical cylinder right wraps round
+	// it and up stays up; up a bulge, up tips with the surface.
+	FVector SurfaceRight;
+	FVector SurfaceUp;
+	Map.TangentsAt(MoveNormal, SurfaceRight, SurfaceUp);
+	if (SurfaceRight.IsNearlyZero() || SurfaceUp.IsNearlyZero())
+	{
+		return false;
+	}
+	OutWallUp = SurfaceUp;
+	OutWallRight = SurfaceRight;
+	ClimbMoveBasisUp = SurfaceUp;
+	ClimbMoveBasisRight = SurfaceRight;
+	bClimbMoveBasisValid = true;
+
+#if ENABLE_DRAW_DEBUG
+	// Light yellow: where the move direction was read (a dot on the surface ahead) and the direction the body moves along, from
+	// the frame's point (a lone dot = no stick).
+	if (CVarClimbingDebugSurfaceMap.GetValueOnGameThread() && GetWorld())
+	{
+		const FColor MoveColor(255, 230, 120);
+		const double Lift = FMath::Max(0.0f, CVarClimbingDebugSurfaceMapLift.GetValueOnGameThread());
+		DrawDebugPoint(GetWorld(), AheadPoint + MoveNormal * Lift, 8.0f, MoveColor, false, -1.0f, 0);
+		const FVector Move = SurfaceUp * StickUpRight.X + SurfaceRight * StickUpRight.Y;
+		if (!Move.IsNearlyZero())
+		{
+			const FVector From = ClimbFrameLocation + ClimbFrameNormal * (Lift + 2.0);
+			DrawDebugDirectionalArrow(GetWorld(), From, From + Move.GetClampedToMaxSize(1.0) * 35.0f, 6.0f, MoveColor, false, -1.0f, 0, 1.5f);
+		}
+	}
+#endif
+	return true;
+}
+
+bool URogueCharacterMoverComponent::GetLastClimbMoveBasis(FVector& OutWallUp, FVector& OutWallRight) const
+{
+	if (!bClimbMoveBasisValid)
+	{
+		return false;
+	}
+	OutWallUp = ClimbMoveBasisUp;
+	OutWallRight = ClimbMoveBasisRight;
+	return true;
+}
+
+void URogueCharacterMoverComponent::BeginClimbEntry(double SimTimeMs)
+{
+	bClimbEntryActive = true;
+	bClimbEntryArrived = false;
+	ClimbEntryStartMs = SimTimeMs;
+	bClimbPinsArmed = false;
+}
+
+void URogueCharacterMoverComponent::RefreshClimbEntry()
+{
+	if (!IsClimbing())
+	{
+		if (!IsInClimbState())
+		{
+			bClimbEntryActive = false; // the grab didn't hold (or never started): nothing to finish
+		}
+		return;
+	}
+	if (!bClimbEntryActive)
+	{
+		bClimbPinsArmed = true; // a climb with no entry - a hand-off (corner turn, mantle down) - starts at the wall
+		return;
+	}
+	const USceneComponent* Updated = GetUpdatedComponent();
+	const double Elapsed = FMath::Max(0.0, (LastPreSimTimeMs - ClimbEntryStartMs) * 0.001);
+
+	// ARRIVED: the capsule is at its standoff off the climb frame (the climb mode's auto standoff, the capsule radius).
+	double ToGo = 0.0;
+	if (Updated && !ClimbDominantSurfaceNormalCache.IsNearlyZero())
+	{
+		float CapR = 0.0f;
+		float CapHH = 0.0f;
+		GetClimbCapsuleSize(CapR, CapHH);
+		const FVector N = ClimbDominantSurfaceNormalCache.GetSafeNormal();
+		ToGo = FVector::DotProduct(Updated->GetComponentLocation() - ClimbDominantSurfaceLocationCache, N) - CapR;
+		bClimbEntryArrived |= ToGo <= ClimbEntryArriveTolerance;
+	}
+
+	// THE POSE: the pose curve's value in the final pose - the climb branch's blend weight - when it's on the pose, else the delay.
+	bool bPoseReady = Elapsed >= ClimbEntryIKDelay;
+	float PoseWeight = -1.0f;
+	if (!ClimbEntryPoseCurveName.IsNone() && GetStanceCurveValue(ClimbEntryPoseCurveName, PoseWeight))
+	{
+		bPoseReady = PoseWeight >= ClimbEntryIKPoseWeight;
+	}
+	else
+	{
+		PoseWeight = -1.0f;
+	}
+
+	// Both - or the safety timeout: the limb pins arm.
+	const bool bTimedOut = Elapsed >= ClimbEntryMaxDuration;
+	if (!bClimbPinsArmed && ((bClimbEntryArrived && bPoseReady) || bTimedOut))
+	{
+		bClimbPinsArmed = true;
+		bClimbEntryArrived = true;
+		if (bTimedOut && CVarClimbingDebugDrawing.GetValueOnGameThread())
+		{
+			UE_LOG(LogTemp, Log, TEXT("[ClimbEntry] timed out after %.2f s (%.0f cm short of the standoff, pose %s) - the limb IK arms anyway"),
+				Elapsed, FMath::Max(ToGo, 0.0), bPoseReady ? TEXT("ready") : TEXT("not ready"));
+		}
+	}
+	// The entry - the brace - ends once the IK has armed AND the input dead zone has passed: the climb takes the stick from
+	// the next tick (a key still held just starts the climb, easing in from the brace).
+	if (bClimbPinsArmed && Elapsed >= ClimbEntryInputDeadZone)
+	{
+		bClimbEntryActive = false;
+	}
+
+#if ENABLE_DRAW_DEBUG
+	if (bClimbEntryActive && Updated && CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
+	{
+		const FString Pose = (PoseWeight >= 0.0f)
+			? FString::Printf(TEXT("%s %.2f / %.2f"), *ClimbEntryPoseCurveName.ToString(), PoseWeight, ClimbEntryIKPoseWeight)
+			: FString::Printf(TEXT("%.2f / %.2f s"), Elapsed, ClimbEntryIKDelay);
+		DrawDebugString(GetWorld(), Updated->GetComponentLocation() + GetUpDirection() * 100.0f,
+			FString::Printf(TEXT("climb entry: %s | limb IK %s | stick in %.2f s"),
+				bClimbEntryArrived ? TEXT("at the wall") : *FString::Printf(TEXT("%.0f cm to the wall"), FMath::Max(ToGo, 0.0)),
+				bClimbPinsArmed ? TEXT("armed") : *FString::Printf(TEXT("waits: %s"), *Pose),
+				FMath::Max(ClimbEntryInputDeadZone - Elapsed, 0.0)),
+			nullptr, FColor::Orange, 0.0f);
+	}
+#endif
+}
+
+void URogueCharacterMoverComponent::RefreshClimbStrideCheck(const FMoverInputCmdContext& InputCmd)
+{
+	// The stick as the climb mode reads it (X = up the wall, Y = right): the settled input, including a committed strike's.
+	const FCharacterDefaultInputs* Inputs = InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
+	const FVector Stick = Inputs ? Inputs->GetMoveInput() : FVector::ZeroVector;
+	ClimbStrideBlockedSide = 0.0f;
+	if (!IsClimbing() || !bCanMoveOnWall || IsClimbEntryActive() || FVector2D(Stick.X, Stick.Y).Size() <= FootPlantIdleInputDeadzone)
+	{
+		// No stride asked for (or a cling / the grab's entry already holds the climb): nothing blocked, and the next press
+		// checks afresh.
+		bClimbMoveBlocked = false;
+		bClimbStrideCheckValid = false;
+		ClimbStrideCheckDebug.bHasPose = false;
+		return;
+	}
+
+	// LATCHED PER HAND SWING: check again when a HAND LETS GO of its hold - its stance curve on the stride's clip (the source of
+	// its IK weight) drops below PredictiveLockStanceValue between last tick's playhead and this one - since that's when it
+	// matters whether the hold it swings to exists; also when the stick turns to another of the 8 directions, and from idle.
+	// So a verdict can't flicker within a swing, and a blocked stride stops before the hand leaves (it settles back on its
+	// hold). A clip without hand stance curves is checked again every ClimbStrideFallbackDistance the body moves.
+	const int32 Direction = ClimbDirection8(Stick);
+	float ClipWeight = 0.0f;
+	const UAnimSequence* Clip = GetClimbClipForIntent(CircleToSquare(FVector2D(Stick.X, Stick.Y)), ClipWeight);
+	// The playhead: the live move phase, else the LAST one - at idle the clip stands frozen where it stopped (its playrate went
+	// to 0 with the push), and that's where it resumes. (Phase 0 there would re-check a blocked stride from another strike,
+	// pass, take one strike and block again: a stutter.)
+	float Phase01 = 0.0f;
+	if (GetClimbMovePhase(Phase01))
+	{
+		ClimbStrideLastPhase = Phase01;
+	}
+	const float PhaseTime = Clip ? ClimbStrideLastPhase * Clip->GetPlayLength() : 0.0f;
+	const float PrevPhaseTime = ClimbStridePrevPhaseTime;
+	ClimbStridePrevPhaseTime = PhaseTime;
+	// A hand lifting off: planted (at/above the lock) at last tick's playhead, below it now. Values at the two times, so a
+	// lift-off across the loop seam counts too.
+	FName LiftingHand = NAME_None;
+	bool bHasStance = false;
+	if (Clip)
+	{
+		for (const FName HandId : { LeftHandStanceCurveName, RightHandStanceCurveName })
+		{
+			if (!Clip->HasCurveData(HandId, /*bForceUseRawData*/ false))
+			{
+				continue;
+			}
+			bHasStance = true;
+			const float Before = EvaluateClipCurve(*Clip, HandId, PrevPhaseTime);
+			const float Now = EvaluateClipCurve(*Clip, HandId, PhaseTime);
+			if (Before >= PredictiveLockStanceValue && Now < PredictiveLockStanceValue)
+			{
+				LiftingHand = HandId;
+			}
+		}
+	}
+	const FVector Location = GetUpdatedComponent() ? GetUpdatedComponent()->GetComponentLocation() : FVector::ZeroVector;
+	const bool bMovedFar = !bHasStance
+		&& FVector::DistSquared(Location, ClimbStrideCheckLocation) >= FMath::Square(static_cast<double>(ClimbStrideFallbackDistance));
+	const bool bLiftOff = !LiftingHand.IsNone();
+	if (!bClimbStrideCheckValid || Direction != ClimbStrideCheckDirection || Clip != ClimbStrideCheckClip.Get() || bLiftOff || bMovedFar)
+	{
+		const bool bWasBlocked = bClimbStrideCheckValid && bClimbMoveBlocked;
+		// At a lift-off it's THAT hand's next hold (the one it swings to) and the body when it plants; otherwise (from idle, a
+		// turn) either hand's next hold will do, and the body at the farther one.
+		bClimbMoveBlocked = !ValidateClimbStride(Stick, Clip, PhaseTime, bLiftOff ? LiftingHand : NAME_None);
+		bClimbStrideCheckValid = true;
+		ClimbStrideCheckDirection = Direction;
+		ClimbStrideCheckClip = Clip;
+		ClimbStrideCheckLocation = Location;
+		if (CVarClimbingDebugDrawing.GetValueOnGameThread() && bClimbMoveBlocked != bWasBlocked)
+		{
+			const FClimbStrideCheckDebug& Verdict = ClimbStrideCheckDebug;
+			UE_LOG(LogTemp, Log, TEXT("[ClimbStride] direction %d%s %s%s%s%s%s"), Direction,
+				bLiftOff ? *FString::Printf(TEXT(" (%s lifts off)"), *LiftingHand.ToString()) : TEXT(""),
+				bClimbMoveBlocked ? TEXT("BLOCKED:") : TEXT("clear"),
+				!Verdict.bHandsOk ? TEXT(" no hold to swing to") : TEXT(""),
+				!Verdict.bFits ? TEXT(" the capsule doesn't fit") : TEXT(""),
+				!Verdict.bLeanOk ? TEXT(" overhangs past MaxWallTiltFromVerticalDegrees") : TEXT(""),
+				!Verdict.bTurnOk ? TEXT(" turns past ClimbStrideMaxTurnDegrees") : TEXT(""));
+		}
+	}
+
+	// BLOCKED -> TURN: a blocked stride heading sideways (the corner turn's own side rule: past its threshold and dominant)
+	// lets that side's corner probe reach to where the hand row ends (RefreshCornerProbes, CornerBlockedMaxReach) - so a
+	// turnable corner the climb stopped short of is offered instead of stalling.
+	if (bClimbMoveBlocked && FMath::Abs(Stick.Y) >= CornerTurnIntentThreshold && FMath::Abs(Stick.Y) > FMath::Abs(Stick.X))
+	{
+		ClimbStrideBlockedSide = (Stick.Y > 0.0) ? 1.0f : -1.0f;
+	}
+
+#if ENABLE_DRAW_DEBUG
+	// The stride's destination, every tick while the stick is held (game.climbing.DebugDraw): the capsule there (green = clear,
+	// red = it doesn't fit, orange = it fits but the lean / turn / holds fail) and each hand's predicted hold (green = surface
+	// there, red = none).
+	if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld() && ClimbStrideCheckDebug.bHasPose)
+	{
+		const FClimbStrideCheckDebug& Verdict = ClimbStrideCheckDebug;
+		float CapR = 0.0f;
+		float CapHH = 0.0f;
+		GetClimbCapsuleSize(CapR, CapHH);
+		const FColor GhostColor = !bClimbMoveBlocked ? FColor::Green : (!Verdict.bFits ? FColor::Red : FColor::Orange);
+		DrawDebugCapsule(GetWorld(), Verdict.CapsuleCenter, CapHH, CapR, Verdict.CapsuleRotation, GhostColor, false, -1.0f, 0, 0.6f);
+		for (const TPair<FVector, bool>& Hold : Verdict.Holds)
+		{
+			DrawDebugSphere(GetWorld(), Hold.Key, 4.0f, 8, Hold.Value ? FColor::Green : FColor::Red, false, -1.0f, 0, 0.8f);
+		}
+	}
+#endif
+}
+
+bool URogueCharacterMoverComponent::ValidateClimbStride(const FVector& StickUpRight, const UAnimSequence* Clip, float PhaseTime,
+	FName LeadHand)
+{
+	FClimbStrideCheckDebug& Verdict = ClimbStrideCheckDebug;
+	Verdict = FClimbStrideCheckDebug();
+	const FClimbSurfaceMap& Map = ClimbSurfaceMap;
+	const USceneComponent* Updated = GetUpdatedComponent();
+	const FVector2D Heading = FVector2D(StickUpRight.Y, StickUpRight.X).GetSafeNormal(); // (s, t) = (right, up)
+	if (!Updated || !bClimbFrameValid || !Map.bValid || Map.StartCell == INDEX_NONE || Heading.IsNearlyZero())
+	{
+		return true; // nothing to judge by: don't block
+	}
+	const FVector Up = GetUpDirection();
+
+	// --- THE CLIP'S OWN ANSWER: the clip this stick plays (Clip, at PhaseTime), each hand's next hold in it, and how far the
+	// body travels until that hand plants (its ClimbDistance advance from the playhead, round the loop). With a LeadHand (the
+	// hand lifting off right now) only its hold counts, and the body is checked where it'll be when that hand plants.
+	const USkeletalMeshComponent* Mesh = CacheOwnerCharacter ? CacheOwnerCharacter->GetMesh() : nullptr;
+	const float Length = Clip ? Clip->GetPlayLength() : 0.0f;
+	const bool bHasDistance = Clip && Length > 0.0f && Clip->HasCurveData(ClimbDistanceCurveName, /*bForceUseRawData*/ false);
+	auto Travel = [&](float From, float To) -> double
+	{
+		const double DFrom = EvaluateClipCurve(*Clip, ClimbDistanceCurveName, From);
+		const double DTo = EvaluateClipCurve(*Clip, ClimbDistanceCurveName, To);
+		if (To >= From)
+		{
+			return DTo - DFrom;
+		}
+		return (EvaluateClipCurve(*Clip, ClimbDistanceCurveName, Length) - DFrom) + (DTo - EvaluateClipCurve(*Clip, ClimbDistanceCurveName, 0.0));
+	};
+
+	double BodyTravel = 0.0;
+	int32 HandsChecked = 0;
+	int32 HandsOnSurface = 0;
+	if (Clip && Mesh && Length > 0.0f)
+	{
+		const FTransform MeshXform = Mesh->GetComponentTransform();
+		for (const FName HandId : { LeftHandStanceCurveName, RightHandStanceCurveName })
+		{
+			if (!LeadHand.IsNone() && HandId != LeadHand)
+			{
+				continue; // the other hand stays on its hold through this swing
+			}
+			const FRogueClimbLimbContact* Contact = GetLimbContact(Clip, HandId);
+			if (!Contact || Contact->Plants.Num() == 0)
+			{
+				continue;
+			}
+			// The next plant: the first at or after the playhead, round the loop (a hand lifting off has just left its last one).
+			const FRogueClimbLimbPlant* Next = nullptr;
+			float BestDelta = TNumericLimits<float>::Max();
+			for (const FRogueClimbLimbPlant& Plant : Contact->Plants)
+			{
+				float Delta = Plant.PlantTime - PhaseTime;
+				if (Delta < 0.0f)
+				{
+					Delta += Length;
+				}
+				if (Delta < BestDelta)
+				{
+					BestDelta = Delta;
+					Next = &Plant;
+				}
+			}
+			if (!Next)
+			{
+				continue;
+			}
+			const double HandTravel = bHasDistance ? FMath::Max(0.0, Travel(PhaseTime, Next->PlantTime)) : static_cast<double>(ClimbStrideFallbackDistance);
+			BodyTravel = FMath::Max(BodyTravel, HandTravel);
+
+			// Where it lands: the baked hold on the flat wall now (the in-place clip's landing on today's root), carried along by
+			// the body's travel until it plants - read on the map. Surface there (within half the snap radius, where the warp is
+			// full) that a hand may touch = a hold.
+			const FVector2D HoldUV = Map.ToUV(MeshXform.TransformPosition(Next->Landing.GetLocation())) + Heading * HandTravel;
+			FVector2D SurfaceUV = HoldUV;
+			double SnapDistance = 0.0;
+			bool bHold = Map.FindSurface(HoldUV, SurfaceUV, SnapDistance) && SnapDistance <= 0.5 * Map.SnapRadius;
+			FVector HoldPoint = Map.PlanePoint(HoldUV);
+			FVector HoldNormal = Map.Normal;
+			if (Map.Sample(SurfaceUV, HoldPoint, HoldNormal))
+			{
+				bHold = bHold && IsTouchableSurface(HoldNormal);
+			}
+			// THE TOP EDGE: striding UP, a hold past where the wall ENDS (no surface there at all - not a ceiling) takes the edge
+			// itself - the first holdable surface below it, down toward the hands. So the climb goes on up to a wall's top (as it
+			// always did), where the mantle takes over, instead of stopping a stride short of the mantle's height band.
+			if (!bHold && Heading.Y > 0.5 && Map.HandRow != INDEX_NONE && !Map.IsOnSurface(HoldUV))
+			{
+				const double HandT = Map.CellUV(0, Map.HandRow).Y;
+				const double StepT = FMath::Max(0.5 * Map.Spacing().Y, 1.0);
+				for (double T = HoldUV.Y; T >= HandT - UE_KINDA_SMALL_NUMBER; T -= StepT)
+				{
+					FVector EdgePoint;
+					FVector EdgeNormal;
+					double EdgeCoverage = 0.0;
+					if (Map.Sample(FVector2D(HoldUV.X, T), EdgePoint, EdgeNormal, &EdgeCoverage) && EdgeCoverage >= 0.5)
+					{
+						bHold = IsTouchableSurface(EdgeNormal);
+						HoldPoint = EdgePoint;
+						break;
+					}
+				}
+			}
+			++HandsChecked;
+			HandsOnSurface += bHold ? 1 : 0;
+			Verdict.Holds.Emplace(HoldPoint, bHold);
+		}
+	}
+	if (BodyTravel < 1.0)
+	{
+		BodyTravel = ClimbStrideFallbackDistance; // the clip can't say (no holds / no ClimbDistance): a nominal stride
+	}
+	Verdict.BodyTravel = BodyTravel;
+	// HANDS DECIDE: the lifting hand's next hold - or, from idle / a turn, at least one hand's - on the surface (no baked holds
+	// to check = no verdict from them).
+	Verdict.bHandsOk = HandsChecked == 0 || HandsOnSurface > 0;
+
+	// --- THE BODY AT THE DESTINATION: the strip's frame there (shifted along the surface by the stride), its point the surface
+	// under the destination body where there is some.
+	const FVector2D Offset = Heading * BodyTravel;
+	FVector DestNormal;
+	FVector DestPoint;
+	FVector2D DestMeanUV;
+	if (!SampleClimbStrip(Offset, DestNormal, DestPoint, DestMeanUV))
+	{
+		Verdict.bLeanOk = false; // no surface along the body's strip there at all
+		return false;
+	}
+	{
+		FVector UnderPoint;
+		FVector UnderNormal;
+		double UnderCoverage = 0.0;
+		if (Map.Sample(ClimbMoveReferenceUV + Offset, UnderPoint, UnderNormal, &UnderCoverage))
+		{
+			DestPoint = FMath::Lerp(DestPoint, UnderPoint, FMath::SmoothStep(0.25, 0.75, UnderCoverage));
+		}
+	}
+
+	// The OVERHANG limit (the body's lean there); a walkable destination is fine - arriving, the climb hands off to walking.
+	Verdict.bLeanOk = FVector::DotProduct(DestNormal, Up) >= -FMath::Sin(FMath::DegreesToRadians(MaxWallTiltFromVerticalDegrees));
+	// The per-stride TURN limit (off by default: the map's own turn limit already draws the climb / corner line).
+	Verdict.bTurnOk = ClimbStrideMaxTurnDegrees <= 0.0f
+		|| FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(DestNormal, ClimbFrameNormal), -1.0, 1.0))) <= ClimbStrideMaxTurnDegrees;
+
+	// The CAPSULE there: the body's displacement along the frame, then to the standoff off the destination's surface, facing it.
+	float CapR = 0.0f;
+	float CapHH = 0.0f;
+	GetClimbCapsuleSize(CapR, CapHH);
+	const FVector Moved = Updated->GetComponentLocation() + Map.Right * Offset.X + Map.Up * Offset.Y;
+	const FVector DestCenter = Moved - DestNormal * (FVector::DotProduct(Moved - DestPoint, DestNormal) - CapR);
+	Verdict.bFits = DoesClimbCapsuleFit(DestCenter, DestNormal);
+	Verdict.bHasPose = true;
+	Verdict.CapsuleCenter = DestCenter;
+	{
+		FVector FaceUp = FVector::VectorPlaneProject(Up, DestNormal).GetSafeNormal();
+		if (FaceUp.IsZero())
+		{
+			FaceUp = Up;
+		}
+		Verdict.CapsuleRotation = FRotationMatrix::MakeFromZX(FaceUp, -DestNormal).ToQuat();
+	}
+	return Verdict.bHandsOk && Verdict.bLeanOk && Verdict.bTurnOk && Verdict.bFits;
 }
 
 void URogueCharacterMoverComponent::ResolveLimbPin(FClimbLimbPin& Pin, FName StanceCurveName, bool bSurfaceFound,
@@ -1843,6 +2485,11 @@ void URogueCharacterMoverComponent::ResolveLimbPin(FClimbLimbPin& Pin, FName Sta
 
 UAnimSequence* URogueCharacterMoverComponent::GetDominantClimbClip(float& OutWeight)
 {
+	return GetClimbClipForIntent(GetClimbMoveIntent(), OutWeight);
+}
+
+UAnimSequence* URogueCharacterMoverComponent::GetClimbClipForIntent(const FVector2D& Intent, float& OutWeight)
+{
 	OutWeight = 0.0f;
 	if (!ClimbBlendSpace)
 	{
@@ -1850,10 +2497,10 @@ UAnimSequence* URogueCharacterMoverComponent::GetDominantClimbClip(float& OutWei
 	}
 
 	// The component drives the blendspace input, so querying the BS asset with the same values reproduces its active samples
-	// + weights (no AnimBP plumbing). AXIS ORDER: GetClimbMoveIntent is (X = up/down, Y = right/left), but the blendspace
-	// input is (horizontal, vertical) = (right/left, up/down) - so the components SWAP: BlendInput.X = Intent.Y,
-	// BlendInput.Y = Intent.X. (Confirmed by the dominant-clip log: unswapped, climbing Up picked the Right clip.)
-	const FVector2D Intent = GetClimbMoveIntent();
+	// + weights (no AnimBP plumbing). Intent is SQUARE-mapped (GetClimbMoveIntent's shape). AXIS ORDER: the intent is (X =
+	// up/down, Y = right/left), but the blendspace input is (horizontal, vertical) = (right/left, up/down) - so the components
+	// SWAP: BlendInput.X = Intent.Y, BlendInput.Y = Intent.X. (Confirmed by the dominant-clip log: unswapped, climbing Up
+	// picked the Right clip.)
 	TArray<FBlendSampleData> Samples;
 	if (!ClimbBlendSpace->GetSamplesFromBlendInput(FVector(Intent.Y, Intent.X, 0.0), Samples, ClimbBSTriangulationCache, /*bCombineAnimations*/ true))
 	{
@@ -2086,8 +2733,24 @@ void URogueCharacterMoverComponent::ResolveLimbPinPredictive(FClimbLimbPin& Pin,
 		Pin.Normal = PlantTarget.Normal;
 		Pin.bApproaching = true;
 
-		// Lock at full contact: freeze the world point so the planted limb holds while the body climbs past it.
-		if (W >= PredictiveLockStanceValue)
+		// Lock at full contact: freeze the world point so the planted limb holds while the body climbs past it - but only a hold
+		// the limb can REACH. Grabbing on from a jump, the body is still out from the wall when the hands' stance says "planted"
+		// (the idle clip's is 1 from its first frame): a hold locked then is out of reach, the leash can't drag it back (the
+		// whole face is out of reach), and re-grips it from where the limb was - a point left behind as the body closes in,
+		// which swung the hands behind the back. Unlocked, it keeps APPROACHING (re-aimed from the live body each tick, the reach
+		// cap bending the arm toward it) and locks once the body brings it within reach.
+		bool bInReach = true;
+		if (const USkeletalMeshComponent* Mesh = CacheOwnerCharacter ? CacheOwnerCharacter->GetMesh() : nullptr)
+		{
+			const FName RootBone = GetLimbRootBoneName(Limb);
+			const float Reach = GetLimbReachLength(Mesh, Limb);
+			if (Reach > KINDA_SMALL_NUMBER && Mesh->GetBoneIndex(RootBone) != INDEX_NONE)
+			{
+				const FVector IKTarget = Pin.Location + Pin.Normal.GetSafeNormal() * LimbPinSurfaceOffset;
+				bInReach = FVector::DistSquared(Mesh->GetBoneLocation(RootBone), IKTarget) <= FMath::Square(Reach);
+			}
+		}
+		if (W >= PredictiveLockStanceValue && bInReach)
 		{
 			Pin.bPinned = true;
 			Pin.bApproaching = false;
@@ -2677,7 +3340,19 @@ void URogueCharacterMoverComponent::BeginRegripSwing(FClimbLimbPin& Pin) const
 	// Start of the swing arc: the IK target as last SHOWN (after the reach cap - so a limb released because it was out of
 	// reach starts from where it really was, not from the unreachable grip) and that grip's normal (the lift-off direction).
 	// The end, duration and lift are sized on the swing's first tick, once the resolver has re-locked the target this tick.
+	// A limb the IK wasn't driving last tick (weight 0) wasn't SHOWN there - its last shown target is a frozen grip from an
+	// earlier climb, or nothing - so it starts where the animation has it: its contact bone.
 	Pin.RegripSwingFrom = Pin.DisplayedWorld.IsZero() ? Pin.FollowWorld : Pin.DisplayedWorld;
+	if (!Pin.bFollowValid)
+	{
+		const USkeletalMeshComponent* Mesh = CacheOwnerCharacter ? CacheOwnerCharacter->GetMesh() : nullptr;
+		const FName Socket = (&Pin == &LeftHandPin) ? LeftHandSocketName : (&Pin == &RightHandPin) ? RightHandSocketName
+			: (&Pin == &LeftFootPin) ? LeftFootSocketName : RightFootSocketName;
+		if (Mesh && Mesh->DoesSocketExist(Socket))
+		{
+			Pin.RegripSwingFrom = Mesh->GetSocketLocation(Socket);
+		}
+	}
 	Pin.RegripSwingFromNormal = Pin.Normal;
 	Pin.RegripSwingStartMs = LastPreSimTimeMs;
 	Pin.RegripSwingDuration = 0.0f;
@@ -3354,9 +4029,8 @@ bool URogueCharacterMoverComponent::FindHandFallbackGrip(const FVector& VoidTarg
 		if (GetWorld()->SweepSingleByChannel(Hit, Origin, End, FQuat::Identity, ECC_WorldStatic, Sphere, ClimbQueryParams)
 			&& !Hit.bStartPenetrating)
 		{
-			const float SteepnessDot = FVector::DotProduct(Hit.ImpactNormal, GetUpDirection());
 			const bool bSameFace = FVector::DotProduct(Hit.ImpactNormal, WallNormal) > 0.3f;
-			if (IsSurfaceClimbable(SteepnessDot) && bSameFace)
+			if (IsTouchableSurface(Hit.ImpactNormal) && bSameFace) // a hold: anything but a ceiling (the body's lean is the frame's)
 			{
 				OutLocation = Hit.ImpactPoint; // raw; LimbPinSurfaceOffset is applied at consume (RefreshLimbPins)
 				OutNormal = Hit.ImpactNormal;
@@ -3379,11 +4053,85 @@ void URogueCharacterMoverComponent::RefreshCornerProbes()
 
 	// Both sides every tick, independent of the stick: availability is published like the mantle-down affordance, and
 	// whichever design consumes it (montage traversal or input-driven strikes) just reads the side it needs.
-	LeftCorner = ProbeCorner(-1.0f);
-	RightCorner = ProbeCorner(1.0f);
+	// THE MAP DRAWS THE LINE between a climb and a corner: a side whose hand row runs on, unbroken, past the probe's reach is a
+	// surface the climb follows (a cylinder's curve) - no corner there. Only where the hand row ENDS within reach - an edge, or
+	// a turn sharper than ClimbSurfaceMapMaxTurnPerCell - does the probe look for the corner.
+	float CapR = 0.0f;
+	float CapHH = 0.0f;
+	GetClimbCapsuleSize(CapR, CapHH);
+	const double Reach = FMath::Max(static_cast<double>(CornerOuterArmDistance), static_cast<double>(CapR + CornerInnerArmDistance))
+		+ 0.5 * ClimbSurfaceMap.Spacing().X;
+	// BLOCKED -> TURN: on the side a blocked stride heads, look for the corner where the surface actually ENDS - the map's hand
+	// row runs out at the edge (or at an inner corner the march won't turn) - just past it, up to CornerBlockedMaxReach. The
+	// stride check stops the climb a stride short of a corner, at a distance that depends on where the clip plants its hands,
+	// not on a fixed extra: only the map says where the corner is.
+	const double HalfCell = 0.5 * ClimbSurfaceMap.Spacing().X;
+	for (const float Side : { -1.0f, 1.0f })
+	{
+		float ReachTo = 0.0f;
+		const bool bBlockedThisSide = ClimbStrideBlockedSide == Side && IsClimbMoveBlocked() && CornerBlockedMaxReach > 0.0f;
+		if (bBlockedThisSide)
+		{
+			const double RunLength = GetClimbHandRowRunLength(Side, CornerBlockedMaxReach);
+			if (RunLength < CornerBlockedMaxReach)
+			{
+				ReachTo = static_cast<float>(FMath::Min(RunLength + HalfCell + 10.0, static_cast<double>(CornerBlockedMaxReach)));
+			}
+		}
+		if (!IsClimbHandRowContinuous(Side, FMath::Max(Reach, static_cast<double>(ReachTo))))
+		{
+			(Side > 0.0f ? RightCorner : LeftCorner) = ProbeCorner(Side, ReachTo);
+		}
+#if ENABLE_DRAW_DEBUG
+		if (bBlockedThisSide && CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
+		{
+			const FClimbCornerProbeResult& Probed = (Side > 0.0f) ? RightCorner : LeftCorner;
+			const FVector N = ClimbDominantSurfaceNormalCache.GetSafeNormal();
+			const FVector WallRight = FVector::CrossProduct(N, FVector::VectorPlaneProject(GetUpDirection(), N).GetSafeNormal());
+			const FString What = (ReachTo <= 0.0f)
+				? FString::Printf(TEXT("the hand row runs on past %.0f cm - no corner in reach"), CornerBlockedMaxReach)
+				: FString::Printf(TEXT("corner probe to %.0f cm -> %s"), ReachTo, Probed.bAvailable ? TEXT("turn offered") : TEXT("no corner to turn"));
+			DrawDebugString(GetWorld(), GetUpdatedComponent()->GetComponentLocation() + WallRight * Side * 60.0f + GetUpDirection() * 40.0f,
+				FString::Printf(TEXT("stride blocked: %s"), *What), nullptr, Probed.bAvailable ? FColor::Green : FColor::Silver, 0.0f);
+		}
+#endif
+	}
 }
 
-FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side) const
+bool URogueCharacterMoverComponent::IsClimbHandRowContinuous(float Side, double Distance) const
+{
+	const FClimbSurfaceMap& Map = ClimbSurfaceMap;
+	if (!Map.bValid || Map.StartCell == INDEX_NONE || Map.HandRow == INDEX_NONE)
+	{
+		return false;
+	}
+	return GetClimbHandRowRunLength(Side, Distance) >= Distance - UE_KINDA_SMALL_NUMBER;
+}
+
+double URogueCharacterMoverComponent::GetClimbHandRowRunLength(float Side, double MaxDistance) const
+{
+	// Along the hand row from the body's column, to this side, every quarter cell: on the surface (coverage >= 0.5 - a one-cell
+	// hole counts as surface, as everywhere on the map) - the last spot that still is, up to MaxDistance.
+	const FClimbSurfaceMap& Map = ClimbSurfaceMap;
+	if (!Map.bValid || Map.StartCell == INDEX_NONE || Map.HandRow == INDEX_NONE)
+	{
+		return 0.0;
+	}
+	const double T = Map.CellUV(0, Map.HandRow).Y;
+	const double Step = FMath::Max(0.25 * Map.Spacing().X, 1.0);
+	double Last = 0.0;
+	for (double S = 0.0; S <= MaxDistance + UE_KINDA_SMALL_NUMBER; S += Step)
+	{
+		if (!Map.IsOnSurface(FVector2D(Side * S, T)))
+		{
+			return Last;
+		}
+		Last = S;
+	}
+	return MaxDistance;
+}
+
+FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, float ReachTo) const
 {
 	FClimbCornerProbeResult Result;
 
@@ -3398,13 +4146,9 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side) c
 	const bool bDebug = CVarClimbingDebugDrawing.GetValueOnGameThread();
 #endif
 
-	float CapR = ClimbDetectionCapsuleRadius;
-	float CapHH = ClimbDetectionCapsuleHalfHeight;
-	if (const UCapsuleComponent* Capsule = Cast<UCapsuleComponent>(Updated))
-	{
-		CapR = Capsule->GetScaledCapsuleRadius();
-		CapHH = Capsule->GetScaledCapsuleHalfHeight();
-	}
+	float CapR = 0.0f;
+	float CapHH = 0.0f;
+	GetClimbCapsuleSize(CapR, CapHH);
 	const float Standoff = (CornerWallStandoff > 0.0f) ? CornerWallStandoff : CapR;
 
 	// Current wall basis - same convention as the climb mode, so "right" here is the stick's +Y while climbing.
@@ -3419,10 +4163,12 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side) c
 	const float SameFaceDot = FMath::Cos(FMath::DegreesToRadians(MaxClimbNormalDeviationDegrees));
 
 	// --- Stage 1: find the side face at the HAND ROW ---
-	// Same height as the coverage grid's top row (ClimbGridTopOffset + the climb up-bias along the wall), so the probe and
-	// the climb agree on where the hands are. Only the hands matter: a valid climb needs just the hand row, and while
-	// hanging both faces may exist only up there - any lower probe would read the void as "no corner" (or a false edge).
-	const FVector Origin = Center + WallUp * ClimbGridTopOffset + GetClimbSampleUpBias(N1);
+	// The surface map's hand row, so the probe and the climb agree on where the hands are. Only the hands matter: a valid
+	// climb needs just the hand row, and while hanging both faces may exist only up there - any lower probe would read the
+	// void as "no corner" (or a false edge).
+	const double HandHeight = (ClimbSurfaceMap.bValid && ClimbSurfaceMap.HandRow != INDEX_NONE)
+		? ClimbSurfaceMap.CellUV(0, ClimbSurfaceMap.HandRow).Y : static_cast<double>(ClimbHandRowFallbackHeight);
+	const FVector Origin = Center + WallUp * HandHeight;
 	const float Gap = FVector::DotProduct(Origin - P1, N1); // perpendicular distance to the current face at the hands
 
 	ERogueClimbCornerType Type = ERogueClimbCornerType::None;
@@ -3430,11 +4176,14 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side) c
 
 	// (a) INNER: a side ray, in front of the face. Anything it hits is either the concave corner's wall (it must face back
 	// at us and be climbable) or an obstruction - and an obstruction rules out an outer corner on this side too.
-	const FVector InnerEnd = Origin + SideDir * (CapR + CornerInnerArmDistance);
+	// The arms - or, on a side a blocked stride heads, to where the hand row ends (ReachTo; CornerBlockedMaxReach).
+	const float InnerReach = FMath::Max(CapR + CornerInnerArmDistance, ReachTo);
+	const float EdgeReach = FMath::Max(CornerOuterArmDistance, ReachTo);
+	const FVector InnerEnd = Origin + SideDir * InnerReach;
 	FHitResult InnerHit;
 	if (World->LineTraceSingleByChannel(InnerHit, Origin, InnerEnd, ECC_WorldStatic, ClimbQueryParams))
 	{
-		const bool bValid = IsSurfaceClimbable(FVector::DotProduct(InnerHit.ImpactNormal, Up))
+		const bool bValid = IsClimbableLean(InnerHit.ImpactNormal) // a face the body can climb at
 			&& FVector::DotProduct(InnerHit.ImpactNormal, SideDir) < 0.0f;
 #if ENABLE_DRAW_DEBUG
 		if (bDebug)
@@ -3460,7 +4209,7 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side) c
 		// (b) OUTER edge test: a forward ray at the arm distance. If the SAME face is still there, the wall continues past
 		// our reach on this side - no corner. (Cheap gate: the wrap ray below only fires at an actual edge.) We're climbing,
 		// so our own face exists at the hands - a miss here really is the face ending beside us, not a void below.
-		const FVector EdgeOrigin = Origin + SideDir * CornerOuterArmDistance;
+		const FVector EdgeOrigin = Origin + SideDir * EdgeReach;
 		const FVector EdgeEnd = EdgeOrigin - N1 * (Gap + CornerOuterWrapDepth);
 		FHitResult EdgeHit;
 		const bool bEdgeHit = World->LineTraceSingleByChannel(EdgeHit, EdgeOrigin, EdgeEnd, ECC_WorldStatic, ClimbQueryParams);
@@ -3480,11 +4229,11 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side) c
 		// plane, fire back toward the body. The first climbable hit is the side face; its normal points the way we were
 		// moving (+SideDir), which is what makes it convex.
 		const FVector WrapStart = EdgeEnd + SideDir * CornerOuterWrapOut;
-		const FVector WrapEnd = WrapStart - SideDir * (CornerOuterArmDistance + CornerOuterWrapOut);
+		const FVector WrapEnd = WrapStart - SideDir * (EdgeReach + CornerOuterWrapOut);
 		FHitResult WrapHit;
 		const bool bWrapHit = World->LineTraceSingleByChannel(WrapHit, WrapStart, WrapEnd, ECC_WorldStatic, ClimbQueryParams);
 		const bool bValid = bWrapHit && !WrapHit.bStartPenetrating
-			&& IsSurfaceClimbable(FVector::DotProduct(WrapHit.ImpactNormal, Up))
+			&& IsClimbableLean(WrapHit.ImpactNormal) // a face the body can climb at
 			&& FVector::DotProduct(WrapHit.ImpactNormal, SideDir) > 0.0f;
 #if ENABLE_DRAW_DEBUG
 		if (bDebug)
@@ -3510,8 +4259,11 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side) c
 	// --- Stage 2: the corner frame ---
 	// The corner is the exact intersection line of the two planes (no edge scan needed). Orient it upward and slide it to
 	// the character's height, so the turn happens where we are.
+	// The min is the lower of CornerMinTurnDegrees and the map's turn limit: this only runs where the map stopped at a sharp
+	// turn, so a turn the map won't march across must be one the corner can take - no band where neither does.
+	const float MinTurnDegrees = FMath::Min(CornerMinTurnDegrees, ClimbSurfaceMapMaxTurnPerCell);
 	FVector LinePoint, LineDir;
-	if (Result.TurnDegrees < CornerMinTurnDegrees || Result.TurnDegrees > CornerMaxTurnDegrees
+	if (Result.TurnDegrees < MinTurnDegrees || Result.TurnDegrees > CornerMaxTurnDegrees
 		|| !FMath::IntersectPlanes2(LinePoint, LineDir, FPlane(P1, N1), FPlane(P2, N2)))
 	{
 #if ENABLE_DRAW_DEBUG
@@ -3563,35 +4315,34 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side) c
 
 	// --- Stage 3: validation (the always-succeed contract) ---
 	// (a) Both poses fit. Shrunk by a skin so resting one radius off a face isn't an overlap.
-	const FCollisionShape FitCapsule = FCollisionShape::MakeCapsule(FMath::Max(CapR - CornerFitSkin, 1.0f), FMath::Max(CapHH - CornerFitSkin, CapR - CornerFitSkin));
+	const FCollisionShape FitCapsule = FCollisionShape::MakeCapsule(FMath::Max(CapR - ClimbFitSkin, 1.0f), FMath::Max(CapHH - ClimbFitSkin, CapR - ClimbFitSkin));
 	const bool bMidFits = !World->OverlapAnyTestByChannel(MidLoc, MidQuat, ECC_WorldStatic, FitCapsule, ClimbQueryParams);
 	const bool bEndFits = !World->OverlapAnyTestByChannel(EndLoc, EndQuat, ECC_WorldStatic, FitCapsule, ClimbQueryParams);
 
-	// (b) Hand purchase on the new face: replay the coverage grid's TOP (hand) row from the End pose, so the climb grid is
-	// guaranteed to accept the face at hand-off - and require the MOVE threshold, so a turn never strands you in a cling.
-	const int32 Cols = FMath::Max(1, ClimbGridColumns);
-	const float ColStep = (Cols > 1) ? (ClimbGridHalfWidth * 2.0f) / (Cols - 1) : 0.0f;
-	const FVector EndUp = EndQuat.GetUpVector();
-	const FVector EndRight = FVector::CrossProduct(N2, EndUp).GetSafeNormal();
-	const FVector RowBase = EndLoc + EndUp * ClimbGridTopOffset + GetClimbSampleUpBias(N2);
-	int32 HandHits = 0;
-	for (int32 Col = 0; Col < Cols; ++Col)
-	{
-		const FVector RowOrigin = RowBase + EndRight * (-ClimbGridHalfWidth + Col * ColStep);
-		const FVector RowEnd = RowOrigin - N2 * ClimbSampleReach;
-		FHitResult RowHit;
-		const bool bRowHit = World->LineTraceSingleByChannel(RowHit, RowOrigin, RowEnd, ECC_WorldStatic, ClimbQueryParams);
-		const bool bRowValid = bRowHit && IsSurfaceClimbable(FVector::DotProduct(RowHit.ImpactNormal, Up))
-			&& FVector::DotProduct(RowHit.ImpactNormal, N2) >= SameFaceDot;
-		HandHits += bRowValid ? 1 : 0;
+	// (b) Hand purchase on the new face: the surface map's HAND ROW probe (the grab's own test), built from the End pose
+	// against face 2 - so the climb is guaranteed to hold the face at hand-off - and requiring the MOVE threshold, so a turn
+	// never strands you in a cling.
+	FClimbSurfaceMap EndMap;
+	BuildClimbSurfaceMap(EndMap, EndLoc, N2, P2, /*bHandRowOnly*/ true);
+	const int32 HandHolds = EndMap.CountHandRowCells(ClimbHandWindowHalfWidth);
+	const bool bHandPurchase = HandHolds >= FMath::Max(ClimbHandRowMinCellsToMove, ClimbHandRowMinCells);
 #if ENABLE_DRAW_DEBUG
-		if (bDebug)
+	if (bDebug && EndMap.HandRow != INDEX_NONE)
+	{
+		// The new face's hand row from the End pose: green = a hold, red = none.
+		for (int32 Column = 0; Column < EndMap.Columns; ++Column)
 		{
-			DrawDebugLine(World, RowOrigin, bRowHit ? RowHit.ImpactPoint : RowEnd, bRowValid ? FColor::Green : FColor::Red, false, -1.0f, 0, 0.5f);
+			if (FMath::Abs(EndMap.CellUV(Column, EndMap.HandRow).X) > ClimbHandWindowHalfWidth)
+			{
+				continue;
+			}
+			const FClimbSurfaceMapCell& HandCell = EndMap.Cell(Column, EndMap.HandRow);
+			const bool bHold = HandCell.bValid && HandCell.bTouchable;
+			const FVector Spot = HandCell.bValid ? HandCell.Point : EndMap.PlanePoint(EndMap.CellUV(Column, EndMap.HandRow));
+			DrawDebugPoint(World, Spot, 8.0f, bHold ? FColor::Green : FColor::Red, false, -1.0f, 0);
 		}
-#endif
 	}
-	const bool bHandPurchase = HandHits >= FMath::Min(ClimbTopRowMinHitsToMove, Cols);
+#endif
 
 	Result.bAvailable = bMidFits && bEndFits && bHandPurchase;
 
@@ -3794,13 +4545,9 @@ ERogueCornerTurnStep URogueCharacterMoverComponent::AdvanceCornerTurn(float Stic
 #if ENABLE_DRAW_DEBUG
 	if (CVarClimbingDebugDrawing.GetValueOnGameThread())
 	{
-		float CapR = ClimbDetectionCapsuleRadius;
-		float CapHH = ClimbDetectionCapsuleHalfHeight;
-		if (const UCapsuleComponent* Capsule = Cast<UCapsuleComponent>(Updated))
-		{
-			CapR = Capsule->GetScaledCapsuleRadius();
-			CapHH = Capsule->GetScaledCapsuleHalfHeight();
-		}
+		float CapR = 0.0f;
+		float CapHH = 0.0f;
+		GetClimbCapsuleSize(CapR, CapHH);
 		// Warp targets (cyan Mid, green End) vs where the UNWARPED clip would end each strike (silver): the gap between a
 		// target and its silver ghost is how much the warp is correcting - tune the probe offsets to shrink it.
 		for (int32 Index = 0; Index < 2; ++Index)
@@ -3828,9 +4575,9 @@ ERogueCornerTurnStep URogueCharacterMoverComponent::AdvanceCornerTurn(float Stic
 
 void URogueCharacterMoverComponent::FinishCornerTurn(bool bOntoNewFace)
 {
-	// Seed (snap) the climb plane to the face we're resuming on. Without this, RefreshClimbSurfaceInfo would VInterp from
-	// whatever it sampled mid-turn (visibly swinging the capsule after the clip already turned it) and stack the first
-	// grid on a stale plane - a false "can't climb" there trips the climb transition's exit-to-Falling.
+	// Seed (snap) the climb plane to the face we're resuming on: the first climbing tick builds its surface map in this frame
+	// (RefreshClimbSurface - no frame carries through a traversal). Without it the map would be built on a stale plane, read
+	// the new face badly - a false "can't climb" there trips the climb transition's exit-to-Falling.
 	ClimbDominantSurfaceNormalCache = bOntoNewFace ? CornerTurn.NewWallNormal : CornerTurn.OldWallNormal;
 	ClimbDominantSurfaceLocationCache = bOntoNewFace ? CornerTurn.NewWallLocation : CornerTurn.OldWallLocation;
 	CornerTurn.bHolding = false;
@@ -3855,13 +4602,9 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 	}
 	
 	// Use the real capsule for the fit test
-	float CapR = ClimbDetectionCapsuleRadius;
-	float CapHH = ClimbDetectionCapsuleHalfHeight;
-	if (const UCapsuleComponent* Capsule = Cast<UCapsuleComponent>(Updated))
-	{
-		CapR = Capsule->GetScaledCapsuleRadius();
-		CapHH = Capsule->GetScaledCapsuleHalfHeight();
-	}
+	float CapR = 0.0f;
+	float CapHH = 0.0f;
+	GetClimbCapsuleSize(CapR, CapHH);
 	
 	const FVector Up = GetUpDirection();
 	FVector WallUp = (Up - Up.ProjectOnToNormal(WallNormal)).GetSafeNormal();
@@ -3906,16 +4649,20 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 		RestCenter = DownHit.ImpactPoint + Up * CapHH;   // nominal flat-rest (debug fallback until the sweep resolves)
 		RestFeet = DownHit.ImpactPoint;
 
-		const FCollisionShape FitCapsule = FCollisionShape::MakeCapsule(CapR, CapHH);
+		// Shrunk by the shared fit skin (ClimbFitSkin): a minor penetration the landing resolves on its own still fits. The
+		// shrunk capsule rests Skin lower than the real one would (its bottom is Skin higher on its centre), so the real rest is
+		// Skin above where it settles.
+		const float Skin = FMath::Clamp(ClimbFitSkin, 0.0f, CapR - 1.0f);
+		const FCollisionShape FitCapsule = FCollisionShape::MakeCapsule(CapR - Skin, FMath::Max(CapHH - Skin, CapR - Skin));
 		// Start above the slope in FREE space (a start-penetration would read as a false blocker), sweep straight DOWN.
 		const FVector SweepStart = DownHit.ImpactPoint + Up * (CapHH + MantleFitSweepClearance);
-		const FVector SweepEnd   = DownHit.ImpactPoint + Up * (CapHH - MantleFitSweepClearance);
+		const FVector SweepEnd   = DownHit.ImpactPoint + Up * (CapHH - MantleFitSweepClearance - Skin);
 		FHitResult SweepHit;
 		const bool bSweepHit = GetWorld()->SweepSingleByChannel(SweepHit, SweepStart, SweepEnd, FQuat::Identity, ECC_WorldStatic, FitCapsule, ClimbQueryParams);
 
 		if (bSweepHit && !SweepHit.bStartPenetrating)
 		{
-			RestCenter = SweepHit.Location;          // capsule center at its settled resting position
+			RestCenter = SweepHit.Location + Up * Skin; // the REAL capsule's centre at its settled resting position
 			RestFeet = RestCenter - Up * CapHH;
 
 			// Fits only if it settled on a WALKABLE surface (not caught mid-descent on an obstacle / steep face) ...
@@ -4005,13 +4752,9 @@ bool URogueCharacterMoverComponent::ComputePreciseMantleEdge(FTransform& OutEdge
 	}
 	const FVector WallRight = FVector::CrossProduct(WallNormal, WallUp).GetSafeNormal();
 
-	float CapR = ClimbDetectionCapsuleRadius;
-	float CapHH = ClimbDetectionCapsuleHalfHeight;
-	if (const UCapsuleComponent* Capsule = Cast<UCapsuleComponent>(Updated))
-	{
-		CapR = Capsule->GetScaledCapsuleRadius();
-		CapHH = Capsule->GetScaledCapsuleHalfHeight();
-	}
+	float CapR = 0.0f;
+	float CapHH = 0.0f;
+	GetClimbCapsuleSize(CapR, CapHH);
 	// Include the SAME UpBias the cheap probe / overhead gate use for their Feet, so this scan's [Min, Max] band lines up
 	// with the band the overhead already validated. Without it the scan's band sat UpBias (= OnClimbAdditionalOffset)
 	// LOWER, so a lip near the top of the band fell above the scan's Hi=Max and the search pegged ~UpBias below the lip
@@ -4125,13 +4868,9 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 		return;
 	}
 
-	float CapR = ClimbDetectionCapsuleRadius;
-	float CapHH = ClimbDetectionCapsuleHalfHeight;
-	if (const UCapsuleComponent* Capsule = Cast<UCapsuleComponent>(Updated))
-	{
-		CapR = Capsule->GetScaledCapsuleRadius();
-		CapHH = Capsule->GetScaledCapsuleHalfHeight();
-	}
+	float CapR = 0.0f;
+	float CapHH = 0.0f;
+	GetClimbCapsuleSize(CapR, CapHH);
 
 	const FVector Location = Updated->GetComponentLocation();
 	const FVector Feet = Location - Up * CapHH;
@@ -4253,7 +4992,7 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 	const FVector HangFeet = HangCenter - WallUp * CapHH;                               // corridor BOTTOM (= the purple hang target)
 	const FVector CorridorTop = LipPoint + WallUp * MantleDownSwingClearanceUp + WallNormal * CapR; // TOP: above the lip, same one-radius face offset
 	const FVector CorridorCenter = (HangFeet + CorridorTop) * 0.5f;
-	const float CorridorRadius = FMath::Max(1.0f, CapR - MantleDownFitSkin);
+	const float CorridorRadius = FMath::Max(1.0f, CapR - ClimbFitSkin);
 	const float CorridorHalfHeight = FMath::Max(CorridorRadius, (CorridorTop - HangFeet).Size() * 0.5f); // tips land on HangFeet / CorridorTop
 	const FCollisionShape CorridorCapsule = FCollisionShape::MakeCapsule(CorridorRadius, CorridorHalfHeight);
 	const bool bCorridorClear = !GetWorld()->OverlapAnyTestByChannel(CorridorCenter, HangQuat, ECC_WorldStatic, CorridorCapsule, ClimbQueryParams);
@@ -4448,6 +5187,19 @@ bool URogueCharacterMoverComponent::BeginMantleDown()
 	// MixMode is OverrideAll from the struct constructor.
 
 	QueueLayeredMove(MantleDownMove);
+
+	// HAND THE FACE TO THE CLIMB (like a corner turn's FinishCornerTurn): the drop ends in Climbing, hanging on the face the
+	// probe found - seed the climb frame with it, so the first climbing tick builds its surface map on that face (through the
+	// traversal nothing touches these) instead of re-finding it with a probe along the capsule's forward.
+	if (!MantleDownWallNormalCache.IsNearlyZero())
+	{
+		float CapR = 0.0f;
+		float CapHH = 0.0f;
+		GetClimbCapsuleSize(CapR, CapHH);
+		ClimbDominantSurfaceNormalCache = MantleDownWallNormalCache.GetSafeNormal();
+		// A point ON the face: the hang target's feet sit one capsule radius off it.
+		ClimbDominantSurfaceLocationCache = MantleDownHangTransformCache.GetLocation() - ClimbDominantSurfaceNormalCache * CapR;
+	}
 
 	// (Capsule collision is relaxed for the traversal by URogueMantleDownMode::Activate/Deactivate.)
 	return true;

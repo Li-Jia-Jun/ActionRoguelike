@@ -9,14 +9,14 @@ T* = the lowest T with  |Sᵢ + T − Hᵢ| ≤ Lᵢ  (both hands)   and   (Sᵢ
 Here `Sᵢ` is a shoulder, `Hᵢ` its hand pin, `Lᵢ` the hand's leash limit at the dead-hang angle, and `P`, `N` the wall the hands are on. Part of the [Climbing docs](README.md).
 
 ## Hang states
-- **Per foot:** `ProbeFoot` sphere-sweeps toward the dominant plane, within `FootProbeReach`. A climbable same-face hit = a foothold; none = that foot hangs (`LeftFootProbe` / `RightFootProbe.bHanging`, `IsLeftFootHanging()` / `IsRightFootHanging()`).
+- **Per foot:** `ProbeFoot` sphere-sweeps toward the climb frame's plane, within `FootProbeReach`. A touchable same-face hit (not a ceiling, facing the frame) = a foothold; none = that foot hangs (`LeftFootProbe` / `RightFootProbe.bHanging`, `IsLeftFootHanging()` / `IsRightFootHanging()`).
   - **Moving**, it starts at the **animated foot**, so plant and hang change during motion.
   - **Idle**, it starts where the **idle clip puts the foot**: its baked landing, in the current mesh frame. Nothing animated moves that point, so the decision can't chase the pose it drives. A foot still blending into the brace pose on climb entry can't fake a hang either.
   - Steadying it: a planted foot searches wider (`FootProbeReleaseHysteresis`), and a flip holds for `FootHangCooldownSeconds`. Details in [Limb IK](limb-ik.md#foot-probes-hang-detection).
 - **Gross hang:** `IsLowerBodyHanging()` = **both** feet hanging.
-  - It used to be "either foot" from the grid's leg rows. That over-fired: one foot over a void made both legs hang off a good foothold. The single-foot case is now handled per foot.
+  - It used to be "either foot" from the old coverage grid's leg rows. That over-fired: one foot over a void made both legs hang off a good foothold. The single-foot case is now handled per foot.
 - **Through a corner turn**, the probes and the gross hang freeze at their pre-turn values, so one smoothed alpha spans climb ↔ corner ([Corner turns](corner-turns.md)).
-- `LowerBodySupport` and the other support fractions are still published but drive nothing (prune once nothing reads them).
+- The feet row of the [surface map](climb-enter-detection.md#1-seed-rows-the-hands-first) also reads braced / hanging, but only for the map's build, the frame's strip and its debug label: the hang states above come from the foot probes.
 
 ## A hanging foot lets go
 - **IK:** its pin releases (no approach, no lock), and its weight fades out at `FootHangBlendSpeed`. Once a foothold is back, the stance curve takes over and the weight eases in at the IK follow rate.
@@ -50,7 +50,7 @@ Here `Sᵢ` is a shoulder, `Hᵢ` its hand pin, `Lᵢ` the hand's leash limit at
 - **Why not straight down:** the climb pose holds the shoulders ~50 cm out from the hands and only ~15 cm below them. On their own vertical line they're already at the limit, so a straight drop found 0 cm.
 
 ### How it's applied
-- **Presentation only:** `T × DeadHangAlpha` is added to `ClimbBodyShift`, the rig's existing pelvis offset. The capsule and the coverage grid never move, so detection and the camera are unaffected.
+- **Presentation only:** `T × DeadHangAlpha` is added to `ClimbBodyShift`, the rig's existing pelvis offset. The capsule and the climb frame never move, so detection and the camera are unaffected.
 - **No feedback:** the solve reads last frame's shoulders with last frame's whole published shift taken back off, so it doesn't compound. While held, `T` follows the solve smoothly (the pose breathes).
 - **One limit, raised:** while the dead hang holds a hand, its leash limit eases from `LimbLeashMaxMidAngle` toward `DeadHangLeashMaxMidAngle`, so the leash, the pins and the warp all read the raised limit.
 - **The leash and the reach cap leave held hands alone:** the solve already keeps the arms within their limit, and re-checking against the lowered shoulder would creep the holds down the wall.

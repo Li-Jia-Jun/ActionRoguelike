@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="500" viewBox="0 0 940 500" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif">
+<title>Grab, hold and the climb frame: side view with the hand row searching down to a lip, the feet row, the body strip, the frame point and normal and the standoff; front view of the surface map rows with the hand row, the hand window, the feet row, the strip and an edge where the hand row ends</title>
+<defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.6"/></marker></defs>
+<rect x="0.5" y="0.5" width="939" height="499" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+
+<!-- ============ Side view ============ -->
+<text x="24" y="32" fill="#1f2328" font-size="15" font-weight="600">Side view: the hands decide, the strip sets the frame</text>
+
+<!-- wall with a lip (ledge top) -->
+<polygon points="380,110 462,110 462,444 380,444" fill="#f0f3f6" stroke="none"/>
+<line x1="380" y1="110" x2="380" y2="444" stroke="#57606a" stroke-width="1.4"/>
+<line x1="380" y1="110" x2="462" y2="110" stroke="#57606a" stroke-width="1.4"/>
+<text x="456" y="103" fill="#57606a" font-size="12" text-anchor="end">lip</text>
+
+<!-- capsule -->
+<rect x="312" y="126" width="68" height="294" rx="34" fill="none" stroke="#57606a" stroke-width="1.2" stroke-dasharray="4 4"/>
+<circle cx="346" cy="273" r="3" fill="#57606a"/>
+<text x="304" y="160" fill="#57606a" font-size="12" text-anchor="end">capsule</text>
+
+<!-- hand seed: idle height misses (over the lip), the lip search steps down, then holds -->
+<line x1="346" y1="74" x2="420" y2="74" stroke="#cf222e" stroke-width="1.4" stroke-dasharray="5 3" marker-end="url(#arr)"/>
+<text x="304" y="78" fill="#cf222e" font-size="12" text-anchor="end">idle hand height: no wall</text>
+<line x1="346" y1="94" x2="420" y2="94" stroke="#d9822b" stroke-width="1.2" stroke-dasharray="3 3"/>
+<line x1="356" y1="77" x2="356" y2="114" stroke="#d9822b" stroke-width="1.6" marker-end="url(#arr)"/>
+<text x="304" y="98" fill="#d9822b" font-size="12" text-anchor="end">lip search: half a row down</text>
+<line x1="346" y1="118" x2="380" y2="118" stroke="#0f9d8a" stroke-width="2.4"/>
+<circle cx="380" cy="118" r="4.5" fill="#0f9d8a"/>
+<text x="304" y="122" fill="#0f9d8a" font-size="12" font-weight="600" text-anchor="end">hand row: holds the edge</text>
+
+<!-- feet seed -->
+<line x1="346" y1="404" x2="380" y2="404" stroke="#6f8f1f" stroke-width="2.4"/>
+<circle cx="380" cy="404" r="4.5" fill="#6f8f1f"/>
+<text x="304" y="408" fill="#6f8f1f" font-size="12" font-weight="600" text-anchor="end">feet row: braced / hanging</text>
+
+<!-- the hands' march floods down the face -->
+<line x1="452" y1="130" x2="452" y2="392" stroke="#0f9d8a" stroke-width="1.4" marker-end="url(#arr)"/>
+<text x="445" y="186" fill="#0f9d8a" font-size="12" text-anchor="end">hands'</text>
+<text x="445" y="201" fill="#0f9d8a" font-size="12" text-anchor="end">march</text>
+
+<!-- the strip: coverage-weighted samples on the face, feet row to hand row -->
+<g fill="#2f7fd6">
+<circle cx="380" cy="132" r="2.4"/><circle cx="380" cy="148" r="2.4"/><circle cx="380" cy="164" r="2.4"/><circle cx="380" cy="180" r="2.4"/>
+<circle cx="380" cy="196" r="2.4"/><circle cx="380" cy="212" r="2.4"/><circle cx="380" cy="228" r="2.4"/><circle cx="380" cy="244" r="2.4"/>
+<circle cx="380" cy="302" r="2.4"/><circle cx="380" cy="318" r="2.4"/><circle cx="380" cy="334" r="2.4"/><circle cx="380" cy="350" r="2.4"/>
+<circle cx="380" cy="366" r="2.4"/><circle cx="380" cy="382" r="2.4"/>
+</g>
+<text x="388" y="232" fill="#2f7fd6" font-size="12">strip</text>
+
+<!-- frame point (surface under the body) + frame normal -->
+<line x1="380" y1="273" x2="232" y2="273" stroke="#2f7fd6" stroke-width="2" marker-end="url(#arr)"/>
+<circle cx="380" cy="273" r="5" fill="#2f7fd6"/>
+<text x="228" y="269" fill="#2f7fd6" font-size="12" font-weight="600" text-anchor="end">frame normal</text>
+<text x="228" y="284" fill="#2f7fd6" font-size="12" text-anchor="end">(the strip, averaged)</text>
+<text x="390" y="277" fill="#2f7fd6" font-size="12">frame point</text>
+
+<!-- standoff -->
+<line x1="346" y1="340" x2="380" y2="340" stroke="#57606a" stroke-width="1.2" marker-start="url(#arr)" marker-end="url(#arr)"/>
+<text x="304" y="344" fill="#57606a" font-size="12" text-anchor="end">standoff = capsule radius</text>
+
+<text x="24" y="470" fill="#1f2328" font-size="12">grab / stay: hand-row holds ≥ 1 and the frame's lean climbable</text>
+<text x="24" y="486" fill="#1f2328" font-size="12">move: holds ≥ 2 · the frame's normal sets the capsule's tilt</text>
+
+<!-- ============ Front view ============ -->
+<line x1="480" y1="16" x2="480" y2="484" stroke="#d0d7de" stroke-width="1"/>
+<text x="496" y="32" fill="#1f2328" font-size="15" font-weight="600">Front view: the map around the body</text>
+
+<!-- body outline -->
+<rect x="672" y="104" width="76" height="292" rx="38" fill="none" stroke="#8c959f" stroke-width="1.2" stroke-dasharray="4 4"/>
+<text x="710" y="413" fill="#8c959f" font-size="12" text-anchor="middle">body</text>
+
+<!-- cells: 7 columns x 9 rows; the last column is past an edge (empty) -->
+<g fill="#0f9d8a">
+<circle cx="560" cy="70" r="2.6"/><circle cx="610" cy="70" r="2.6"/><circle cx="660" cy="70" r="2.6"/><circle cx="710" cy="70" r="2.6"/><circle cx="760" cy="70" r="2.6"/><circle cx="810" cy="70" r="2.6"/>
+<circle cx="560" cy="160" r="2.6"/><circle cx="610" cy="160" r="2.6"/><circle cx="660" cy="160" r="2.6"/><circle cx="710" cy="160" r="2.6"/><circle cx="760" cy="160" r="2.6"/><circle cx="810" cy="160" r="2.6"/>
+<circle cx="560" cy="205" r="2.6"/><circle cx="610" cy="205" r="2.6"/><circle cx="660" cy="205" r="2.6"/><circle cx="710" cy="205" r="2.6"/><circle cx="760" cy="205" r="2.6"/><circle cx="810" cy="205" r="2.6"/>
+<circle cx="560" cy="250" r="2.6"/><circle cx="610" cy="250" r="2.6"/><circle cx="660" cy="250" r="2.6"/><circle cx="710" cy="250" r="2.6"/><circle cx="760" cy="250" r="2.6"/><circle cx="810" cy="250" r="2.6"/>
+<circle cx="560" cy="295" r="2.6"/><circle cx="610" cy="295" r="2.6"/><circle cx="660" cy="295" r="2.6"/><circle cx="710" cy="295" r="2.6"/><circle cx="760" cy="295" r="2.6"/><circle cx="810" cy="295" r="2.6"/>
+<circle cx="560" cy="340" r="2.6"/><circle cx="610" cy="340" r="2.6"/><circle cx="660" cy="340" r="2.6"/><circle cx="710" cy="340" r="2.6"/><circle cx="760" cy="340" r="2.6"/><circle cx="810" cy="340" r="2.6"/>
+<circle cx="560" cy="430" r="2.6"/><circle cx="610" cy="430" r="2.6"/><circle cx="660" cy="430" r="2.6"/><circle cx="710" cy="430" r="2.6"/><circle cx="760" cy="430" r="2.6"/><circle cx="810" cy="430" r="2.6"/>
+</g>
+<g fill="#cf222e">
+<circle cx="860" cy="70" r="2.6"/><circle cx="860" cy="115" r="2.6"/><circle cx="860" cy="160" r="2.6"/><circle cx="860" cy="205" r="2.6"/><circle cx="860" cy="250" r="2.6"/>
+<circle cx="860" cy="295" r="2.6"/><circle cx="860" cy="340" r="2.6"/><circle cx="860" cy="385" r="2.6"/><circle cx="860" cy="430" r="2.6"/>
+</g>
+<line x1="835" y1="62" x2="835" y2="442" stroke="#57606a" stroke-width="1.2" stroke-dasharray="6 4"/>
+<text x="835" y="458" fill="#57606a" font-size="12" text-anchor="middle">edge</text>
+<text x="880" y="252" fill="#cf222e" font-size="12">no</text>
+<text x="880" y="266" fill="#cf222e" font-size="12">hit</text>
+
+<!-- hand row + window, feet row -->
+<line x1="560" y1="115" x2="810" y2="115" stroke="#0f9d8a" stroke-width="3"/>
+<g fill="#0f9d8a"><circle cx="560" cy="115" r="3.4"/><circle cx="610" cy="115" r="3.4"/><circle cx="660" cy="115" r="3.4"/><circle cx="710" cy="115" r="3.4"/><circle cx="760" cy="115" r="3.4"/><circle cx="810" cy="115" r="3.4"/></g>
+<text x="548" y="119" fill="#0f9d8a" font-size="12" font-weight="600" text-anchor="end">hand row</text>
+<rect x="636" y="101" width="148" height="28" rx="8" fill="none" stroke="#d9822b" stroke-width="1.6"/>
+<text x="710" y="94" fill="#d9822b" font-size="12" text-anchor="middle">hand window: holds counted here</text>
+<line x1="560" y1="385" x2="810" y2="385" stroke="#6f8f1f" stroke-width="3"/>
+<g fill="#6f8f1f"><circle cx="560" cy="385" r="3.4"/><circle cx="610" cy="385" r="3.4"/><circle cx="660" cy="385" r="3.4"/><circle cx="710" cy="385" r="3.4"/><circle cx="760" cy="385" r="3.4"/><circle cx="810" cy="385" r="3.4"/></g>
+<text x="548" y="389" fill="#6f8f1f" font-size="12" font-weight="600" text-anchor="end">feet row</text>
+
+<!-- strip down the body column -->
+<g fill="#2f7fd6">
+<circle cx="710" cy="137" r="2.2"/><circle cx="710" cy="182" r="2.2"/><circle cx="710" cy="227" r="2.2"/><circle cx="710" cy="272" r="2.2"/>
+<circle cx="710" cy="317" r="2.2"/><circle cx="710" cy="362" r="2.2"/>
+</g>
+<text x="718" y="276" fill="#2f7fd6" font-size="12">strip</text>
+
+<!-- the corner probe runs only where the hand row ends within reach -->
+<text x="826" y="52" fill="#57606a" font-size="12" text-anchor="end">hand row ends: the corner probe runs</text>
+<line x1="830" y1="56" x2="830" y2="106" stroke="#57606a" stroke-width="1.2" marker-end="url(#arr)"/>
+
+<text x="496" y="472" fill="#1f2328" font-size="12">The hands' march owns every cell it reaches; the feet seed fills only</text>
+<text x="496" y="488" fill="#1f2328" font-size="12">what it can't (past a ledge). A bend it marches across is climbed.</text>
+</svg>

@@ -58,17 +58,26 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 		}
 		const FVector WallRight = FVector::CrossProduct(WallNormal, WallUp).GetSafeNormal();
 
-		// Input intent: X = up/down the wall, Y = right/left along it.
+		// Input intent: X = up/down the wall, Y = right/left along it. Moved along the SURFACE where the body is heading
+		// (GetClimbMoveBasis: the frame's basis turned onto the surface a little ahead in the stick's direction), so a move round
+		// a curve follows the curve; the plane's basis without a frame.
 		const FVector StickIntent = CharacterInputs ? CharacterInputs->GetMoveInput() : FVector::ZeroVector;
-		WallMoveDir = (WallUp * StickIntent.X) + (WallRight * StickIntent.Y);
+		FVector MoveUp = WallUp;
+		FVector MoveRight = WallRight;
+		MoverComp->GetClimbMoveBasis(FVector2D(StickIntent.X, StickIntent.Y), MoveUp, MoveRight);
+		WallMoveDir = (MoveUp * StickIntent.X) + (MoveRight * StickIntent.Y);
 		if (WallMoveDir.SizeSquared() > 1.0f)
 		{
 			WallMoveDir = WallMoveDir.GetSafeNormal();
 		}
 
-		// Single handhold (top row below the move threshold): cling in place - no along-wall locomotion. The character
+		// Single handhold (hand row below the move threshold): cling in place - no along-wall locomotion. The character
 		// can still hold on (into-wall bias below keeps contact) and jump off; they just can't shuffle to a new spot.
-		if (!MoverComp->CanMoveWhileClimbing())
+		// The same when the STRIDE CHECK blocks this direction (no hold at the destination, the capsule doesn't fit there, it
+		// overhangs too far): the body holds still, as at a release - it never falls - while the stick still reaches the corner
+		// turn and the mantle (they read the input, not this). And through the grab's ENTRY: the body BRACES - it closes on the
+		// wall and settles into the brace pose before it climbs (IsClimbEntryActive, until the limb IK arms).
+		if (!MoverComp->CanMoveWhileClimbing() || MoverComp->IsClimbMoveBlocked() || MoverComp->IsClimbEntryActive())
 		{
 			WallMoveDir = FVector::ZeroVector;
 		}
@@ -83,12 +92,26 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 		FaceWallOrientation = UMovementUtils::ApplyGravityToOrientationIntent(FaceWallOrientation, MoverComp->GetWorldToGravityTransform(), CommonLegacySettings->bShouldRemainVertical);
 	}
 	
+	// The velocity carried in, split on the wall. The ALONG-WALL part is the solver's (it eases, brakes, follows the stick). The
+	// INTO-WALL part is never the solver's - the contact below sets it fresh every tick (the entry's approach, else the
+	// standoff), so it can't linger and brake slowly (the jump's speed toward the wall slammed the body in), nor leak into the
+	// direction the clip's speed then scales.
+	const FVector PriorVelocity = StartingSyncState->GetVelocity_WorldSpace();
+	const float PriorIntoWall = -FVector::DotProduct(PriorVelocity, WallNormal); // > 0 = toward the wall
+	FVector PriorAlongWall = FVector::VectorPlaneProject(PriorVelocity, WallNormal);
+	const bool bEntryApproach = MoverComp->IsClimbEntryApproaching();
+	if (bEntryApproach)
+	{
+		// The grab: the jump's rise / fall / sideways speed is cut to the climb's own max - the brace brakes the rest.
+		PriorAlongWall = PriorAlongWall.GetClampedToMaxSize(ClimbMaxSpeed);
+	}
+
 	// Compose final move (via free move solver)
 	FFreeMoveParams MoveParams;
 	MoveParams.MoveInputType = EMoveInputType::DirectionalIntent;
 	MoveParams.MoveInput = WallMoveDir;
 	MoveParams.OrientationIntent = FaceWallOrientation;
-	MoveParams.PriorVelocity = StartingSyncState->GetVelocity_WorldSpace();
+	MoveParams.PriorVelocity = PriorAlongWall;
 	MoveParams.PriorOrientation = StartingSyncState->GetOrientation_WorldSpace();
 	MoveParams.TurningRate = CommonLegacySettings->TurningRate;
 	MoveParams.TurningBoost = CommonLegacySettings->TurningBoost;
@@ -130,9 +153,24 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 		const FVector CapsuleLoc = StartingSyncState->GetLocation_WorldSpace();
 		const float Gap = FVector::DotProduct(CapsuleLoc - PlaneLoc, WallNormal); // perpendicular standoff (>0 = in front of the wall)
 		const float StandoffError = Gap - Standoff;                              // >0 too far (pull in), <0 too close (push out)
-		const float CorrectionSpeed = (DeltaSeconds > 0.0f)
+		float CorrectionSpeed = (DeltaSeconds > 0.0f)
 			? FMath::Clamp(StandoffError / DeltaSeconds, -ClimbIntoWallSpeed, ClimbIntoWallSpeed)
 			: 0.0f;
+		if (bEntryApproach && StandoffError > 0.0f && DeltaSeconds > 0.0f)
+		{
+			// THE GRAB'S APPROACH: the jump's own speed toward the wall carries on - at least ClimbEntryMinApproachSpeed (a slow,
+			// sideways or backing-off grab is pushed in), at most ClimbEntryMaxApproachSpeed (0 = no cap) - and lands exactly on
+			// the standoff (never past it). The standoff controller takes over once the component sees it arrive.
+			float MinApproach = 0.0f;
+			float MaxApproach = 0.0f;
+			MoverComp->GetClimbEntryApproachSpeeds(MinApproach, MaxApproach);
+			float Approach = FMath::Max(PriorIntoWall, MinApproach);
+			if (MaxApproach > 0.0f)
+			{
+				Approach = FMath::Min(Approach, MaxApproach);
+			}
+			CorrectionSpeed = FMath::Min(Approach, StandoffError / DeltaSeconds);
+		}
 		OutProposedMove.LinearVelocity += -WallNormal * CorrectionSpeed;
 	}
 }
@@ -171,7 +209,8 @@ void URogueClimbMode::SimulationTick_Implementation(const FSimulationTickParams&
 		if (RogueMoverComp && RogueMoverComp->ShouldAlignToClimbSurface() && !WallNormal.IsNearlyZero())
 		{
 			// Lie against the wall: up-axis follows the wall's up-slope, forward faces into the wall. WallNormal is
-			// smoothed upstream (ClimbNormalSmoothingSpeed), so this eases as the surface changes. Vertical wall -> WallUp == world up.
+			// the climb frame (RefreshClimbFrame: lightly smoothed, ClimbFrameNormalSmoothingSpeed), so this eases as the surface
+			// changes. Vertical wall -> WallUp == world up.
 			const FVector UpDir = MoverComp->GetUpDirection();
 			FVector WallUp = (UpDir - UpDir.ProjectOnToNormal(WallNormal)).GetSafeNormal();
 			if (WallUp.IsNearlyZero()) { WallUp = UpDir; }

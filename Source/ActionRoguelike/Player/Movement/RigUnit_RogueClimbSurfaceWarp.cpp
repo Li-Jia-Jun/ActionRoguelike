@@ -140,9 +140,11 @@ FRigUnit_RogueClimbSurfaceWarp_Execute()
 		{
 			for (int32 Column = 0; Column < Map.Columns; ++Column)
 			{
-				if (Map.Cell(Column, Row).bValid)
+				const FClimbSurfaceMapCell& Cell = Map.Cell(Column, Row);
+				if (Cell.bValid)
 				{
-					Draw->DrawPoint(Offset, Map.CellSurfacePoint(Column, Row), 3.0f, FLinearColor(0.0f, 0.75f, 0.6f));
+					const FVector Lifted = Cell.Point + Cell.Normal * FMath::Max(0.0f, DebugSettings.SurfaceMapLift);
+					Draw->DrawPoint(Offset, Lifted, 3.0f, FLinearColor(0.0f, 0.75f, 0.6f));
 				}
 			}
 		}

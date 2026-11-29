@@ -8,28 +8,28 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 
 | Doc | Covers |
 |---|---|
-| [Enter detection & wall contact](climb-enter-detection.md) | the forward sweep, the 3×5 grid and its gates, the wall-vs-walk rule, the dominant plane, enter / exit, the standoff controller |
-| [Surface map & warp](surface-warp.md) | the marched surface map, the warp formula, per-joint, reach rule, pins + leash through the map |
+| [Grab, hold & the climb frame](climb-enter-detection.md) | two seed rows (the hands first) + the lip search, per-sample vs body rules, the climb frame from the map, grab / stay / move, the entry phase (approach, brace, IK arming, input dead zone), the standoff controller |
+| [Surface map & warp](surface-warp.md) | the marched surface map (seed rows, a geometry-only march, who reads it), the warp formula, per-joint, reach rule, pins + leash through the map |
 | [Hang](hang.md) | hang states, a hanging foot letting go, the procedural dead hang, the hang anim recipe, hang-move experiments, the planned tuck |
 | [Limb IK](limb-ik.md) | pins (where + how much: predictive placement, IK follow, corner pins, foot probes) and the Climb Limb IK swivel solver |
 | [Stopping well: the idle retreat](idle-retreat.md) | bad-segment skip, sequenced retreat, re-grip swing, weight shift, reach leash + cap, clip-switch blend |
-| [Climb locomotion](climb-locomotion.md) | the body follows the clip: the ClimbDistance curve, speed blending (the math), the 8-direction input settle, the ring-walk blendspace input, round → square, scalar vs full root motion |
+| [Climb locomotion](climb-locomotion.md) | the body follows the clip: the ClimbDistance curve, speed blending (the math), the 8-direction input settle, the ring-walk blendspace input, round → square, the move direction along the surface, the stride check, scalar vs full root motion |
 | [Mantle up & down](mantle.md) | the shared skeleton, the top-out probe + lip scan + steep tilts, the always-succeed mantle down, the retarget fix, the start- and end-pose seams |
-| [Corner turns](corner-turns.md) | the corner probe, the input-driven turn, the custom playhead warp |
+| [Corner turns](corner-turns.md) | the map-gated corner probe, blocked → turn, the input-driven turn, the custom playhead warp |
 
 ## Architecture
 
 ### Design stance: forgiving + snapping
-- Thresholds lean lenient; the character snaps to the dominant plane rather than conforming exactly. Tighten only if players climb things they shouldn't.
+- Thresholds lean lenient. The capsule lies against one climb frame (the body strip's average) rather than conforming exactly; the pose and the limbs conform through the surface map. Tighten only if players climb things they shouldn't.
 
 ### Target pipeline (Mover-native)
 `Climb mode (state + GetPredictedTrajectory)` → `PoseSearch / Motion Matching picks clip` → `Motion Warping aligns root to target` → `Control Rig IK refines limbs` → `procedural tuck fallback`.
 
 ### Traversals: mantle & corner turns (hybrid)
-- Sustained climb stays **procedural** (grid → dominant plane → orient + IK, BOTW-like); mantle and corner turns are **authored, motion-warped root-motion clips** (AC/Uncharted style, matching the anim packs). BOTW-style tutorials only cover sustained climb + a basic top-out, not these authored clips.
-- All three share one **skeleton**: grid boundary flag → directed probe finds the target transform → pick clip (chooser or Pose Search) → Motion Warp to target → play as an `AnimRootMotionLayeredMove` (input locked, lip collision relaxed) → hand off to climb/walk.
-- **Mantle:** top rows miss → up-and-over probe finds lip + landing → warp + root motion up and over.
-- **Corner turns:** a side column misses → side probe classifies **inner** (concave, perpendicular wall also hits) vs **outer** (convex, face wraps away) → matching clip warped to the new face → resume climb on the new dominant normal.
+- Sustained climb stays **procedural** (surface map → climb frame → orient + warp + IK, BOTW-like); mantle and corner turns are **authored, motion-warped root-motion clips** (AC/Uncharted style, matching the anim packs). BOTW-style tutorials only cover sustained climb + a basic top-out, not these authored clips.
+- All three share one **skeleton**: a boundary of the wall (the face ending overhead, the hand row ending to a side) → directed probe finds the target transform → pick clip (chooser or Pose Search) → Motion Warp to target → play as an `AnimRootMotionLayeredMove` (input locked, lip collision relaxed) → hand off to climb/walk.
+- **Mantle:** the face ends overhead → up-and-over probe finds lip + landing → warp + root motion up and over.
+- **Corner turns:** the surface map's hand row ends to a side → side probe classifies **inner** (concave, perpendicular wall also hits) vs **outer** (convex, face wraps away) → matching clip warped to the new face → resume the climb on the new face.
 - **Hand-offs fade every published signal.** When a traversal's montage takes over the pose, the component's outputs for the old pose (the blendspace input, the limb IK weights, the weight shift, the flags the AnimBP reads) must stay continuous until the montage is fully in: fade them at its blend-in rate or freeze them. A step in any of them pops, because the montage is still near weight 0 when it happens. See [Mantle: start pose](mantle.md#start-pose-climb--montage).
 - Reference: UE5 **Game Animation Sample** traversal system (chooser + Motion Warping), not a BOTW tutorial.
 
@@ -39,17 +39,17 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 - **Scope decision: tags for MODE only.** Discussed tagging everything (lower-body / IK states) for a fully tag-driven AnimBP; rejected for now. Tags are booleans that don't enforce exclusivity; per-limb IK flags must travel with their data (the world-origin grip bug was a flag/data split); continuous values (alphas, intent, playhead) can't be tags. Coarse body states (e.g. `Mover.Climb.Hanging` as a Mover external tag) get a tag only once a *gameplay* consumer needs one (stamina, ability blocking). Note `UMoverComponent::HasGameplayTag` is not `BlueprintThreadSafe`; if the AnimBP moves to thread-safe update, feed it a game-thread snapshot (a tag container + plain data — container `HasTag` *is* thread-safe), Lyra-style.
 
 ### Data split: sim vs anim
-- **Sim** (climb mode / sync state): minimal — dominant normal + point only.
-- **Anim** (component, game-thread, like `CurrentWallHits`): full per-sample grid + the `IsLowerBodyHanging()` / `CanMoveWhileClimbing()` bools, the per-foot `LeftFootProbe`/`RightFootProbe` (`bHanging` + foothold `TargetLocation`/`TargetNormal`), the limb pins + weight shift + `ClimbLimbIKPlanes` for the Control Rig, and the legacy `LowerBodySupport`/Upper/Left/Right scalars.
+- **Sim** (climb mode / sync state): minimal — the climb frame (normal + point), the move basis and the gates, read from the component.
+- **Anim** (component, game-thread): the surface map (`ClimbSurfaceMap`) + the `IsLowerBodyHanging()` / `CanMoveWhileClimbing()` bools, the per-foot `LeftFootProbe`/`RightFootProbe` (`bHanging` + foothold `TargetLocation`/`TargetNormal`), the limb pins + weight shift + `ClimbLimbIKPlanes` for the Control Rig.
 
 ## Tuning knobs
-`MinHorizontalDegreesToStartClimbing`, grid dimensions & footprint (width/height/reach), `ClimbTopRowMinHits` (grab/cling) + `ClimbTopRowMinHitsToMove` (traverse), `ClimbLowerBodyRowCount` (leg-footing band), normal-consistency angle, per-foot IK search radius + interp/hysteresis, tuck offset. (Hang-blend smoothing lives in the AnimBP now, not a C++ knob.)
+`ClimbSampleReach` (how far from the wall a grab starts), `MinHorizontalDegreesToStartClimbing`, `ClimbHandWindowHalfWidth` + `ClimbHandRowMinCells` (grab/cling) / `ClimbHandRowMinCellsToMove` (traverse), `ClimbHandRowLipSearch`, `MaxWallTiltFromVerticalDegrees` (the body's overhang) / `ClimbSurfaceCeilingDegrees` (per sample), `ClimbFitSkin`, the map's extent + `ClimbSurfaceMapMaxTurnPerCell` (a curve vs a corner), `ClimbFrameNormalSmoothingSpeed`, `ClimbMoveLookahead`, the entry (`ClimbEntry*`), `CornerBlockedMaxReach`, per-foot IK search radius + interp/hysteresis, tuck offset. (Hang-blend smoothing lives in the AnimBP now, not a C++ knob.)
 
 ## Debug draw legend
 
 **Switches:**
-- `game.climbing.DebugDraw` (on by default): detection, pins, corners, mantles.
-- `game.climbing.DebugSurfaceMap` (on by default): the surface map.
+- `game.climbing.DebugDraw` (on by default): the grab, the entry, the stride check, pins, corners, mantles.
+- `game.climbing.DebugSurfaceMap` (on by default): the surface map, drawn `game.climbing.DebugSurfaceMapLift` (2 cm) off the surface so it doesn't sink in.
 - The Control Rig nodes' `DebugSettings`: in PIE they need `ControlRig.EnableDrawInterfaceInGame 1`.
 - `game.climbing.DebugLeash` only logs; it draws nothing.
 
@@ -59,13 +59,16 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 
 ### `game.climbing.DebugDraw`
 
-**Detection** ([Enter detection](climb-enter-detection.md))
+**Grab, entry and stride** ([Grab & hold](climb-enter-detection.md), [Locomotion](climb-locomotion.md#stride-check))
 | Draw | Colors |
 |---|---|
-| Sweep capsule | green = something ahead · white = nothing |
-| Sweep hits | blue points, cyan normals |
-| Grid traces | green = valid · orange = hit, but not a wall or not facing · red = miss |
-| Dominant plane arrow | green = climbable · red = failed a gate |
+| Grab fit capsule | green = fits, so the grab is available · red = blocked |
+| Entry label | orange, over the head: the distance to the wall, the limb IK's wait (pose curve or delay), the stick's dead zone |
+| Stride ghost capsule | green = clear · red = doesn't fit · orange = fits, but the holds, lean or turn fail |
+| Stride predicted holds | green = surface · red = none |
+| Stride blocked label | green = a corner turn is offered · silver = no corner to turn |
+
+Logs: `[ClimbSurface] the climb can't hold: …` (why the climb dropped), `[ClimbEntry] timed out …`, `[ClimbStride] direction … BLOCKED: …`.
 
 **Feet and pins** ([Limb IK](limb-ik.md))
 | Draw | Colors |
@@ -94,7 +97,7 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 | Inner probe | yellow = valid inner wall · red = obstruction or not climbable · silver = nothing there |
 | Edge probe | silver = the face continues · orange = the face ends (an outer edge) |
 | Wrap probe | yellow = valid outer face · red = not |
-| New face's hand rows | green = valid · red = not |
+| End pose's hand row | green = a hold · red = none |
 | Corner line and label | white line; the label turns red when the angle is out of range |
 | Mid ghost | cyan · red = blocked |
 | End ghost | green = available · orange = fits, but the new face has no hand purchase · red = blocked |
@@ -123,11 +126,16 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 ### `game.climbing.DebugSurfaceMap` ([Surface map & warp](surface-warp.md))
 | Draw | Colors |
 |---|---|
-| Cells | teal points, short normals, wireframe |
+| Wireframe | teal = marched from the hand seed · olive = from the feet seed (past a ledge or gap) · the seed rows drawn thicker |
+| Cell dots | the wireframe colour = a wall · sky blue = a walkable lean · pink = a ceiling (both recorded, not stops) |
 | Flat-wall spot → cell | orange = the cell is behind the flat wall · blue = in front (around a curve it also slides sideways) |
 | Empty cell | red dot at its flat-wall spot |
-| Start cell | white ring |
-| Grid outline | grey, laid flat on the plane, with a white readout of the cell count and gap range (or "no start cell") |
+| Seeds | white rings: the hand seed (the start cell) and the feet seed |
+| Row labels | `hand row (idle clip, on a lip N cm below): N hold(s)` white / red (too few) · `feet row (idle clip): braced` white / `hanging` orange; `fallback height` without the idle clip's contacts |
+| Grid outline | grey, laid flat on the plane, with a white readout of the cell count and gap range (or "no hold at the hand row") |
+| Body strip | white dots, bigger = more coverage |
+| Climb frame arrow | white = the surface under the body · orange = the strip's surface (nothing under the body) · red = a lean the body can't climb at; the label gives the lean |
+| Move direction | light yellow: a dot where it was read (ahead on the surface), an arrow along the direction moved |
 | Pin through the map | purple line + point: a hold's flat-wall spot → its warped spot |
 
 ### Control Rig nodes (`DebugSettings`)
@@ -162,6 +170,10 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 - Climb on animated surface (need in-place body swing animation).
 
 - Climb on uneven surfaces (especially surface intersections) — milestone 8 above.
+
+- Surface map watch items:
+  - On a vertically concave wall, the standoff from the surface under the waist can pull the capsule's ends into the wall (idea: the standoff from the most protruding strip sample).
+  - A corner turn offered from up to `CornerBlockedMaxReach` (120 cm) away stretches the turn clip's warp.
 
 - Upper body misses but still can climb.
 

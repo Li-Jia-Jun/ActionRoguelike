@@ -63,5 +63,13 @@ void URogueClimbTransition::Trigger_Implementation(const FSimulationTickParams& 
 	if (URogueCharacterMoverComponent* MoverComp = Cast<URogueCharacterMoverComponent>(GetMoverComponent()))
 	{
 		MoverComp->BeginClimbReentryCooldown(Params.TimeStep.BaseSimTimeMs);
+
+		// The GRAB (taken from outside the climb - the start mode is still the old one at Trigger time): the climb's entry
+		// phase - approach the wall with the jump's speed, brace, then arm the limb IK. Hand-offs (corner turn, mantle down)
+		// don't come through here: they start at the wall.
+		if (Params.StartState.SyncState.MovementMode != URogueClimbMode::ModeName)
+		{
+			MoverComp->BeginClimbEntry(Params.TimeStep.BaseSimTimeMs);
+		}
 	}
 }

@@ -19,6 +19,11 @@ struct FRogueClimbSurfaceWarpDebugSettings
 	UPROPERTY(EditAnywhere, meta = (Input, EditCondition = "bEnabled"), Category = "DebugSettings")
 	bool bDrawSurfaceMap = false;
 
+	// Draw the map's points this many cm off the surface, each along its cell's normal, so they don't sink into the wall.
+	// Draw only. 0 = on the surface.
+	UPROPERTY(EditAnywhere, meta = (Input, EditCondition = "bEnabled && bDrawSurfaceMap", ClampMin = "0"), Category = "DebugSettings")
+	float SurfaceMapLift = 2.0f;
+
 	UPROPERTY(EditAnywhere, meta = (Input, EditCondition = "bEnabled"), Category = "DebugSettings")
 	FTransform WorldOffset = FTransform::Identity;
 };

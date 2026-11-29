@@ -18,7 +18,26 @@ void FClimbSurfaceMap::Reset(const FVector& InOrigin, const FVector& InNormal, c
 	Cells.Reset(Columns * Rows);
 	Cells.AddDefaulted(Columns * Rows);
 	StartCell = INDEX_NONE;
+	HandRow = INDEX_NONE;
+	FeetRow = INDEX_NONE;
+	FeetSeedCell = INDEX_NONE;
+	HandRowDrop = 0.0f;
 	bValid = !Up.IsNearlyZero() && !Right.IsNearlyZero() && Max.X - Min.X > UE_KINDA_SMALL_NUMBER && Max.Y - Min.Y > UE_KINDA_SMALL_NUMBER;
+}
+
+void FClimbSurfaceMap::Rebase(const FVector& InOrigin, const FVector& InNormal, const FVector& InUp)
+{
+	const FVector NewNormal = InNormal.GetSafeNormal();
+	const FVector NewUp = FVector::VectorPlaneProject(InUp, NewNormal).GetSafeNormal();
+	const FVector NewRight = FVector::CrossProduct(NewNormal, NewUp).GetSafeNormal();
+	if (NewNormal.IsZero() || NewUp.IsZero() || NewRight.IsZero())
+	{
+		return; // a degenerate frame (the wall's up along its normal): keep the build frame
+	}
+	Origin = InOrigin;
+	Normal = NewNormal;
+	Up = NewUp;
+	Right = NewRight;
 }
 
 FVector2D FClimbSurfaceMap::Spacing() const
@@ -49,8 +68,8 @@ void FClimbSurfaceMap::TangentsAt(const FVector& SurfaceNormal, FVector& OutRigh
 // ------------------------------------------------------------------------------------------------------------------------
 // Build: the march
 
-void FClimbSurfaceMap::Build(const FVector& InOrigin, const FVector& InNormal, const FVector& InUp,
-	const FClimbSurfaceMapBuildSettings& Settings, FClimbSurfaceMapTraceFn Trace)
+void FClimbSurfaceMap::BuildFromSeedRows(const FVector& InOrigin, const FVector& InNormal, const FVector& InUp,
+	const FClimbSurfaceMapBuildSettings& Settings, const FClimbSurfaceMapSeedRows& Seeds, FClimbSurfaceMapTraceFn Trace)
 {
 	Reset(InOrigin, InNormal, InUp, Settings.Columns, Settings.Rows, Settings.Min, Settings.Max);
 	SnapRadius = static_cast<float>(FMath::Max(Settings.SnapRadius, 0.0));
@@ -60,97 +79,194 @@ void FClimbSurfaceMap::Build(const FVector& InOrigin, const FVector& InNormal, c
 	}
 	const FVector2D Step = Spacing();
 
-	// A start trace: straight into the wall at a cell's plane spot; it counts when it hits a wall facing the climber.
-	auto TryStart = [&](int32 Index)
+	// --- Line the grid up with the seeds: shift it (by at most half a cell) so a column runs through the body (u = 0) and a
+	// row through the hand height, so the hand seed traces exactly where the hands hold. A height outside the grid lands on
+	// its edge row (the shift stays within half a cell). Re-done for each height the hand seed tries (the lip search).
+	const FVector2D BaseMin = Min;
+	const FVector2D BaseMax = Max;
+	int32 BodyColumn = 0;
+	auto AlignToHandHeight = [&](double HandHeight)
 	{
-		const FVector OnPlane = PlanePoint(CellUV(Index % Columns, Index / Columns));
-		FClimbSurfaceMapHit Hit;
-		if (Trace(OnPlane + Normal * Settings.FrontReach, OnPlane - Normal * Settings.BackReach, Hit) && Hit.bClimbable
-			&& FVector::DotProduct(Hit.Normal.GetSafeNormal(), Normal) > Settings.StartFacingDot)
-		{
-			FClimbSurfaceMapCell& Start = Cells[Index];
-			Start.bValid = true;
-			Start.Point = Hit.Point;
-			Start.Normal = Hit.Normal.GetSafeNormal();
-			return true;
-		}
-		return false;
+		Min = BaseMin;
+		Max = BaseMax;
+		BodyColumn = FMath::Clamp(FMath::RoundToInt32(-Min.X / Step.X), 0, Columns - 1);
+		HandRow = FMath::Clamp(FMath::RoundToInt32((HandHeight - Min.Y) / Step.Y), 0, Rows - 1);
+		const FVector2D Shift(
+			FMath::Clamp(-(Min.X + Step.X * BodyColumn), -0.5 * Step.X, 0.5 * Step.X),
+			FMath::Clamp(HandHeight - (Min.Y + Step.Y * HandRow), -0.5 * Step.Y, 0.5 * Step.Y));
+		Min += Shift;
+		Max += Shift;
 	};
-	int32 StartIndex = INDEX_NONE;
 
-	// --- 1) ANCHORED START: shift the grid (by at most half a cell) so a cell sits exactly on the hint - a point the climb
-	// already found to be wall this tick. Its trace runs through that very point, so the start finds the wall wherever the
-	// climb found it: up at the hands in a full hang (nothing near the body), on a lip face thinner than a row.
-	int32 AnchorIndex = INDEX_NONE;
-	if (Settings.bHasStartHint)
+	// A seed: the body's column first, then +1, -1, +2, -2, ... up to SideCells either side.
+	auto TraceSeedRow = [&](int32 Row) -> int32
 	{
-		const FVector2D HintUV = ToUV(Settings.StartHint);
-		const int32 HintColumn = FMath::RoundToInt32((HintUV.X - Min.X) / Step.X);
-		const int32 HintRow = FMath::RoundToInt32((HintUV.Y - Min.Y) / Step.Y);
-		if (HintColumn >= 0 && HintColumn < Columns && HintRow >= 0 && HintRow < Rows)
+		const int32 NumAttempts = 2 * FMath::Max(Seeds.SideCells, 0) + 1;
+		for (int32 Attempt = 0; Attempt < NumAttempts; ++Attempt)
 		{
-			const FVector2D Shift = HintUV - (Min + FVector2D(Step.X * HintColumn, Step.Y * HintRow));
-			Min += Shift;
-			Max += Shift;
-			AnchorIndex = HintRow * Columns + HintColumn;
-			if (TryStart(AnchorIndex))
+			const int32 Offset = ((Attempt + 1) / 2) * ((Attempt % 2 == 1) ? 1 : -1);
+			const int32 Column = BodyColumn + Offset;
+			if (Column >= 0 && Column < Columns && TraceStartCell(Row * Columns + Column, Settings, Trace))
 			{
-				StartIndex = AnchorIndex;
+				return Row * Columns + Column;
+			}
+		}
+		return INDEX_NONE;
+	};
+
+	// --- 1) HAND row, at the idle hands' height - and, with no hold there, LOWER, half a row at a time up to Seeds.LipSearch:
+	// the hands hold the highest wall below their idle height (the edge of a lip - a hang at a ledge, a grab at a wall's top).
+	// No hold within it: nothing to hold, nothing to build from.
+	const double LowestHandHeight = Seeds.HandHeight - FMath::Max(Seeds.LipSearch, 0.0);
+	const double StepDown = FMath::Max(0.5 * Step.Y, 2.0);
+	double HandHeight = Seeds.HandHeight;
+	int32 HandSeed = INDEX_NONE;
+	while (true)
+	{
+		AlignToHandHeight(HandHeight);
+		HandSeed = TraceSeedRow(HandRow);
+		if (HandSeed != INDEX_NONE || HandHeight <= LowestHandHeight + UE_KINDA_SMALL_NUMBER)
+		{
+			break;
+		}
+		HandHeight = FMath::Max(HandHeight - StepDown, LowestHandHeight);
+	}
+	if (HandSeed == INDEX_NONE)
+	{
+		return;
+	}
+	HandRowDrop = static_cast<float>(Seeds.HandHeight - HandHeight);
+	{
+		const int32 Feet = FMath::Clamp(FMath::RoundToInt32((Seeds.FeetHeight - Min.Y) / Step.Y), 0, Rows - 1);
+		FeetRow = (Feet < HandRow) ? Feet : INDEX_NONE; // the feet must sit below the hands
+	}
+	StartCell = HandSeed;
+	MarchLine(HandSeed % Columns, HandRow, 1, 0, Settings, Trace);
+	MarchLine(HandSeed % Columns, HandRow, -1, 0, Settings, Trace);
+	if (Seeds.bHandRowOnly)
+	{
+		FeetRow = INDEX_NONE;
+		return; // the cheap grab probe: the hand purchase is all it asks
+	}
+
+	// --- 2) FEET row: wall there = braced, none = hanging. Then set it aside, so the hand flood marches through it as if it were
+	// empty: the hands own every cell they can reach (one set of (s, t) across a continuous wall; two seeds meeting in the middle
+	// would disagree by the extra length of a vertically curved surface, and leave a seam).
+	TArray<FClimbSurfaceMapCell, TInlineAllocator<32>> FeetRowCells;
+	if (FeetRow != INDEX_NONE)
+	{
+		const int32 FeetSeed = TraceSeedRow(FeetRow);
+		if (FeetSeed != INDEX_NONE)
+		{
+			FeetSeedCell = FeetSeed;
+			Cells[FeetSeed].bFromFeetSeed = true;
+			MarchLine(FeetSeed % Columns, FeetRow, 1, 0, Settings, Trace, true);
+			MarchLine(FeetSeed % Columns, FeetRow, -1, 0, Settings, Trace, true);
+			FeetRowCells.SetNum(Columns);
+			for (int32 Column = 0; Column < Columns; ++Column)
+			{
+				FeetRowCells[Column] = Cell(Column, FeetRow);
+				Cell(Column, FeetRow) = FClimbSurfaceMapCell();
 			}
 		}
 	}
 
-	// --- 2) FALLBACK: the cell nearest the body (plane (0, 0)) that hits. Cells BELOW the body count as farther: in a dead
-	// hang the wall that matters is up at the hands.
-	if (StartIndex == INDEX_NONE)
-	{
-		const int32 BodyColumn = FMath::Clamp(FMath::RoundToInt32(-Min.X / Step.X), 0, Columns - 1);
-		const int32 BodyRow = FMath::Clamp(FMath::RoundToInt32(-Min.Y / Step.Y), 0, Rows - 1);
-		TArray<TPair<double, int32>, TInlineAllocator<128>> Candidates;
-		Candidates.Reserve(Cells.Num());
-		for (int32 Index = 0; Index < Cells.Num(); ++Index)
-		{
-			if (Index == AnchorIndex)
-			{
-				continue; // already tried
-			}
-			const double DU = (Index % Columns - BodyColumn) * Step.X;
-			const double DV = (Index / Columns - BodyRow) * Step.Y * ((Index / Columns < BodyRow) ? 1.5 : 1.0);
-			Candidates.Emplace(DU * DU + DV * DV, Index);
-		}
-		Candidates.Sort([](const TPair<double, int32>& A, const TPair<double, int32>& B) { return A.Key < B.Key; });
-
-		const int32 NumAttempts = FMath::Min(FMath::Max(Settings.MaxStartAttempts, 1), Candidates.Num());
-		for (int32 Attempt = 0; Attempt < NumAttempts && StartIndex == INDEX_NONE; ++Attempt)
-		{
-			if (TryStart(Candidates[Attempt].Value))
-			{
-				StartIndex = Candidates[Attempt].Value;
-			}
-		}
-	}
-	if (StartIndex == INDEX_NONE)
-	{
-		return; // no wall to start from: a map with no valid cell (StartCell stays INDEX_NONE)
-	}
-	StartCell = StartIndex;
-	const int32 StartColumn = StartIndex % Columns;
-	const int32 StartRow = StartIndex / Columns;
-
-	// --- The start row out to both sides, then every column up and down from it.
-	MarchLine(StartColumn, StartRow, 1, 0, Settings, Trace);
-	MarchLine(StartColumn, StartRow, -1, 0, Settings, Trace);
+	// --- 3a) The HAND flood: every column up and down from the hand row - to the top, and down through the middle and the feet
+	// row to the bottom - then the sideways fill.
 	for (int32 Column = 0; Column < Columns; ++Column)
 	{
-		if (Cell(Column, StartRow).bValid)
+		if (Cell(Column, HandRow).bValid)
 		{
-			MarchLine(Column, StartRow, 0, 1, Settings, Trace);
-			MarchLine(Column, StartRow, 0, -1, Settings, Trace);
+			MarchLine(Column, HandRow, 0, 1, Settings, Trace);
+			MarchLine(Column, HandRow, 0, -1, Settings, Trace);
 		}
 	}
+	FillSideways(Settings, Trace);
 
-	// --- Fill: a column whose start-row cell is a hole, or a column cut short, has empty cells next to filled ones - step
-	// into them sideways (a sweep each way, so a filled cell feeds the next).
+	// --- 3b) The FEET flood: the feet row's cells come back where the hands didn't reach, and flood up and down from there into
+	// cells still empty - stopping where they meet the hands' cells - then their own sideways fill.
+	if (FeetRowCells.Num() == Columns)
+	{
+		bool bAnyRestored = false;
+		for (int32 Column = 0; Column < Columns; ++Column)
+		{
+			if (FeetRowCells[Column].bValid && !Cell(Column, FeetRow).bValid)
+			{
+				Cell(Column, FeetRow) = FeetRowCells[Column];
+				bAnyRestored = true;
+			}
+		}
+		if (bAnyRestored)
+		{
+			for (int32 Column = 0; Column < Columns; ++Column)
+			{
+				const FClimbSurfaceMapCell& FeetCell = Cell(Column, FeetRow);
+				if (FeetCell.bValid && FeetCell.bFromFeetSeed)
+				{
+					MarchLine(Column, FeetRow, 0, 1, Settings, Trace, true, true);
+					MarchLine(Column, FeetRow, 0, -1, Settings, Trace, true, true);
+				}
+			}
+			FillSideways(Settings, Trace, true);
+		}
+	}
+}
+
+bool FClimbSurfaceMap::TraceStartCell(int32 Index, const FClimbSurfaceMapBuildSettings& Settings, FClimbSurfaceMapTraceFn Trace)
+{
+	const FVector OnPlane = PlanePoint(CellUV(Index % Columns, Index / Columns));
+	FClimbSurfaceMapHit Hit;
+	if (Trace(OnPlane + Normal * Settings.FrontReach, OnPlane - Normal * Settings.BackReach, Hit) && Hit.bTouchable
+		&& FVector::DotProduct(Hit.Normal.GetSafeNormal(), Normal) > Settings.StartFacingDot)
+	{
+		FClimbSurfaceMapCell& Start = Cells[Index];
+		Start = FClimbSurfaceMapCell();
+		Start.bValid = true;
+		Start.Point = Hit.Point;
+		Start.Normal = Hit.Normal.GetSafeNormal();
+		Start.bTouchable = Hit.bTouchable;
+		Start.UpDot = Hit.UpDot;
+		return true;
+	}
+	return false;
+}
+
+int32 FClimbSurfaceMap::CountHandRowCells(double HalfWidth, FVector* OutAveragePoint, FVector* OutAverageNormal) const
+{
+	if (!bValid || HandRow == INDEX_NONE || Cells.Num() != Columns * Rows)
+	{
+		return 0;
+	}
+	int32 Count = 0;
+	FVector PointSum = FVector::ZeroVector;
+	FVector NormalSum = FVector::ZeroVector;
+	for (int32 Column = 0; Column < Columns; ++Column)
+	{
+		const FClimbSurfaceMapCell& HandCell = Cell(Column, HandRow);
+		if (HandCell.bValid && HandCell.bTouchable && FMath::Abs(CellUV(Column, HandRow).X) <= HalfWidth + UE_KINDA_SMALL_NUMBER)
+		{
+			++Count;
+			PointSum += HandCell.Point;
+			NormalSum += HandCell.Normal;
+		}
+	}
+	if (Count > 0)
+	{
+		if (OutAveragePoint)
+		{
+			*OutAveragePoint = PointSum / Count;
+		}
+		if (OutAverageNormal)
+		{
+			*OutAverageNormal = NormalSum.GetSafeNormal();
+		}
+	}
+	return Count;
+}
+
+void FClimbSurfaceMap::FillSideways(const FClimbSurfaceMapBuildSettings& Settings, FClimbSurfaceMapTraceFn Trace, bool bFromFeetSeed)
+{
+	// Step into an empty cell sideways from a filled neighbour - a sweep each way, so a filled cell feeds the next.
 	for (const int32 DC : { 1, -1 })
 	{
 		for (int32 Row = 0; Row < Rows; ++Row)
@@ -159,13 +275,15 @@ void FClimbSurfaceMap::Build(const FVector& InOrigin, const FVector& InNormal, c
 			{
 				const int32 Column = (DC > 0) ? Offset : Columns - 1 - Offset;
 				const int32 FromColumn = Column - DC;
-				if (Cell(Column, Row).bValid || !Cell(FromColumn, Row).bValid)
+				const FClimbSurfaceMapCell& From = Cell(FromColumn, Row);
+				if (Cell(Column, Row).bValid || !From.bValid || From.bFromFeetSeed != bFromFeetSeed)
 				{
 					continue;
 				}
 				FClimbSurfaceMapCell Filled;
 				if (StepFromCell(FromColumn, Row, DC, 0, 1, Settings, Trace, Filled))
 				{
+					Filled.bFromFeetSeed = bFromFeetSeed;
 					Cell(Column, Row) = Filled;
 				}
 			}
@@ -174,7 +292,7 @@ void FClimbSurfaceMap::Build(const FVector& InOrigin, const FVector& InNormal, c
 }
 
 void FClimbSurfaceMap::MarchLine(int32 Column, int32 Row, int32 DC, int32 DR, const FClimbSurfaceMapBuildSettings& Settings,
-	FClimbSurfaceMapTraceFn Trace)
+	FClimbSurfaceMapTraceFn Trace, bool bFromFeetSeed, bool bOnlyIntoEmpty)
 {
 	auto InGrid = [this](int32 C, int32 R) { return C >= 0 && C < Columns && R >= 0 && R < Rows; };
 	while (true)
@@ -187,10 +305,15 @@ void FClimbSurfaceMap::MarchLine(int32 Column, int32 Row, int32 DC, int32 DR, co
 			{
 				return;
 			}
+			if (bOnlyIntoEmpty && Cell(NextColumn, NextRow).bValid)
+			{
+				return; // met cells another march already owns
+			}
 			FClimbSurfaceMapCell Next;
 			if (StepFromCell(Column, Row, DC, DR, Span, Settings, Trace, Next))
 			{
 				// Span 2 = stepped over one empty cell (a small hole); it stays empty.
+				Next.bFromFeetSeed = bFromFeetSeed;
 				Cell(NextColumn, NextRow) = Next;
 				Column = NextColumn;
 				Row = NextRow;
@@ -222,18 +345,22 @@ bool FClimbSurfaceMap::StepFromCell(int32 Column, int32 Row, int32 DC, int32 DR,
 bool FClimbSurfaceMap::MarchStep(const FClimbSurfaceMapCell& From, const FVector& Direction, double Length,
 	const FClimbSurfaceMapBuildSettings& Settings, FClimbSurfaceMapTraceFn Trace, FClimbSurfaceMapCell& OutCell) const
 {
-	// A landing counts when it's a wall, faces out of the plane enough, and doesn't turn too sharply from the cell it left.
+	// A landing counts on GEOMETRY alone - it faces out of the plane enough (the map stays a height field over its frame) and
+	// doesn't turn too sharply from the cell it left (a corner). Whether it's climbable is the owner's call: the landing just
+	// records what it found (bTouchable, UpDot).
 	const double MinTurnDot = FMath::Cos(FMath::DegreesToRadians(FMath::Clamp(Settings.MaxTurnPerCellDegrees, 0.0, 179.0)));
 	auto Accept = [&](const FClimbSurfaceMapHit& Hit)
 	{
 		const FVector N = Hit.Normal.GetSafeNormal();
-		return Hit.bClimbable && FVector::DotProduct(N, Normal) > Settings.MinFacingDot && FVector::DotProduct(N, From.Normal) >= MinTurnDot;
+		return FVector::DotProduct(N, Normal) > Settings.MinFacingDot && FVector::DotProduct(N, From.Normal) >= MinTurnDot;
 	};
-	auto Land = [&OutCell](const FVector& Point, const FVector& N)
+	auto Land = [&OutCell](const FVector& Point, const FVector& N, const FClimbSurfaceMapHit& Source)
 	{
 		OutCell.bValid = true;
 		OutCell.Point = Point;
 		OutCell.Normal = N;
+		OutCell.bTouchable = Source.bTouchable;
+		OutCell.UpDot = Source.UpDot;
 		return true;
 	};
 
@@ -265,7 +392,7 @@ bool FClimbSurfaceMap::MarchStep(const FClimbSurfaceMapCell& From, const FVector
 			PointNormal = Hit.Normal.GetSafeNormal();
 			if (Remaining <= 0.5)
 			{
-				return Land(Point, PointNormal);
+				return Land(Point, PointNormal, Hit);
 			}
 			continue;
 		}
@@ -278,6 +405,7 @@ bool FClimbSurfaceMap::MarchStep(const FClimbSurfaceMapCell& From, const FVector
 		}
 		FVector Landing = Hit.Point;
 		FVector LandingNormal = Hit.Normal.GetSafeNormal();
+		FClimbSurfaceMapHit LandingHit = Hit;
 
 		// Keep the step's length ON THE SURFACE: past a convex turn the landing is farther than the step (the drop adds to the
 		// chord) - pull it back along the chord and drop onto the surface again.
@@ -292,9 +420,10 @@ bool FClimbSurfaceMap::MarchStep(const FClimbSurfaceMapCell& From, const FVector
 			{
 				Landing = Fix.Point;
 				LandingNormal = Fix.Normal.GetSafeNormal();
+				LandingHit = Fix;
 			}
 		}
-		return Land(Landing, LandingNormal);
+		return Land(Landing, LandingNormal, LandingHit);
 	}
 	return false; // blocked three times: a step or a corner, not a curve
 }

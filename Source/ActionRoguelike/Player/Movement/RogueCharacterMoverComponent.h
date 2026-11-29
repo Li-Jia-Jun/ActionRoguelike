@@ -19,15 +19,6 @@ class USkeletalMesh;
 struct FRogueClimbLimbContact;
 struct FRogueClimbLimbPlant;
 
-/** One sample of the climb coverage grid: a short forward probe at one grid cell. */
-struct FClimbSurfaceSample
-{
-	// True only if this probe landed on a valid (near-vertical, character-facing) climb surface.
-	bool bHit = false;
-	FVector Point = FVector::ZeroVector;
-	FVector Normal = FVector::ZeroVector;
-};
-
 /**
  * Per-foot climb IK probe result. A sphere sweep follows the animated foot bone toward the dominant climb plane; this
  * is what decides whether a single foot plants or hangs (independent of the coverage grid's leg rows). Drives the
@@ -283,20 +274,51 @@ public:
 
 	virtual void BeginPlay() override;
 	
-	const TArray<FHitResult>& GetCurrentWallHits() const { return CurrentWallHits; }
-	
+	// THE CLIMB GATE (refreshed each pre-sim tick by RefreshClimbSurface; the surface map decides - the hands first):
+	//  - off the wall: a grab is available here - the hand row has >= ClimbHandRowMinCells holds, the frame the full map gives
+	//    leans climbably (IsClimbableLean), and the capsule fits at its climb pose (ClimbFitSkin) - while airborne (if
+	//    required), pushing into the wall, off the re-entry cooldown;
+	//  - while climbing: the climb holds - the hand row still has >= ClimbHandRowMinCells holds and the frame leans climbably.
+	//    False = the hands lost the wall (fall), the frame turned walkable (the fall lands: walking) or overhangs too far (fall).
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
-	bool IsWallDetected() const { return CurrentWallHits.Num() > 0; }
+	bool CanClimbNow() const { return bCanClimb; }
 
-	// True when the most recent grid deemed the surface ahead climbable - i.e. the hand (top) row has >= ClimbTopRowMinHits
-	// cells on wall AND the valid normals are consistent (cached; refreshed each tick). Gates both entry and sustain.
-	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
-	bool CanClimbNow() const { return bFacingClimbableSurface; }
-
-	// True when there is enough hand purchase (top row >= ClimbTopRowMinHitsToMove) to traverse the wall, not just cling.
-	// Below it the climb mode holds position (zeros along-wall intent) so a single handhold reads as an idle cling.
+	// True when there is enough hand purchase (hand row >= ClimbHandRowMinCellsToMove holds) to traverse the wall, not just
+	// cling. Below it the climb mode holds position (zeros along-wall intent) so a single handhold reads as an idle cling.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool CanMoveWhileClimbing() const { return bCanMoveOnWall; }
+
+	// The STRIDE CHECK (RefreshClimbStrideCheck): the stride the stick asks for fails at its destination - no hold where the
+	// swinging hand's next contact period starts (its next baked plant), the capsule doesn't fit where the body will be then,
+	// or the frame there overhangs too far (or turns past ClimbStrideMaxTurnDegrees). Latched per hand swing - checked as a
+	// hand's contact period ends (its stance curve, the IK weight, drops below PredictiveLockStanceValue), when the direction
+	// changes, and from idle: the climb mode holds still, as at a release - it never falls - while the stick still reaches the
+	// corner turn and the mantle. (The StrikeCommit / StrikeEnd markers only auto-complete a released strike.)
+	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
+	bool IsClimbMoveBlocked() const { return bClimbMoveBlocked && IsClimbing(); }
+
+	// --- CLIMB ENTRY (the grab from the air; Mover|Climbing|Entry) ---
+	// The grab starts an ENTRY phase (the climb transition calls BeginClimbEntry): the body APPROACHES the wall with the
+	// jump's own speed toward it (at least ClimbEntryMinApproachSpeed, at most ClimbEntryMaxApproachSpeed), landing on the
+	// standoff, and BRACES - no climb move, so the climb plays its brace (idle) pose. The limb IK arms once the body has
+	// arrived and the pose is ready (ClimbEntryPoseCurveName's blended value, else ClimbEntryIKDelay); the entry ends - and the climb
+	// takes the stick - once the IK has armed AND ClimbEntryInputDeadZone has passed since the grab (a key held through the
+	// jump doesn't climb on the instant). Hand-offs into the climb (a corner turn, the mantle down) start at the wall and skip it.
+	void BeginClimbEntry(double SimTimeMs);
+
+	// The entry phase is on (BeginClimbEntry until the IK has armed and the input dead zone passed): the climb braces - no
+	// along-wall move, the stick is ignored.
+	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
+	bool IsClimbEntryActive() const { return bClimbEntryActive && IsClimbing(); }
+
+	// The entry's approach is on (the body hasn't reached the wall's standoff yet): the climb mode moves it in at the
+	// approach speeds instead of the standoff controller.
+	bool IsClimbEntryApproaching() const { return IsClimbEntryActive() && !bClimbEntryArrived; }
+	void GetClimbEntryApproachSpeeds(float& OutMinSpeed, float& OutMaxSpeed) const
+	{
+		OutMinSpeed = ClimbEntryMinApproachSpeed;
+		OutMaxSpeed = ClimbEntryMaxApproachSpeed;
+	}
 
 	// True when the WHOLE lower body should hang (drives the dead-hang upper body): BOTH feet lack a reachable foothold
 	// (per the per-foot probes). A single foot over a void does NOT trigger this - it stays braced and is resolved
@@ -371,15 +393,26 @@ public:
 	// RefreshClimbDistanceSpeed().
 	bool GetClimbAlongWallSpeed(float& OutSpeed) const { OutSpeed = ClimbAlongWallSpeedThisTick; return bClimbDistanceSpeedValid; }
 
-	// Dominant climb plane in world space. Meaningful when CanClimbNow() is true.
+	// THE CLIMB FRAME in world space (RefreshClimbFrame: the surface map's surface under the body + the body strip's normal).
+	// Meaningful when CanClimbNow() is true.
 	FVector GetClimbDominantSurfaceNormal() const { return ClimbDominantSurfaceNormalCache; }
 
 	// True = the capsule tilts to lie against the climb surface (up follows the wall's up-slope) instead of staying world-vertical.
 	bool ShouldAlignToClimbSurface() const { return bAlignToClimbSurface; }
 	FVector GetClimbDominantSurfaceLocation() const { return ClimbDominantSurfaceLocationCache; }
 
-	// Per-sample grid results, row-major (row 0 = bottom). For future per-limb IK / debug.
-	const TArray<FClimbSurfaceSample>& GetClimbSurfaceSamples() const { return ClimbSurfaceSamplesCache; }
+	/**
+	 * The climb's MOVE BASIS along the surface: the surface's up and right where the body is heading - ClimbMoveLookahead cm
+	 * along the surface from the body, in the stick's direction (StickUpRight: X = up the wall, Y = right) - the climb frame's
+	 * up / right turned by the minimal rotation onto the normal there, blended back to the frame's by how much surface is
+	 * there. So a move round a curve follows the curve, not the body's average plane. Caches the basis for
+	 * GetLastClimbMoveBasis. False (outputs untouched) without a frame: use the plane's basis.
+	 */
+	bool GetClimbMoveBasis(const FVector2D& StickUpRight, FVector& OutWallUp, FVector& OutWallRight) const;
+
+	// The basis the climb mode last moved along (GetClimbMoveBasis), so the move intent reads back in the same wall axes it was
+	// built in. False = none (the plane's basis was used).
+	bool GetLastClimbMoveBasis(FVector& OutWallUp, FVector& OutWallRight) const;
 
 	// --- Contextual-entry queries (used by URogueClimbTransition) ---
 
@@ -526,9 +559,15 @@ protected:
 	UFUNCTION()
 	void OnMantleDownTiltBlendEvent(FGameplayTag EventTag, FRogueGameplayEventData Payload);
 	
-	void SweepAndStoreWallHits();
-
-	void RefreshClimbSurfaceInfo();
+	// THE CLIMB SURFACE, every pre-sim tick - the surface map decides, the hands first (replaces the 3x5 coverage grid):
+	//  - CLIMBING: the full map in last tick's climb frame (or the caches a hand-off left, or a hand-row probe along the
+	//    capsule's forward when there's neither), then the frame (RefreshClimbFrame), then the gates: the hand row's holds
+	//    (CanClimbNow / CanMoveWhileClimbing) and the frame's lean (IsClimbableLean).
+	//  - OFF THE WALL (not in any climb mode, and airborne if that's required): the ENTRY probe - the hand row only, along
+	//    the capsule's flat forward. Holds there, facing the climber, and a push into the wall -> the full map + the frame, its
+	//    lean, and the capsule's fit at its climb pose decide the grab (CanClimbNow), and the frame is handed to the climb.
+	//  - A traversal (mantle, corner turn): nothing - the last map stays while the pose warp fades.
+	void RefreshClimbSurface(const FMoverTimeStep& TimeStep, const FMoverInputCmdContext& InputCmd);
 
 	// The along-wall speed from the clips (GetClimbAlongWallSpeed). SPEED BLENDING when the move clips carry the
 	// ClimbMoveWeight curve: each clip's OWN ClimbDistance advance between last tick's and this tick's move phase, weighted
@@ -634,9 +673,62 @@ protected:
 	// Publishes ClimbLimbIKPlanes (end of RefreshLimbPins): the wall face(s) the limb IK keeps knees/elbows clear of.
 	void RefreshLimbIKPlanes(const USkeletalMeshComponent* Mesh);
 
-	// Rebuilds ClimbSurfaceMap (pre-sim, right after RefreshClimbSurfaceInfo has the dominant plane): marched over the
-	// surface from one start cell (FClimbSurfaceMap::Build). Draws it under game.climbing.DebugSurfaceMap.
-	void RefreshClimbSurfaceMap();
+	// Builds ClimbSurfaceMap in the frame (PlaneNormal, PlanePoint) around the capsule centre (FClimbSurfaceMap::BuildFromSeedRows,
+	// the seed rows from GetClimbSeedRowHeights). bHandRowOnly = stage 1 only (the grab probe). FrontReach / BackReach < 0 = the
+	// map's own settings.
+	void BuildClimbSurfaceMap(FClimbSurfaceMap& OutMap, const FVector& Center, const FVector& PlaneNormal, const FVector& PlanePoint,
+		bool bHandRowOnly, double FrontReach = -1.0, double BackReach = -1.0, bool* bOutSeedRowsFromIdleClip = nullptr) const;
+
+	// Draws ClimbSurfaceMap under game.climbing.DebugSurfaceMap.
+	void DrawClimbSurfaceMapDebug(bool bSeedRowsFromIdleClip) const;
+
+	// THE CLIMB FRAME from the map just built: the point = the surface under the body (else the strip's covered surface), the
+	// normal = the map's normals down a strip from the feet row to the hand row, weighted by coverage, lightly smoothed. Writes
+	// it into ClimbDominantSurfaceNormalCache / LocationCache - so every climb consumer reads it - and rebases the map's flat
+	// frame onto it (the plane the capsule turns to this tick). False (nothing written) without a covered sample.
+	bool RefreshClimbFrame();
+
+	// The body STRIP's surface, shifted by Offset in (s, t) from the body: the map's normals down the strip from the feet row to
+	// the hand row (+- ClimbFrameStripHalfWidth), and their points, weighted by coverage. False = no surface along it.
+	bool SampleClimbStrip(const FVector2D& Offset, FVector& OutNormal, FVector& OutPoint, FVector2D& OutMeanUV) const;
+
+	// THE ENTRY phase, each pre-sim tick after the frame: has the body arrived at the standoff, is the pose ready (the pose
+	// curve's blended value, else the delay) - both, or the max duration: the limb pins arm; with the input dead zone passed
+	// too, the entry ends. A climb with no entry (a hand-off) arms at once.
+	void RefreshClimbEntry();
+
+	// THE STRIDE CHECK (pre-sim, after the frame; 3b): validates the stride the stick asks for at its destination - the
+	// clip's next hand hold on the surface, the capsule's fit there, the frame's overhang there (and the turn, if
+	// ClimbStrideMaxTurnDegrees) - once per hand swing (re-checked as a hand lifts off its hold - its stance curve drops below
+	// PredictiveLockStanceValue - when the direction changes, and from idle). Sets bClimbMoveBlocked.
+	void RefreshClimbStrideCheck(const FMoverInputCmdContext& InputCmd);
+	// One check of the stride StickUpRight asks for, on Clip (the clip that stick plays) from PhaseTime (seconds into it).
+	// LeadHand = the hand lifting off now (its stance curve name): only its next hold counts, and the body where it'll be when
+	// that hand plants. NAME_None (from idle, a turn) = either hand's next hold, the body at the farther one.
+	bool ValidateClimbStride(const FVector& StickUpRight, const UAnimSequence* Clip, float PhaseTime, FName LeadHand);
+
+	// The climb clip the blendspace plays for a SQUARE-mapped intent (GetClimbMoveIntent's shape; X = up the wall, Y = right):
+	// the heaviest sample there. GetDominantClimbClip asks it with the current intent; the stride check with the stick's.
+	UAnimSequence* GetClimbClipForIntent(const FVector2D& Intent, float& OutWeight);
+
+	// The capsule fits at (Center, facing into FaceNormal) - a skin-shrunk overlap (ClimbFitSkin), so resting one radius off a
+	// face, or a hair's penetration, isn't a miss.
+	bool DoesClimbCapsuleFit(const FVector& Center, const FVector& FaceNormal) const;
+
+	// Whether the hand row runs on, unbroken, Distance along the surface to this side of the body (Side +1 = right) - a curve
+	// the climb follows, not a corner. False without a hand row.
+	bool IsClimbHandRowContinuous(float Side, double Distance) const;
+
+	// How far the hand row runs on, unbroken, to this side of the body before the surface ends (cm along it; an edge, or a turn
+	// the map won't march - a corner), up to MaxDistance. 0 without a hand row.
+	double GetClimbHandRowRunLength(float Side, double MaxDistance) const;
+
+	// The capsule's radius / half height (the climb's defaults without a capsule).
+	void GetClimbCapsuleSize(float& OutRadius, float& OutHalfHeight) const;
+
+	// The seed rows' heights from the capsule centre along its up (cm): the average of ClimbIdleClip's two baked hand holds /
+	// foot holds; the fallback heights without contact data. Pose-independent (rigid with the body). True = from the idle clip.
+	bool GetClimbSeedRowHeights(double& OutHandHeight, double& OutFeetHeight) const;
 
 	// Limb lookups by RogueClimbLimb id (the sequencer's limb handle).
 	FClimbLimbPin& GetLimbPin(int32 Limb);
@@ -761,7 +853,10 @@ protected:
 	// near-perpendicular wall beside you), else an OUTER edge test (the face ends within reach) + wrap ray (from past the
 	// edge and behind the face, back toward the body - finds the side face). Then the corner line = plane intersection,
 	// Mid/End transforms in the corner frame, and fit + new-face hand-purchase validation.
-	FClimbCornerProbeResult ProbeCorner(float Side) const;
+	// ReachTo (cm, 0 = the arms only): look for the corner at least this far along the hand row - the inner side ray and the
+	// outer edge test reach max(their arm, ReachTo). Set when a stride toward this side is blocked: to where the map's hand
+	// row ends, just past it (CornerBlockedMaxReach).
+	FClimbCornerProbeResult ProbeCorner(float Side, float ReachTo = 0.0f) const;
 
 	// The corner clip assigned for this corner type + side (null if none).
 	UAnimSequence* GetCornerTurnAnimationFor(ERogueClimbCornerType Type, bool bRight) const;
@@ -774,28 +869,36 @@ protected:
 	// Where the UNWARPED clip puts the capsule at Time, starting strike [0|1] from its start pose.
 	FTransform ComputeCornerClipCapsule(int32 Strike, double Time) const;
 
+	// The strict FACE rule the mantle probes keep: leans no more than MaxWallTiltFromVerticalDegrees either way, and isn't a
+	// walkable top (dot < MantleMinWalkableDot). SteepnessDotProduct = dot(normal, up).
 	bool IsSurfaceClimbable(float SteepnessDotProduct) const;
 
-	// Upward sampling bias applied while climbing (hands reach high, legs curl), scaled by OnClimbAdditionalOffset
-	// and projected onto the given wall plane so it follows the wall's up-slope instead of world up. On a back-tilted
-	// wall the surface recedes as it rises, so a pure world-up shift would walk the sweep/grid off the surface;
-	// projecting keeps them on it at any tilt (== world up on a vertical wall). Pass the last-known plane normal.
+	// A lean the BODY can climb at - judged once, on the climb frame (and on a corner turn's new face): not walkable
+	// (dot(n, up) < MantleMinWalkableDot - past that the climb hands off to walking) and no steeper an overhang than
+	// MaxWallTiltFromVerticalDegrees.
+	bool IsClimbableLean(const FVector& Normal) const;
+
+	// A surface one SAMPLE may touch (a map cell, a hand / foot hold): anything but a ceiling - facing down no more than
+	// ClimbSurfaceCeilingDegrees past vertical. The body's lean is judged once, on the frame (IsClimbableLean), so a steep facet
+	// or a hold's top doesn't end the wall.
+	bool IsTouchableSurface(const FVector& Normal) const;
+
+	// Upward lift of the MANTLE probes while climbing (OnClimbAdditionalOffset), projected onto the given wall plane so it
+	// follows the wall's up-slope instead of world up (== world up on a vertical wall). Pass the climb frame's normal.
 	FVector GetClimbSampleUpBias(const FVector& PlaneNormal) const;
 
-	// --- Detection tuning ---
-	
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm"))
-	float ClimbDetectionCapsuleRadius = 50.0f;
-	
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm"))
-	float ClimbDetectionCapsuleHalfHeight = 72.0f;
-	
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm"))
-	float ClimbDetectionForwardOffset = 20.0f;
-	
+	// --- CLIMB SURFACE: grab, stay, the lean limits (RefreshClimbSurface; the surface map decides, the hands first) ---
+
+	// ENTRY facing: the hand seed's wall must face the climber within this (horizontal, degrees) to grab.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "degrees"))
 	float MinHorizontalDegreesToStartClimbing = 25.0f;
 
+	// ENTRY reach: how far ahead of the capsule centre the entry probe looks for the wall at the hands (cm) - so how far from the
+	// wall a grab starts: too far and the brace blends in while the body is still flying at the wall.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm"))
+	float ClimbSampleReach = 70.0f;
+
+	// The MANTLE probes' lift up the wall while climbing (GetClimbSampleUpBias): hands reach high, legs curl.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm"))
 	float OnClimbAdditionalOffset = 20.0f;
 
@@ -805,64 +908,57 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection")
 	bool bAlignToClimbSurface = true;
 
-	// --- Coverage grid (climbability validation) ---
+	// HAND PURCHASE: the hand row's cells within this of the body's column (cm along the surface) are the hands' holds.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float ClimbHandWindowHalfWidth = 35.0f;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CoverageGrid", meta = (ClampMin = "1"))
-	int32 ClimbGridColumns = 3;
+	// THE LIP: with no wall at the idle hands' height, the hand row looks lower - up to this far (cm) - for the highest wall
+	// below it, and the hands hold that edge: a hang at a ledge (the mantle down's hand-off), a grab at a wall's top, the top
+	// of a climb a moment longer (more time for the mantle up). 0 = the hands hold only at their idle height.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float ClimbHandRowLipSearch = 30.0f;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CoverageGrid", meta = (ClampMin = "1"))
-	int32 ClimbGridRows = 5;
+	// Holds the hand row needs to GRAB ON and STAY ON (CanClimbNow). 1 = a single handhold is enough to cling.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ClampMin = "1"))
+	int32 ClimbHandRowMinCells = 1;
 
-	// Horizontal half-extent of the sample grid (left/right from center).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CoverageGrid", meta = (ForceUnits = "cm"))
-	float ClimbGridHalfWidth = 30.0f;
+	// Holds the hand row needs to MOVE (CanMoveWhileClimbing); below it a single handhold reads as an idle cling (the climb
+	// mode zeros the along-wall intent). Keep >= ClimbHandRowMinCells.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ClampMin = "1"))
+	int32 ClimbHandRowMinCellsToMove = 2;
 
-	// Vertical offsets (along up, relative to capsule center) of the bottom and top grid rows.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CoverageGrid", meta = (ForceUnits = "cm"))
-	float ClimbGridBottomOffset = -40.0f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CoverageGrid", meta = (ForceUnits = "cm"))
-	float ClimbGridTopOffset = 60.0f;
-
-	// Forward length of each probe trace.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CoverageGrid", meta = (ForceUnits = "cm"))
-	float ClimbSampleReach = 70.0f;
-
-	// Hand purchase, and the SOLE climbability gate (no torso/coverage-ratio requirement): the TOP row is where the
-	// hands grab, so the surface is climbable only if at least this many of its cells are backed by wall. 1 = a single
-	// (centre) handhold is enough to grab on and cling idle. Clamped to the column count. Gates both contextual entry
-	// and the climb's exit-to-Falling (via CanClimbNow), so 0 top-row hits drops the climb (or the mantle catches it at a lip).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CoverageGrid", meta = (ClampMin = "1"))
-	int32 ClimbTopRowMinHits = 1;
-
-	// Traversal gate: this many top-row (hand) cells must be backed by wall to MOVE along the surface (a single handhold
-	// lets you cling idle but not shuffle the hands around). Below it the climb mode zeros the along-wall intent. Keep
-	// >= ClimbTopRowMinHits; clamped to the column count.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CoverageGrid", meta = (ClampMin = "1"))
-	int32 ClimbTopRowMinHitsToMove = 2;
-
-	// Max angle a valid sample normal may deviate from the averaged normal (rejects corners / fragmented walls).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CoverageGrid", meta = (ForceUnits = "degrees"))
+	// The corner probe's SAME FACE test: a hit within this of the climb frame's normal is the same face (degrees).
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "degrees"))
 	float MaxClimbNormalDeviationDegrees = 35.0f;
 
-	// Max lean FROM VERTICAL a surface may have to still count as a climbable WALL (vs a walkable top): 0 = perfectly
-	// vertical only, 40 = walls leaning up to +/-40deg from vertical. Converted internally to a normal test,
-	// |dot(normal, up)| <= sin(this) (see IsSurfaceClimbable). Shared by every climbing action (coverage grid, mantle-down
-	// face probe + lip scan). EFFECTIVE ceiling ~44deg: it must stay BELOW the walkable slope (MantleMinWalkableDot 0.7 =
-	// ~44.4deg from vertical) or walkable tops would classify as walls - that ordering IS the wall/walk gate.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CoverageGrid", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "89.0"))
+	// THE BODY'S OVERHANG LIMIT (IsClimbableLean, on the climb frame): the most the climb may lean INTO an overhang, from
+	// vertical. A stride whose destination frame leans further is blocked; a frame already past it can't hold (fall). The slab
+	// side needs no limit of its own: a frame that turns walkable (MantleMinWalkableDot) hands off to walking. Also the mantle
+	// probes' strict face rule (IsSurfaceClimbable: this either way).
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "89.0"))
 	float MaxWallTiltFromVerticalDegrees = 40.0f;
 
-	// Number of bottom rows treated as "lower body" (legs), excluded from the climbability gate. The per-leg hang is now
-	// decided by the per-foot foothold probes (see FootIK below), not these rows - they only feed the legacy
-	// LowerBodySupport scalar now.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CoverageGrid", meta = (ClampMin = "1"))
-	int32 ClimbLowerBodyRowCount = 2;
+	// THE CEILING (IsTouchableSurface, per sample): a surface facing down more than this past vertical (degrees) is no hold for
+	// a hand or a foot - and can't seed the map. Looser than the body's limit on purpose: one steep facet doesn't end a wall.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "90.0"))
+	float ClimbSurfaceCeilingDegrees = 80.0f;
 
-	// VInterpTo speed the cached dominant normal/location follow the raw grid average. Damps jitter on curved
-	// surfaces (cylinders). 0 = snap (no smoothing); higher = snappier but jitterier.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CoverageGrid", meta = (ClampMin = "0.0"))
-	float ClimbNormalSmoothingSpeed = 10.0f;
+	// FIT TOLERANCE, shared by every climb capsule fit (the grab, the stride check, the corner turn's poses, the mantle up's
+	// landing, the mantle down's corridor): the test capsule shrinks by this (cm), so resting one radius off a face, or a minor
+	// penetration the move resolves on its own, still fits. The real capsule keeps its size.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float ClimbFitSkin = 3.0f;
+
+	// STRIDE CHECK: the most the frame may turn between the body now and the stride's destination (degrees; 0 = off, the
+	// default). Off because the map already draws the line: a bend it marches across is climbed, one it stops at is a corner.
+	// A per-stride turn limit would also block a smooth cylinder - one ~90 cm strike round a 75 cm radius turns ~69 degrees.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
+	float ClimbStrideMaxTurnDegrees = 0.0f;
+
+	// STRIDE CHECK: how far the destination lies (cm along the surface) when the clip can't say - no baked holds or no
+	// ClimbDistance curve - and how far the body moves before a clip without strike-end markers is checked again.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "1.0"))
+	float ClimbStrideFallbackDistance = 40.0f;
 
 	// --- Per-foot IK probe (foothold detection) ---
 	// Each foot sphere-sweeps from its animated bone toward the dominant plane to find a reachable foothold; the hit
@@ -1101,72 +1197,105 @@ protected:
 	float LimbIKWallMargin = 8.0f;
 
 	// --- CLIMB SURFACE MAP (ClimbSurfaceMap; Docs/climb/surface-warp.md) ---
-	// A grid of the wall over the whole reach area, rebuilt every climbing tick and MARCHED along the surface: one start cell
-	// (nearest the body) is traced straight into the wall, every other cell is stepped to one spacing along the surface from a
-	// neighbour - so the grid wraps round a curve (a cylinder's sides) and cells stay one spacing apart ON the surface. Each
-	// cell records the surface point and normal. The clips are authored on a flat wall, so this is what the pose gets warped
-	// onto (the clip's flat distances become distances along the surface) - and what any limb can ask about before it plants.
+	// THE climb's description of the wall over the whole reach area, rebuilt every climbing tick (and as a hand-row probe off
+	// the wall) and MARCHED along the surface from two seed rows - the hands, then the feet - every other cell stepped to one
+	// spacing along the surface from a neighbour, so the grid wraps round a curve (a cylinder's sides) and cells stay one
+	// spacing apart ON the surface. Each cell records the surface point, normal and lean. The clips are authored on a flat wall,
+	// so this is what the pose gets warped onto - and what the frame, the gates, the stride check and the corner probe read.
 	// Columns run across, rows along the wall's up (gravity flattened onto it).
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap")
-	bool bBuildClimbSurfaceMap = true;
 
 	// Cells across (sideways). Cost = ~2 line traces per cell per climbing tick.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ClampMin = "2", ClampMax = "32", EditCondition = "bBuildClimbSurfaceMap"))
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ClampMin = "2", ClampMax = "32"))
 	int32 ClimbSurfaceMapColumns = 7;
 
 	// Cells along the wall's up.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ClampMin = "2", ClampMax = "32", EditCondition = "bBuildClimbSurfaceMap"))
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ClampMin = "2", ClampMax = "32"))
 	int32 ClimbSurfaceMapRows = 9;
 
 	// How far to each side of the capsule centre the map reaches (cm, along the surface) - cover a sideways reach.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm", ClampMin = "1.0", EditCondition = "bBuildClimbSurfaceMap"))
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm", ClampMin = "1.0"))
 	float ClimbSurfaceMapHalfWidth = 70.0f;
 
 	// Lowest and highest rows, along the wall's up from the capsule centre (cm, along the surface) - below the feet to above
 	// the hands' reach.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm", EditCondition = "bBuildClimbSurfaceMap"))
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm"))
 	float ClimbSurfaceMapBottom = -110.0f;
 
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm", EditCondition = "bBuildClimbSurfaceMap"))
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm"))
 	float ClimbSurfaceMapTop = 90.0f;
 
 	// The START trace (the one cell traced straight into the wall; the rest are marched) begins this far IN FRONT of the
 	// plane (cm) - past anything that bulges toward the climber (a hold), so it begins in free space.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm", ClampMin = "0.0", EditCondition = "bBuildClimbSurfaceMap"))
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float ClimbSurfaceMapFrontReach = 40.0f;
 
 	// ...and looks this far BEHIND the plane (cm). Deeper = no wall at that cell (the next one nearest the body is tried).
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm", ClampMin = "1.0", EditCondition = "bBuildClimbSurfaceMap"))
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm", ClampMin = "1.0"))
 	float ClimbSurfaceMapBackReach = 80.0f;
 
 	// A march step whose surface normal turns more than this from the cell it left (degrees) is an edge or a corner, not a
 	// curve: the march stops there. Round a cylinder of radius R one cell turns by spacing / R radians (a 23 cm spacing on a
 	// 75 cm radius: ~18 degrees). A sharp outer edge is never crossed anyway (its far side runs parallel to the step's down
 	// trace); this limit is for inner corners and tight bends.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "deg", ClampMin = "1.0", ClampMax = "89.0", EditCondition = "bBuildClimbSurfaceMap"))
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "deg", ClampMin = "1.0", ClampMax = "89.0"))
 	float ClimbSurfaceMapMaxTurnPerCell = 50.0f;
 
 	// SNAP RADIUS, in cells (one cell ~24 cm with the defaults): a warped point (the pose warp, a planned hold) past the wall's
 	// edge moves onto the surface it finds within this, and the warp fades out as that surface gets farther - full up to half
 	// of it, none at all of it. Beyond it (a foot dangling over a void) nothing is warped: the clip's pose stays.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ClampMin = "0.25", ClampMax = "4.0", EditCondition = "bBuildClimbSurfaceMap"))
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ClampMin = "0.25", ClampMax = "4.0"))
 	float ClimbSurfaceMapSnapCells = 1.0f;
 
 	// PINS THROUGH THE MAP: each baked hold is warped onto the real surface (same (u, v) and clearance, measured from the
 	// surface there) and kept within the leash's reach of the limb's root before the confirming trace - which then runs along
 	// the local normal. So a pin lands where the warped swing arrives. Off = the flat-wall anchor traced along the plane normal.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (EditCondition = "bBuildClimbSurfaceMap"))
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap")
 	bool bPlacePinsThroughSurfaceMap = true;
 
 	// SURFACE WARP of the pose (the Control Rig's Climb Surface Warp node, before the Climb Limb IK): publishes
 	// ClimbSurfaceWarpWeight - eased to 1 while climbing with a map, back to 0 otherwise (the last map is kept meanwhile, so the
 	// warp fades out instead of dropping). Off = weight 0, the pose isn't warped.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (EditCondition = "bBuildClimbSurfaceMap"))
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap")
 	bool bClimbSurfaceWarp = true;
 
 	// How fast ClimbSurfaceWarpWeight eases in and out (1/s, exponential: ~95% in 3/speed s). 0 = instant.
 	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ClampMin = "0.0", EditCondition = "bClimbSurfaceWarp"))
 	float ClimbSurfaceWarpBlendSpeed = 8.0f;
+
+	// --- SEED ROWS + CLIMB FRAME ---
+	// The map grows from two rows of the wall: the HAND row (where the idle hands hold) is traced first and marched over every
+	// cell it can reach; the FEET row (where the idle feet stand) only fills what the hands can't reach - past a ledge or a gap.
+	// Their heights come from ClimbIdleClip's baked holds (the average of the two hands / the two feet, from the capsule centre
+	// along the wall's up). These are the fallback without contact data. Keep both inside ClimbSurfaceMapBottom..Top: a row
+	// outside the map is traced at the map's edge row instead (logged once).
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap|Frame", meta = (ForceUnits = "cm"))
+	float ClimbHandRowFallbackHeight = 80.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap|Frame", meta = (ForceUnits = "cm"))
+	float ClimbFeetRowFallbackHeight = -90.0f;
+
+	// Each seed row is traced at the body's column first, then this many columns to either side (nearest first) until one hits.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap|Frame", meta = (ClampMin = "0", ClampMax = "4"))
+	int32 ClimbSurfaceMapSeedSideCells = 1;
+
+	// The climb frame's NORMAL is the map's normals sampled down a strip from the feet row to the hand row (the whole body,
+	// so the capsule's tilt fits hands and feet), weighted by how much surface is under each sample. How far to either side of
+	// the body's column the strip reaches (cm along the surface): 0 = the body's column only; wider = calmer on faceted rock,
+	// but near an inner corner the side wall starts to tilt the frame.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap|Frame", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float ClimbFrameStripHalfWidth = 0.0f;
+
+	// Smoothing on the frame's normal (1/s, exponential; 0 = raw). The strip average already calms a smooth surface; this is
+	// for faceted meshes - and every bit of it is lag on a curve (the grid's plane ran at 10).
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap|Frame", meta = (ClampMin = "0.0"))
+	float ClimbFrameNormalSmoothingSpeed = 20.0f;
+
+	// MOVE DIRECTION along the surface: the body moves along the surface's tangent this far ahead of it in the stick's direction
+	// (cm along the surface). 0 = the tangent right at the body: follows a smooth curve exactly (the standoff fixes the tiny
+	// per-tick drift). More = turns into a bend early - useful at a crease, but on a convex curve of radius R it aims
+	// ~Lookahead / R radians into the wall (the collision and the standoff absorb it, at the cost of grinding on tight curves).
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap|Frame", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float ClimbMoveLookahead = 5.0f;
 
 	// --- RE-GRIP SWING (how a limb travels from one grip to another - every lock-to-lock move: an idle-retreat step, a
 	// clip-switch re-grip, the reach leash's last resort) ---
@@ -1307,6 +1436,49 @@ protected:
 	// each frame against the live root (folding in the body's travel - no fall-short); at/above it the pin freezes in world.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|Placement", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float PredictiveLockStanceValue = 0.95f;
+
+	// --- CLIMB ENTRY (the grab from the air: approach + brace, then the limb IK arms; see BeginClimbEntry) ---
+
+	// APPROACH: the body keeps the jump's speed toward the wall into the climb - but at least this (cm/s): a slow or sideways
+	// grab is pushed in at this speed, a grab moving away from the wall too. It lands exactly on the standoff, never overshoots.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "cm/s", ClampMin = "1.0"))
+	float ClimbEntryMinApproachSpeed = 150.0f;
+
+	// APPROACH: the most of the jump's speed toward the wall that's kept (cm/s) - a sprint-jump slams in otherwise. 0 = no cap.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "cm/s", ClampMin = "0.0"))
+	float ClimbEntryMaxApproachSpeed = 0.0f;
+
+	// ARRIVED: the approach is over once the capsule is within this of its standoff from the wall (cm).
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "cm", ClampMin = "0.1"))
+	float ClimbEntryArriveTolerance = 1.0f;
+
+	// THE POSE, from the AnimBP: a curve that is 1 on what the climb plays while it braces (the climb idle) and absent from
+	// everything else - its value in the final pose is then the climb branch's blend weight, whatever blends it in (a Blend
+	// Poses by Bool, a state machine). The limb IK arms once it reaches ClimbEntryIKPoseWeight. The idle's own stance curves
+	// (baked at a flat 1) qualify; a dedicated curve on every climb clip is sturdier. None, or not on the pose = ClimbEntryIKDelay.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry")
+	FName ClimbEntryPoseCurveName = FName("Stance_HandL");
+
+	// The pose curve's value at which the limb IK arms (0..1): 0.67 is 0.2 s into a linear 0.3 s blend. A gate, not a
+	// multiplier - the AnimBP's blend already scales what the IK shows.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float ClimbEntryIKPoseWeight = 0.67f;
+
+	// THE POSE, by time - the fallback: the limb IK waits this long after the grab (s) when the pose curve isn't on the pose (or
+	// none is named). Set it a little under the AnimBP's blend into the climb.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "s", ClampMin = "0.0"))
+	float ClimbEntryIKDelay = 0.2f;
+
+	// INPUT DEAD ZONE: the climb ignores the stick for this long after the grab (s) - the body braces even once the limb IK has
+	// armed - so a forward key held through the jump (it reads as "up" on the wall) doesn't climb the instant the body lands;
+	// the entry settles first. Keep it >= the IK's wait. 0 = the stick counts as soon as the IK arms.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "s", ClampMin = "0.0"))
+	float ClimbEntryInputDeadZone = 0.4f;
+
+	// SAFETY: the limb IK arms after this however far the entry got (s) (a bump that stops the approach short of the
+	// standoff, an anim state that never blends in); the input dead zone still runs its course.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "s", ClampMin = "0.05"))
+	float ClimbEntryMaxDuration = 1.0f;
 
 	// Name of the monotonic 0->1 phase curve the baker stamps on each climb clip. Read live (blended, via the anim instance)
 	// to pick which baked plant (strike) a limb is approaching by CLIP POSITION - robust to where in the cycle climb was
@@ -1545,11 +1717,6 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown", meta = (ForceUnits = "cm"))
 	float MantleDownHangDrop = 60.0f;
 
-	// Shrink applied to the fit/clearance test capsules so a capsule resting one radius off the face doesn't count the
-	// face itself as an overlap.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float MantleDownFitSkin = 3.0f;
-
 	// How far above the lip (ALONG THE WALL) the clearance corridor's TOP extends. The corridor is one capsule lying
 	// parallel to the wall from the hang feet up past the lip to here - it tests the whole swing-over-and-hang volume at
 	// once. Keep this modest: on a steep back-tilt the top leans back over the standing area with the wall.
@@ -1596,16 +1763,27 @@ protected:
 	FGameplayTag MantleDownTiltBlendEventTag;
 
 	// --- Corner turns (probe) ---
-	// The probe runs on both sides each tick while climbing. Inner = side ray hits a wall beside you; outer = the face ends
-	// within reach and a wrap ray finds the side face around the edge. Both resolve to the same corner frame.
+	// The MAP draws the line between a climb and a corner: the probe runs on a side only where the surface map's hand row
+	// ENDS within reach (IsClimbHandRowContinuous) - a bend the map marches across (a cylinder) is climbed, one it stops at (a
+	// turn sharper than ClimbSurfaceMapMaxTurnPerCell, an edge) is a corner. Inner = side ray hits a wall beside you; outer =
+	// the face ends within reach and a wrap ray finds the side face around the edge. Both resolve to the same corner frame.
 
-	// (No height knob: the probe runs at the coverage grid's TOP (hand) row - ClimbGridTopOffset + the climb up-bias - the
-	// same single authority as the climb itself. A valid climb only needs the hand row, so the turn does too; lower probes
-	// would wrongly reject a corner while hanging, where the faces only exist up at the hands.)
+	// (No height knob: the probe runs at the surface map's HAND row - the same single authority as the climb itself. A valid
+	// climb only needs the hand row, so the turn does too; lower probes would wrongly reject a corner while hanging, where the
+	// faces only exist up at the hands.)
 
 	// INNER arming: the side wall must be within (capsule radius + this) of the capsule centre.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float CornerInnerArmDistance = 20.0f;
+
+	// BLOCKED -> TURN: when the stride check blocks a stride toward this side (the next hold lies past an edge, the capsule
+	// would hit a side wall), the corner probe on that side reaches to where the surface map's hand row ENDS - the edge or the
+	// corner, however far the stride check stopped the climb from it - up to this (cm). The climb stops a stride short of a
+	// corner, beyond the arm distances, so without it a turnable corner was never offered. A side with nothing to turn onto
+	// (a thin wall, a narrow gap) still finds no valid corner and stays blocked. The farther, the more the corner clip's warp
+	// stretches its path. 0 = off.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float CornerBlockedMaxReach = 120.0f;
 
 	// OUTER arming: the face must END within this lateral distance of the capsule centre (the edge-test ray sits here).
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
@@ -1619,8 +1797,9 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "1.0"))
 	float CornerOuterWrapDepth = 25.0f;
 
-	// Accepted turn angle (between the two face normals). Below the min, the sustained climb's normal smoothing follows the
-	// bend procedurally; the clips are authored for ~90 and the warp absorbs the rest of this window.
+	// Accepted turn angle (between the two face normals); the clips are authored for ~90 and the warp absorbs the rest of this
+	// window. The effective min is the lower of this and ClimbSurfaceMapMaxTurnPerCell: the probe only runs where the map
+	// stopped at a sharp turn, so any turn the map won't march across must be a turn the corner can take - no dead band.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
 	float CornerMinTurnDegrees = 60.0f;
 
@@ -1640,10 +1819,6 @@ protected:
 
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float CornerOuterEndOffset = 50.0f;
-
-	// Shrink applied to the Mid/End fit capsules so a pose resting exactly one radius off a face doesn't overlap it.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float CornerFitSkin = 3.0f;
 
 	// --- Corner turns (the input-driven traversal) ---
 	// The stick drives the clip's playhead; the capsule follows the clip's root path warped onto the probe's Mid/End.
@@ -1698,17 +1873,44 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CornerTurn")
 	bool bCornerTurnAllowReverse = true;
 
-	TArray<FHitResult> CurrentWallHits;
-	
 	FCollisionQueryParams ClimbQueryParams;
 	
 	ACharacter* CacheOwnerCharacter;
 
-	// --- Cached climb-surface state (refreshed each pre-sim-tick by RefreshClimbSurfaceInfo) ---
+	// --- Cached climb-surface state (refreshed each pre-sim tick by RefreshClimbSurface) ---
 
-	bool bFacingClimbableSurface = false;
-	// Enough hand purchase to traverse (top row >= ClimbTopRowMinHitsToMove); gates along-wall locomotion in the climb mode.
+	// CanClimbNow: off the wall, a grab is available; while climbing, the climb holds.
+	bool bCanClimb = false;
+	// Enough hand purchase to traverse (hand row >= ClimbHandRowMinCellsToMove); gates along-wall locomotion in the climb mode.
 	bool bCanMoveOnWall = false;
+	// The stride check failed (RefreshClimbStrideCheck): the climb mode holds still. Latched per strike - the key below.
+	bool bClimbMoveBlocked = false;
+	bool bClimbStrideCheckValid = false;
+	int32 ClimbStrideCheckDirection = INDEX_NONE;
+	TWeakObjectPtr<const UAnimSequence> ClimbStrideCheckClip;
+	// The playhead (seconds into the stride's clip) last tick: a strike-end marker crossed since then starts a new strike.
+	float ClimbStridePrevPhaseTime = 0.0f;
+	// The side a blocked stride heads (+1 right, -1 left, 0 = none / up-down): the corner probe on that side reaches to where
+	// the hand row ends (CornerBlockedMaxReach).
+	float ClimbStrideBlockedSide = 0.0f;
+	// The last live move phase (0..1): where the clip stands frozen at idle, so where the next stride starts from.
+	float ClimbStrideLastPhase = 0.0f;
+	FVector ClimbStrideCheckLocation = FVector::ZeroVector;
+	// The last stride check's verdict, for the debug draw (every tick while the stick is held).
+	struct FClimbStrideCheckDebug
+	{
+		bool bHasPose = false;
+		FVector CapsuleCenter = FVector::ZeroVector;
+		FQuat CapsuleRotation = FQuat::Identity;
+		bool bFits = true;
+		bool bLeanOk = true;
+		bool bTurnOk = true;
+		bool bHandsOk = true;
+		// How far the stride takes the body (cm along the surface) - the corner probe's extra reach on a blocked side.
+		double BodyTravel = 0.0;
+		TArray<TPair<FVector, bool>, TInlineAllocator<2>> Holds; // each hand's predicted hold, and whether there's surface there
+	};
+	FClimbStrideCheckDebug ClimbStrideCheckDebug;
 	// BOTH feet lack a reachable foothold -> the whole lower body hangs (dead-hang upper body). Set from the foot probes.
 	bool bLowerBodyHanging = false;
 
@@ -1742,13 +1944,32 @@ protected:
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK", meta = (AllowPrivateAccess = "true"))
 	TArray<FRogueLimbIKPlane> ClimbLimbIKPlanes;
 
-	// The marched surface map of the wall around the climber, WORLD space (RefreshClimbSurfaceMap). World, not mesh space: the
+	// The marched surface map of the wall around the climber, WORLD space (RefreshClimbSurface). World, not mesh space: the
 	// movement update moves the body after this is built, so a consumer converts with the transform it actually renders with.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|SurfaceMap", meta = (AllowPrivateAccess = "true"))
 	FClimbSurfaceMap ClimbSurfaceMap;
 
+	// THE CLIMB FRAME from the map (RefreshClimbFrame), also written into the dominant plane caches. Kept here as well: the
+	// next map is built in it, and its normal smoothing eases from it. Set by a grab (the entry probe hands it to the climb);
+	// invalid in a corner turn or a mantle - the next climb starts from the caches the hand-off left (a corner turn snaps them
+	// onto the new face), or from a hand-row probe along the capsule's forward.
+	FVector ClimbFrameNormal = FVector::ZeroVector;
+	FVector ClimbFrameLocation = FVector::ZeroVector;
+	bool bClimbFrameValid = false;
+	// Where this tick's frame point came from (debug): the surface under the body, or the strip's covered surface.
+	bool bClimbFramePointUnderBody = false;
+	// The (s, t) the move direction looks ahead from (GetClimbMoveBasis): the body's own spot on the map, blended toward the
+	// strip's covered middle as the surface under the body runs out (in a hang: up at the hands). RefreshClimbFrame.
+	FVector2D ClimbMoveReferenceUV = FVector2D::ZeroVector;
+	// The basis the climb mode last moved along (GetClimbMoveBasis / GetLastClimbMoveBasis).
+	mutable FVector ClimbMoveBasisUp = FVector::ZeroVector;
+	mutable FVector ClimbMoveBasisRight = FVector::ZeroVector;
+	mutable bool bClimbMoveBasisValid = false;
+	// One warning per session when a seed row falls outside the map (ClimbSurfaceMapBottom..Top).
+	mutable bool bWarnedSeedRowOutsideMap = false;
+
 	// Strength of the pose's surface warp for the Control Rig's Climb Surface Warp node (its Weight pin): 1 while climbing
-	// with a map, eased (ClimbSurfaceWarpBlendSpeed); 0 off the wall. RefreshClimbSurfaceMap.
+	// with a map, eased (ClimbSurfaceWarpBlendSpeed); 0 off the wall. RefreshClimbSurface.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|SurfaceMap", meta = (AllowPrivateAccess = "true"))
 	float ClimbSurfaceWarpWeight = 0.0f;
 
@@ -1801,6 +2022,12 @@ protected:
 	// Last tick's idle state (an idle<->move edge clears every limb's bClipSwitchRegripped) and the cached straight reach per
 	// limb (reference pose; rebuilt when the mesh asset changes - the reach leash and the reach cap measure against it).
 	bool bLimbPinsWasIdle = false;
+	// The climb's limb pins have armed (the entry ended, or a hand-off started the climb at the wall); dropped off the climb.
+	bool bClimbPinsArmed = false;
+	// The ENTRY phase (BeginClimbEntry): on, the body has reached the standoff, and when it began (sim ms).
+	bool bClimbEntryActive = false;
+	bool bClimbEntryArrived = false;
+	double ClimbEntryStartMs = 0.0;
 	mutable float LimbReachLengthCache[RogueClimbLimb::Count] = {};
 	// The two IK bones' reference lengths (root -> elbow / knee, elbow / knee -> hand / foot), for the angle limits.
 	mutable float LimbUpperLengthCache[RogueClimbLimb::Count] = {};
@@ -1857,7 +2084,6 @@ protected:
 
 	FVector ClimbDominantSurfaceNormalCache = FVector::ZeroVector;
 	FVector ClimbDominantSurfaceLocationCache = FVector::ZeroVector;
-	TArray<FClimbSurfaceSample> ClimbSurfaceSamplesCache;
 
 	// Sim time (ms) until which contextual climb re-entry is blocked. Set by BeginClimbReentryCooldown on exit.
 	double ClimbReentryUnblockSimTimeMs = 0.0;
@@ -1893,14 +2119,4 @@ protected:
 	// Owner's warping component (found in BeginPlay); drives the mantle's motion-warp alignment to the ledge.
 	UPROPERTY(Transient)
 	TObjectPtr<UMotionWarpingComponent> MotionWarpingComp;
-
-	// Anim-facing coverage scalars in [0,1]; read by the AnimBP to drive hang/lean blends.
-	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing", meta = (AllowPrivateAccess = "true"))
-	float LowerBodySupport = 0.0f;
-	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing", meta = (AllowPrivateAccess = "true"))
-	float UpperBodySupport = 0.0f;
-	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing", meta = (AllowPrivateAccess = "true"))
-	float LeftSupport = 0.0f;
-	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing", meta = (AllowPrivateAccess = "true"))
-	float RightSupport = 0.0f;
 };

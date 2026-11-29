@@ -28,7 +28,8 @@ Both work on walls tilted up to ±40°. The one formula to remember there: the l
 - **Two SkewWarp windows**, because one landing target cuts a diagonal through the wall corner.
   - SkewWarp warps the **endpoint, not the path**: the in-between is the clip's own root motion, skewed. An early enough window split is the main lever.
   - A very short window with no speed clamp overshoots (all remaining travel crammed into little time). Fix: a longer window or a clamp.
-- **Face vs top:** `dot(normal, Up) < MantleMinWalkableDot` = a wall face, else a walkable top. The same rule is used everywhere.
+- **Face vs top:** `dot(normal, Up) < MantleMinWalkableDot` = a wall face, else a walkable top. The same walkable gate is used everywhere: the climb's body rule (`IsClimbableLean`) hands off to walking at it too. The mantle probes use the strict face rule (`IsSurfaceClimbable`: leans ≤ `MaxWallTiltFromVerticalDegrees` either way), not the climb's looser per-sample rule ([Grab & hold](climb-enter-detection.md#2-per-sample-vs-the-body-two-rules)).
+- **Fit tests** are shrunk by the shared `ClimbFitSkin` (3 cm), like every climb fit: resting one radius off a face, or a minor penetration the move resolves on its own, still fits.
 - **Probe the face wall-relative, the landing world-space:**
   - rays into the face go along `−WallNormal`, with origins at the tilted capsule's real bottom (`center − WallUp·CapHH`);
   - the landing and the capsule fit stay world-vertical, because the character stands upright on top.
@@ -44,6 +45,7 @@ Both work on walls tilted up to ±40°. The one formula to remember there: the l
   - Perpendicular, not horizontal: the clearance stays ~one capsule radius at any tilt, and a horizontal ray would shoot under an overhang.
 - **Landing:** a down-trace finds the walkable top, then a **downward capsule sweep** (FindFloor-style) takes where the capsule rests.
   - It settles onto a sloped top without a static overlap's false self-hit, and still stops on real obstacles.
+  - The sweep's capsule is shrunk by `ClimbFitSkin`; it settles `Skin` lower than the real one would, so the real capsule rests `Skin` above where it stops.
 - **Height gate:** the rest's rise is measured **along the wall** (`WallUp`), so the trigger window is the same span at any tilt.
 
 ### Precise lip at commit (`ComputePreciseMantleEdge`)
@@ -66,7 +68,7 @@ Before the fix, on 30–40° walls leaning away, the lip scan failed (no cyan or
   - Watch: the landing capsule centre still assumes the upright blend has finished before the forward warp pins the feet. Tune `MantleUprightBlendSpeed` and the event timing if steep top-outs sit high or sink into the ground.
 
 ### Capsule tilt
-- While climbing, the capsule lies against the wall (`MakeFromZX(WallUp, −WallNormal)`, `bAlignToClimbSurface`), and the sweep and grid shift **along the wall** (`GetClimbSampleUpBias`).
+- While climbing, the capsule lies against the wall (`MakeFromZX(WallUp, −WallNormal)`, `bAlignToClimbSurface`, from the climb frame), and the mantle probes shift **along the wall** (`OnClimbAdditionalOffset` through `GetClimbSampleUpBias`).
 - The mantle inherits that tilt and eases upright (`MantleUprightBlendSpeed`) only on the event.
 
 ## Mantle down
@@ -79,7 +81,7 @@ Before the fix, on 30–40° walls leaning away, the lip scan failed (no cyan or
   - Averaged samples give the wall plane; the topmost hit ≈ the lip; the top-to-bottom span confirms a hangable face.
 - **Extra gates:**
   - **Min face height**, measured along `WallUp`.
-  - **Clearance corridor:** one capsule lying parallel to the wall, from the hang feet up past the lip. It tests the whole swing-over-and-hang volume at once and is anchored at the hang feet so it doesn't drift with tilt.
+  - **Clearance corridor:** one capsule lying parallel to the wall (shrunk by `ClimbFitSkin`), from the hang feet up past the lip. It tests the whole swing-over-and-hang volume at once and is anchored at the hang feet so it doesn't drift with tilt.
   - **Loose facing:** within ~25°; the warp snaps the rest.
 - Walking off an edge still just falls; mantle down is button-only.
 
@@ -87,10 +89,22 @@ Before the fix, on 30–40° walls leaning away, the lip scan failed (no cyan or
 - **Warp:** `MantleDownForward` = the lip pivot (upright, facing out); `MantleDownDown` = the hang (wall-tilted, facing in, the climb's own pose).
   - Enable **rotation warp on the down window**: the ~180° turn to face the wall and the approach-angle snap resolve there.
 - **Rotation:** the ~180° facing turn rides the clip and warp. The event gates only the tilt.
-  - It reads the probe-cached face normal (`GetMantleDownWallNormal`), because the live grid loses the face while the character is out over the edge.
+  - It reads the probe-cached face normal (`GetMantleDownWallNormal`), because there's no climb frame while the character is out over the edge (none carries through a traversal).
 - **Input:** `FRogueTraversalInputs::bWantsToMantleDown`. It's one unified traversal input struct, so a future dash or corner input adds a bool, not a class.
-- **Hand-off:** to Climbing **unconditionally**; the probe already guaranteed a face.
-  - If the grid misses it on the boundary frame, climb's own exit-to-Falling recovers. **Watch that frame** in-editor, and tune via the montage tail.
+
+### Hand-off to the climb
+To Climbing **unconditionally**: the probe already guaranteed a face. Three things make the climb actually hold it, with no stick held:
+
+```
+hands above the lip by   = hand-row height − MantleDownHangDrop      (along the wall, from the hang's capsule centre)
+the climb holds the lip  ⇐ that ≤ ClimbHandRowLipSearch              (or ≤ 0: the hands are on the face already)
+```
+
+- **Seeded frame.** `BeginMantleDown` seeds the climb frame caches with the probe's face (`MantleDownWallNormalCache`, and a point on it one capsule radius in from the hang target). The first climbing tick then builds its surface map on that face, like a corner turn's `FinishCornerTurn`, instead of re-finding it along the capsule's forward.
+- **The gate stays open through the traversal.** The climb's exit check can run on the hand-off tick itself, before the climb's own surface pass judges the face. Read as "can't hold", it dropped the body the instant the mantle down handed over.
+- **The lip search.** `MantleDownHangDrop` is how far below the lip, along the wall, the hang capsule centre lands (the "down" warp target). If that leaves the idle hands' height above the lip, the hand row finds no wall there. It then steps down to the lip's edge, up to `ClimbHandRowLipSearch` (30 cm), and the hands hold it ([Grab & hold](climb-enter-detection.md#1-seed-rows-the-hands-first)).
+- **No entry phase:** the limb pins arm at once.
+- **Debug:** the hand row's label reads `on a lip N cm below` while it holds the lip (`game.climbing.DebugSurfaceMap`).
 
 ### Remaining
 - Montage with the two windows plus rotation warp on the down window → `MantleDownMontage`.

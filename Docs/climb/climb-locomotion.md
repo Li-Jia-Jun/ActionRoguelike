@@ -8,7 +8,7 @@ BS input = CircleToSquare(direction · push)  (GetClimbBlendInput; the blendspac
 playrate = GetClimbMoveSpeedFraction() · scale
 ```
 
-A planted contact slides back through the in-place clip exactly as far as the body advances, so they cancel at every instant, not just on average. Part of the [Climbing docs](README.md).
+A planted contact slides back through the in-place clip exactly as far as the body advances, so they cancel at every instant, not just on average. The **direction** runs along the surface where the body is heading, and each stride is **checked at its destination** before it's taken. Part of the [Climbing docs](README.md).
 
 ![Climb locomotion: left, the ClimbDistance curve over one cycle (flat reach, steep pull, a big then a small pulse, the wrap at the loop seam); right, the round stick remapped onto the square blendspace](images/climb-locomotion.svg)
 
@@ -17,9 +17,10 @@ A planted contact slides back through the in-place clip exactly as far as the bo
 stick → round intent ─┬─ polar ease → CircleToSquare → GetClimbBlendInput ─┬─→ blendspace AXES      (which clips, how much)
                       │                                                     └─→ the same weights ─┐  (GetSamplesFromBlendInput)
                       ├─ min(1, |round|) ──→ blendspace PLAYRATE  (how fast)                       │
-                      └─ normalized ───────→ physics DIRECTION    (where)                          │
+                      └─ normalized ───────→ physics DIRECTION    (where: the surface ahead)       │
 each clip's ClimbDistance at the clean phase ──→ speed blending ←──────────────────────────────────┘
                                                    → v_body → climb mode: velocity = direction · min(v_body, ClimbMaxSpeed)
+the stride check (once per hand swing) ──→ blocked: direction 0, playrate 0 (the body holds still)
 ```
 
 ## The distance curve
@@ -141,13 +142,72 @@ out = dir / max(|dir.x|, |dir.y|) · |in|     // (0.707, 0.707) → (1, 1);  (1,
 |---|---|---|
 | Blendspace axes | `GetClimbBlendInput()`: eased (polar), then `CircleToSquare` | Square |
 | Body-speed weights | The same input → `GetSamplesFromBlendInput` on `ClimbBlendSpace` | Square |
-| Blendspace playrate | `GetClimbMoveSpeedFraction()` = `min(1, \|round\|)`, raw; 0 when locked to one handhold | Round scalar |
-| Physics direction | The climb mode's `WallMoveDir`, raw, normalized | Round |
+| Blendspace playrate | `GetClimbMoveSpeedFraction()` = `min(1, \|round\|)`, raw; 0 when clinging to one hold, blocked by the stride check, or bracing in the grab's entry | Round scalar |
+| Physics direction | The climb mode's `WallMoveDir` in the surface basis ahead (`GetClimbMoveBasis`), raw, normalized | Round |
 | Limb pins' destination clip | `GetClimbMoveIntent()`, raw → `GetDominantClimbClip` | Square |
 
 - *Raw* here means not eased. Every row reads the stick after the [8-direction settle](#input-settle-8-directions).
 - Blendspace input order is `(Input.Y, Input.X)`: the axes are swapped relative to the intent.
 - **Open:** the body's direction follows the raw stick, not the animated direction. During a turn the clip still leans the old way for up to `45 / ClimbDirectionBlendSpeed` per neighbour.
+
+## Move direction along the surface
+**Motive.** The climb frame is the body's average plane (feet row → hand row, [Grab & hold](climb-enter-detection.md#3-the-climb-frame-refreshclimbframe)). Moving along that plane round a curve heads off the surface: the body leaves a convex curve and grinds into a concave one, and the standoff drags it back every tick. So the direction comes from the **surface where the body is heading** (`GetClimbMoveBasis`):
+
+```
+ahead     = (s, t)_body + ClimbMoveLookahead · normalize(stick right, stick up)      on the map, along the surface
+n_move    = lerp(frame normal, map normal at ahead, coverage at ahead)
+up, right = the frame's up / right, turned onto n_move by the minimal rotation
+direction = up · stick.x + right · stick.y
+```
+
+![Left: top view of a body on a vertical cylinder; moving along the frame plane leaves the curve, the move direction is the tangent a little ahead. Right: front view of a hand lifting off, its next plant carried by the body's travel past the wall's edge (no hold), the blocked destination capsule, and the corner probe reaching to the hand row's end](images/climb-stride-check.svg)
+
+- **(s, t)_body** is `ClimbMoveReferenceUV`, set with the frame: the body's own spot, or the strip's covered middle where there's no surface under the body.
+- **The minimal rotation:** round a vertical cylinder, right wraps round it and up stays up; up a bulge, up tips with the surface.
+- **No surface ahead** (past an edge, over a hole): the coverage drops to 0, giving exactly the frame's basis. After the rebase, the map's flat frame is the climb frame.
+- **`ClimbMoveLookahead` (5 cm):**
+  - 0 = the tangent right at the body. That follows a smooth curve exactly; the standoff fixes the tiny per-tick drift.
+  - More turns into a bend early, which helps at a crease. But on a convex curve of radius R it aims about `Lookahead / R` radians into the wall, and the collision and standoff absorb that by grinding on tight curves.
+- **The intent reads back in the same axes.** `ComputeRoundClimbWallIntent` (the blendspace input, the limbs' destination clip) projects the movement on the basis the mode last moved along (`GetLastClimbMoveBasis`). Read in the frame's axes, a move round a curve would shrink by the cosine of the turn between them.
+- **Verified:** sideways round a 1.5-scale cylinder, and from a vertical wall onto a 2-scale cylinder tilted 30°.
+
+## Stride check
+**Motive.** The map stops at edges and corners, but the body could still be pushed onto a spot it can't hold: a hand reaching past the edge, the capsule into a side wall, an overhang past the limit. The stride check asks, **before each hand swing**, whether the stride the stick asks for has somewhere to go (`RefreshClimbStrideCheck` → `ValidateClimbStride`):
+
+```
+re-check when: a hand LIFTS OFF (its stance curve on the stick's clip drops below PredictiveLockStanceValue),
+               the stick turns to another of the 8 directions, the clip changes, or from idle
+pass = the lead hand's next hold is surface a hand may touch
+     ∧ the destination frame overhangs no more than MaxWallTiltFromVerticalDegrees
+     ∧ the capsule fits at the destination
+     (∧ the frame turns no more than ClimbStrideMaxTurnDegrees: off by default)
+```
+
+- **Blocked = the body holds still,** as at a release, and never falls. The mode zeros the move and the playrate goes to 0 (`IsClimbMoveBlocked`), but the stick is untouched, so the corner turn and the mantle still read it.
+- **Latched per hand swing, by the IK contact period.**
+  - A verdict re-read every tick flickers within a swing.
+  - Checked as a hand lets go of its hold, a blocked stride stops before that hand leaves, and it settles back on its hold.
+  - The lift-off is the end of the hand's contact period: its stance curve (the source of its IK weight) drops below `PredictiveLockStanceValue` between last tick's playhead and this one. Values at the two times, so a lift-off across the loop seam counts too.
+  - The `StrikeCommit` / `StrikeEnd` markers aren't used. They exist to auto-complete a released strike, not as one pair per strike.
+  - A clip without hand stance curves is checked again every `ClimbStrideFallbackDistance` (40 cm) the body moves.
+- **The playhead:** the clean move phase, or the **last** one at idle. The clip stands frozen where it stopped and resumes from there. Checking from phase 0 there would judge another strike: it passes, takes one strike, blocks again, and stutters.
+- **The lead hand's next hold:**
+  1. Take the clip the stick plays (`GetClimbClipForIntent`, the square intent) and that hand's next baked plant from the playhead, round the loop.
+  2. Its landing is placed by the mesh now, then carried along by the body's travel until it plants (the clip's `ClimbDistance` advance from the playhead to the plant).
+  3. On the map, it's a hold if there's surface within half the snap radius that a hand may touch.
+  - From idle or after a turn there's no lead hand: either hand's next hold will do, and the body is checked at the farther one.
+- **The top edge:** striding **up**, a hold past where the wall ends (no surface at all, not a ceiling) takes the edge itself: the first holdable surface below it, down to the hand row. So the climb goes on to a wall's top, where the mantle takes over, instead of stopping a stride short of the mantle's height band.
+- **The body at the destination:**
+  - The strip's frame, shifted along the surface by the stride (`SampleClimbStrip` with an offset). Its point is the surface under the destination body where there is some.
+  - The overhang limit applies to that frame. A walkable destination is fine: arriving, the climb hands off to walking.
+  - The capsule there is moved to the standoff off that surface, facing it, and fit-tested skin-shrunk (`DoesClimbCapsuleFit`, `ClimbFitSkin`).
+- **No turn limit by default.** The map already draws the climb / corner line: a bend it marches across is climbed, one it stops at is a corner. A per-stride limit would block a smooth cylinder: one ~90 cm strike round a 75 cm radius turns ~69°.
+- **Blocked → turn.** A blocked stride heading sideways (the corner turn's side rule: `|stick.y| ≥ CornerTurnIntentThreshold` and dominant) lets that side's corner probe reach to where the map's hand row ends ([Corner turns](corner-turns.md#blocked--turn)). So a turnable corner the climb stopped short of is offered, while a dead end (a thin wall) stays blocked.
+- Stopping a stride short of a dead end is intended. The check isn't relaxed to "the hands keep some purchase at the destination".
+- **Debug** (`game.climbing.DebugDraw`), while the stick is held:
+  - **The ghost capsule at the destination:** green = clear, red = doesn't fit, orange = fits but the holds, lean or turn fail.
+  - **Each predicted hold:** green = surface, red = none.
+  - **The log, on a change:** `[ClimbStride] direction 2 (Stance_HandR lifts off) BLOCKED: no hold to swing to`.
 
 ## Speed caps and the deadlock
 - **`ClimbMaxSpeed` (150) is only a safety cap** on a spiking curve read (an authoring error, the legacy read's artifacts).
@@ -155,7 +215,7 @@ out = dir / max(|dir.x|, |dir.y|) · |in|     // (0.707, 0.707) → (1, 1);  (1,
 - **Deadlock:** playrate must come from the *steady* push (`GetClimbMoveSpeedFraction()`), never from the body speed. Otherwise a flat hold gives speed 0 → playrate 0 → the clip freezes at the reach.
 
 ## Why scalar, not full root motion
-- The clip drives the along-wall **magnitude** only; the mode keeps the **direction** (on the wall plane) and player control. In effect, it's scalar root motion, and speed blending blends it the way root motion is blended.
+- The clip drives the along-wall **magnitude** only; the mode keeps the **direction** (along the surface) and player control. In effect, it's scalar root motion, and speed blending blends it the way root motion is blended.
 - Full root-motion climbing would fight Mover (fixed tick, rollback, a looping blendspace) and arbitrary geometry, for a rhythm the curve already gives.
 - Determinism is a networking concern; moot for single-player / Standalone.
 - Root motion + motion warping is kept for **discrete traversals** on known geometry ([Mantle](mantle.md), [Corner turns](corner-turns.md)).
@@ -175,7 +235,9 @@ out = dir / max(|dir.x|, |dir.y|) · |in|     // (0.707, 0.707) → (1, 1);  (1,
 | `RefreshClimbDistanceSpeed()` (pre-sim) | Speed blending (or the legacy read) + the input gate → `GetClimbAlongWallSpeed()` |
 | `GetClimbMovePhase()` | The clean move phase `ClimbPhase / ClimbMoveWeight`; warns once if the idle carries `ClimbPhase` |
 | `GetClimbClipSwitchBlendTime()` | The limbs' clip-switch window: blendspace Weight Speed → axis interpolation → `45 / ClimbDirectionBlendSpeed` |
-| `URogueClimbMode::GenerateMove` | `velocity = solverDir · min(v_body, ClimbMaxSpeed)` along the wall. Invalid (idle, or no curve) → the solver's own velocity (brakes with no input). The standoff correction is added on top, unscaled |
+| `GetClimbMoveBasis()` / `GetLastClimbMoveBasis()` | The surface's up / right `ClimbMoveLookahead` ahead in the stick's direction; the cached basis the intent reads back in |
+| `RefreshClimbStrideCheck()` (pre-sim) / `ValidateClimbStride()` | The per-hand-swing latch → the lead hand's next hold, the destination frame and fit → `IsClimbMoveBlocked()`; the blocked side for the corner probe |
+| `URogueClimbMode::GenerateMove` | `velocity = solverDir · min(v_body, ClimbMaxSpeed)` along the surface basis. Zero while clinging, blocked or bracing. Invalid (idle, or no curve) → the solver's own velocity (brakes with no input). The standoff correction is added on top, unscaled |
 | `GetClimbMoveIntent()` | Raw round intent (`ComputeRoundClimbWallIntent`) → `CircleToSquare`: the pins' destination clip |
 | `GetClimbMoveSpeedFraction()` | `min(1, \|round intent\|)` → blendspace playrate; 0 when locked |
 | `URogueClimbDistanceBaker` (editor) | Bakes `ClimbDistance` from the root-motion sibling; stamps `ClimbMoveWeight` |
@@ -193,9 +255,14 @@ out = dir / max(|dir.x|, |dir.y|) · |in|     // (0.707, 0.707) → (1, 1);  (1,
 | `ClimbDirectionSettleSeconds` | 0.08 s | A turn to another of the 8 directions counts only once held this long. 0 = off |
 | `ClimbMaxSpeed` (mode) | 150 cm/s | Safety cap on the curve speed; also the solver's speed for a curveless clip |
 | `ClimbAcceleration` / `ClimbDeceleration` (mode) | 512 / 1024 | Solver ramps (the deceleration brakes at idle) |
-| `FootPlantIdleInputDeadzone` | 0.05 | Push below this = idle (shared with the limb IK) |
+| `FootPlantIdleInputDeadzone` | 0.05 | Push below this = idle (shared with the limb IK and the stride check) |
+| `ClimbMoveLookahead` | 5 cm | How far ahead along the surface the move direction is read |
+| `PredictiveLockStanceValue` (LimbIK Placement) | 0.95 | A hand's stance curve dropping below this = it lifts off: the stride check runs |
+| `ClimbStrideFallbackDistance` | 40 cm | Stride length when the clip can't say; re-check distance for a clip without hand stance curves |
+| `ClimbStrideMaxTurnDegrees` | 0 = off | Optional per-stride limit on the frame's turn |
 
 *History:*
 - 2026-10-31: the distance curve replaced a speed-led model. The body moved at `fraction · ClimbMaxSpeed` with the playrate synced to it, plus a per-clip cadence surge curve. Three numbers had to stay consistent; the distance curve makes the clip the only source of truth.
 - 2026-11-23: speed blending replaced differencing the blended curve (the re-press surge, the turn hitch), and the input easing moved from the blendspace's Weight Speed into the component (the ring walk).
 - 2026-11-27: the 8-direction settle, so a two-key release no longer switches the limbs' clip or gets replayed by the strike commit.
+- 2026-11-29: with the 3×5 grid gone, the direction is read from the surface map ahead (it used to lie in the grid's averaged plane), and the new stride check judges where the body may go before each hand swing.

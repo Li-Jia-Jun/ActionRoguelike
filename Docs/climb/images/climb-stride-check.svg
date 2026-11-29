@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="440" viewBox="0 0 940 440" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif">
+<title>Climb move direction and stride check: top view of a body on a vertical cylinder, the frame plane versus the move direction read from the surface tangent a little ahead; front view of a hand lifting off, its next plant carried past the wall's edge, the blocked destination capsule and the corner probe reaching to the end of the hand row</title>
+<defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.6"/></marker></defs>
+<rect x="0.5" y="0.5" width="939" height="439" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+
+<!-- ============ Left: move direction along the surface (top view) ============ -->
+<text x="24" y="32" fill="#1f2328" font-size="15" font-weight="600">Top view: the move follows the surface ahead</text>
+
+<circle cx="235" cy="170" r="100" fill="#f0f3f6" stroke="#57606a" stroke-width="1.4"/>
+<text x="235" y="175" fill="#57606a" font-size="12" text-anchor="middle">wall: a vertical cylinder</text>
+
+<!-- frame plane (tangent at the body) -->
+<line x1="95" y1="270" x2="375" y2="270" stroke="#8c959f" stroke-width="1.2" stroke-dasharray="6 4"/>
+<text x="380" y="274" fill="#8c959f" font-size="12">frame plane</text>
+
+<!-- body (top view) -->
+<circle cx="235" cy="300" r="30" fill="none" stroke="#57606a" stroke-width="1.2" stroke-dasharray="4 4"/>
+<text x="235" y="345" fill="#57606a" font-size="12" text-anchor="middle">body</text>
+
+<!-- frame point + the point ahead -->
+<circle cx="235" cy="270" r="4" fill="#2f7fd6"/>
+<path d="M235 270 A100 100 0 0 0 259.2 267" fill="none" stroke="#bf8700" stroke-width="2.4"/>
+<circle cx="259.2" cy="267" r="4" fill="#bf8700"/>
+<text x="268" y="290" fill="#bf8700" font-size="12">ahead</text>
+
+<!-- move direction: tangent at the point ahead -->
+<line x1="235" y1="270" x2="332" y2="245.8" stroke="#bf8700" stroke-width="2" marker-end="url(#arr)"/>
+<text x="338" y="240" fill="#bf8700" font-size="12" font-weight="600">move direction</text>
+<text x="338" y="255" fill="#bf8700" font-size="12">(the tangent ahead)</text>
+
+<text x="24" y="376" fill="#1f2328" font-size="12">The frame's up / right, turned onto the surface's normal a little ahead</text>
+<text x="24" y="392" fill="#1f2328" font-size="12">(minimal rotation): round a vertical cylinder, right wraps round and up</text>
+<text x="24" y="408" fill="#1f2328" font-size="12">stays up. Along the frame plane, the body would leave the curve. With no</text>
+<text x="24" y="424" fill="#1f2328" font-size="12">surface ahead (past an edge), it's the frame's own basis.</text>
+
+<!-- ============ Right: stride check (front view) ============ -->
+<line x1="470" y1="16" x2="470" y2="424" stroke="#d0d7de" stroke-width="1"/>
+<text x="494" y="32" fill="#1f2328" font-size="15" font-weight="600">Front view: each hand swing checked at its destination</text>
+
+<!-- wall with an edge -->
+<rect x="494" y="70" width="286" height="260" fill="#f0f3f6"/>
+<line x1="780" y1="62" x2="780" y2="338" stroke="#57606a" stroke-width="1.4"/>
+<text x="780" y="56" fill="#57606a" font-size="12" text-anchor="middle">edge</text>
+
+<!-- hand row / feet row -->
+<line x1="510" y1="130" x2="776" y2="130" stroke="#0f9d8a" stroke-width="2.4"/>
+<text x="512" y="120" fill="#0f9d8a" font-size="12" font-weight="600">hand row</text>
+<line x1="510" y1="300" x2="776" y2="300" stroke="#6f8f1f" stroke-width="2.4"/>
+<text x="512" y="292" fill="#6f8f1f" font-size="12" font-weight="600">feet row</text>
+
+<!-- body -->
+<rect x="600" y="112" width="64" height="206" rx="32" fill="none" stroke="#57606a" stroke-width="1.2" stroke-dasharray="4 4"/>
+<text x="632" y="346" fill="#57606a" font-size="12" text-anchor="middle">body</text>
+
+<!-- hands: one planted, one lifting off -->
+<circle cx="612" cy="130" r="5" fill="#0f9d8a"/>
+<circle cx="652" cy="130" r="6" fill="#ffffff" stroke="#d9822b" stroke-width="2"/>
+<text x="660" y="121" fill="#d9822b" font-size="12">lifts off → check</text>
+
+<!-- its next plant, carried by the body's travel, past the edge -->
+<line x1="660" y1="130" x2="810" y2="130" stroke="#d9822b" stroke-width="1.4" stroke-dasharray="5 3" marker-end="url(#arr)"/>
+<text x="700" y="100" fill="#d9822b" font-size="12" text-anchor="middle">its next plant, moved by the body's travel to it</text>
+<circle cx="820" cy="130" r="6" fill="#ffffff" stroke="#cf222e" stroke-width="2"/>
+<line x1="816" y1="126" x2="824" y2="134" stroke="#cf222e" stroke-width="1.6"/>
+<line x1="824" y1="126" x2="816" y2="134" stroke="#cf222e" stroke-width="1.6"/>
+<text x="834" y="134" fill="#cf222e" font-size="12" font-weight="600">no hold</text>
+
+<!-- the destination body -->
+<rect x="768" y="112" width="64" height="206" rx="32" fill="none" stroke="#cf222e" stroke-width="1.4" stroke-dasharray="6 3"/>
+<text x="842" y="206" fill="#cf222e" font-size="12">destination:</text>
+<text x="842" y="221" fill="#cf222e" font-size="12">strip frame,</text>
+<text x="842" y="236" fill="#cf222e" font-size="12">overhang, fit</text>
+
+<!-- blocked sideways: the corner probe reaches to the hand row's end -->
+<line x1="668" y1="215" x2="776" y2="215" stroke="#57606a" stroke-width="1.4" marker-end="url(#arr)"/>
+<text x="672" y="207" fill="#57606a" font-size="12">corner probe</text>
+
+<text x="494" y="376" fill="#1f2328" font-size="12">Fails → blocked: the body holds still; the stick still reaches the turn.</text>
+<text x="494" y="392" fill="#1f2328" font-size="12">Blocked sideways → the corner probe reaches to the hand row's end.</text>
+<text x="494" y="408" fill="#1f2328" font-size="12">Striding up past a wall's top, the hold takes the edge (→ mantle).</text>
+<text x="494" y="424" fill="#1f2328" font-size="12">Also checked when the stick turns to another direction, and from idle.</text>
+</svg>
