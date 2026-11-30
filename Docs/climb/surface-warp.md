@@ -75,7 +75,7 @@ The map **describes**; each reader decides for itself.
 | The climb frame | The body strip's coverage-weighted normals, the surface under the body |
 | The move direction ([Locomotion](climb-locomotion.md#move-direction-along-the-surface)) | The surface's normal a little ahead |
 | The stride check ([Locomotion](climb-locomotion.md#stride-check)) | The next hold (`FindSurface`), the destination strip |
-| The corner probe ([Corner turns](corner-turns.md)) | Where the hand row ends (`GetClimbHandRowRunLength`), its height |
+| The corner probe ([Corner turns](corner-turns.md)) | Where the hand row ends (`GetClimbHandRowRunLength`): face 1's normal and point there, its height |
 | The warp, the pins, the leash (below) | `Sample`, `FindSurface`, `Locate`, the reach searches |
 
 **Retired: the 3×5 coverage grid.** Until 2026-11-28 a separate grid of 15 traces (plus a sweep) decided the climb and produced one averaged, smoothed "dominant plane", while the map only described the surface for the pose. Making the map the single source fixed four problems:

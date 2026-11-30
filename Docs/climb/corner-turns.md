@@ -6,15 +6,37 @@ Turning around inner (concave) and outer (convex) corners: the probe that finds 
 
 Detection + the two turn transforms, published per side (`LeftCorner`/`RightCorner`, `GetClimbCorner(bRight)`), mode-agnostic so either turn design can consume it. `RefreshCornerProbes` runs both sides every pre-sim tick while climbing (stick-independent, like the mantle-down affordance).
 
-**The map draws the line.** A side is probed only where the [surface map](surface-warp.md)'s hand row **ends** within reach (`IsClimbHandRowContinuous`; reach = `max(CornerOuterArmDistance, CapR + CornerInnerArmDistance)` + half a cell). The row ends at an edge, or at a turn sharper than `ClimbSurfaceMapMaxTurnPerCell`. A side whose hand row runs on is a surface the climb follows (a cylinder's curve), not a corner. *Why:* climbing sideways round a thin cylinder used to trigger the corner turn.
+**The map draws the line.** A side is probed only where the [surface map](surface-warp.md)'s hand row **ends** within the arms (`GetClimbHandRowRunLength`, searched to `max(CornerOuterArmDistance, CapR + CornerInnerArmDistance)`). The row ends at an edge, or at a turn sharper than `ClimbSurfaceMapMaxTurnPerCell`. A side whose hand row runs on is a surface the climb follows (a cylinder's curve), not a corner. *Why:* climbing sideways round a thin cylinder used to trigger the corner turn.
+
+### Probing from the hand row's end
+
+**Motive.** The probe used to measure from the body. Its face-1 normal was the climb frame, and its rays ran along the body's tangent plane. On a flat face that's the same as measuring at the corner. On a curved face it isn't: the frame has turned away from the corner by `distance / R`, and the rays drift off the surface. Two 3 m cylinders crossing at a ~70° crease read under 50°, so no turn was offered, and the corner line sat off the real crease. The map already knows where face 1 ends, so the probe now starts there:
+
+```
+end        = GetClimbHandRowRunLength(side, search)       the last on-surface spot along the hand row
+N1, P1     = the map's normal and point at the end          face 1 at the corner
+origin     = P1 + N1·CapR                                   at the hand row's height
+inner ray  = from origin − side·CapR, reaching ½ cell + CapR / tan(min turn) + 10 cm past the end
+edge test  = ½ cell + 10 cm past the end;   wrap ray back to ½ cell short of the end
+arms       : end ≤ CapR + CornerInnerArmDistance (inner) / CornerOuterArmDistance (outer), along the hand row
+```
+
+![Top view of two overlapping cylinders meeting at a 70 degree crease. Before: the body's frame normal and the side ray's hit normal read 49 degrees, under the 50 degree minimum. Now: face 1's normal from the map where the hand row ends, and face 2's at the crease, read about 70 degrees](images/corner-probe-row-end.svg)
+
+- **Both normals are now taken at the crease.** Face 1's comes from the map at the end, and face 2's from a ray hit just past it. So the turn angle `acos(N1·N2)` and the corner line (the two tangent planes' intersection) land on the real crease.
+- **Half a cell:** the hand row's end is where coverage drops to 0.5, within about half a cell of the crease.
+- **The inner ray starts a capsule radius back.** An acute corner's face 2 leans over face 1, so right at the end it may already be behind the ray's start. It reaches past the end far enough to meet face 2 a capsule radius off face 1, for any turn down to the minimum.
+- **The arms are measured along the hand row,** from the body to the end, so a curve doesn't stretch them. A corner found beyond its arm isn't offered (debug: silver `inner corner 70 cm away (arm 54)`). On a [blocked stride](#blocked--turn)'s side there's no arm limit.
+- **Fallback:** with no map spot at the end (no hand row), the body's frame and hand row are used, with the arms from the body, as before.
+- The corner turn still takes the **old face** from the climb frame at the body when it starts: it's what a turn settled back to R0 returns to.
 
 **Hand row only.** The probe runs at **one height: the surface map's hand row** (its height along the wall from the capsule centre; `ClimbHandRowFallbackHeight` without a map). There's no separate height knob, so probe and climb always agree on where the hands are. *Why:* a valid climb only needs the hand row (the hand-purchase gate), so a valid turn doesn't need more either. The first version also probed the torso and required both heights to agree (notch rejection); that **failed every corner while hanging**, where both faces exist only up at the hands — the lower rays found nothing, the edge test read the void as "face ended", the wrap ray missed. It also covers the opposite case (old face braced, new face only has the hand band). Trade-off accepted: no multi-height notch rejection; the End-pose hand-row replay (below) still rejects a side face too small to climb.
 
-**Classification is the ray, not a later test.** At the hand row:
-- **Inner** — a side ray along `±WallRight`, in front of the face, reach `CapR + CornerInnerArmDistance`. A hit facing back at us at a lean the body can climb (`IsClimbableLean`) = concave corner; any other hit = obstruction (also rules out an outer corner on that side).
-- **Outer** — edge test: a forward ray at `CornerOuterArmDistance` laterally; if the *same* face is still there (within `MaxClimbNormalDeviationDegrees`, 35°, of the climb frame), no corner. Otherwise a **wrap ray** (the mantle-down backward-ray trick turned 90°): start past the edge and `CornerOuterWrapDepth` *behind* the face plane, fire back toward the body; the hit at a climbable lean is the side face, normal pointing the way we were moving.
+**Classification is the ray, not a later test.** From the hand row's end, at the hand row's height:
+- **Inner** — a side ray along face 1's `±WallRight` at the end, in front of the face. A hit facing back at us at a lean the body can climb (`IsClimbableLean`) = concave corner; any other hit = obstruction (also rules out an outer corner on that side).
+- **Outer** — edge test: a ray into face 1 just past the end; if the *same* face is still there (within `MaxClimbNormalDeviationDegrees`, 35°, of face 1 at the end), the hand row only ended at a hole: no corner. Otherwise a **wrap ray** (the mantle-down backward-ray trick turned 90°): start past the edge and `CornerOuterWrapDepth` *behind* the face plane, fire back toward the body; the hit at a climbable lean is the side face, normal pointing the way we were moving.
 - Turn angle `acos(N1·N2)` must sit in `[min(CornerMinTurnDegrees, ClimbSurfaceMapMaxTurnPerCell), CornerMaxTurnDegrees]` (50–120 with the defaults). The probe only runs where the map stopped at a sharp turn, so a turn the map won't march across is one the corner can take: no band where neither does (the old grid left 35–60° open).
-- A [blocked stride](#blocked--turn) toward a side makes that side reach to where the hand row ends.
+- A [blocked stride](#blocked--turn) toward a side searches that side's hand row up to `CornerBlockedMaxReach`, with no arm limit.
 
 **Corner frame — no edge scan.** The corner is the exact intersection line of the two planes (`FMath::IntersectPlanes2`), oriented up and slid to the character's height. Both poses are built off it, same formula for both types:
 ```
@@ -26,7 +48,7 @@ Mid = strike 1 (round the corner), End = strike 2 (onto the new face) — matchi
 
 **Validation (always-succeed):** both poses fit (skin-shrunk by the shared `ClimbFitSkin`), and the surface map's **hand-row probe** (the grab's own test) is built **from the End pose** against face 2, requiring the **move** threshold — so the climb is guaranteed to hold the face at hand-off and a turn never strands you in a cling.
 
-**Debug (`game.climbing.DebugDraw`):** inner ray yellow/red, edge test orange (edge) / silver (face continues), wrap ray yellow/red, white corner line, Mid ghost cyan, End ghost green (available) / orange (new face lacks hands) / red (blocked), the End pose's hand row green (a hold) / red (none), label `R OUTER 90 deg`.
+**Debug (`game.climbing.DebugDraw`):** a white dot where the hand row ends (the probe's spot), inner ray yellow/red, edge test orange (edge) / silver (face continues), wrap ray yellow/red, a silver `inner/outer corner N cm away (arm M)` when it's beyond the arm, white corner line, Mid ghost cyan, End ghost green (available) / orange (new face lacks hands) / red (blocked), the End pose's hand row green (a hold) / red (none), label `R OUTER 90 deg`.
 
 **Why the turn will be its own movement mode** (whatever its input model): mid-turn the body straddles two faces, so the climb's frame and gates mean nothing *by construction* — read as a climb, it would fail and the climb transition's exit-to-Falling would fire. Same reason the mantle is a distinct mode; in a traversal the climb surface pass keeps no frame and leaves the gate open ([Grab & hold](climb-enter-detection.md#5-stay--move-climbing)). A mode can still read input every tick, so "mode" does not mean "non-interactive".
 
@@ -36,15 +58,15 @@ Mid = strike 1 (round the corner), End = strike 2 (onto the new face) — matchi
 
 ```
 blocked side = the stride check blocks AND |stick.y| ≥ CornerTurnIntentThreshold AND |stick.y| > |stick.x|
-run          = GetClimbHandRowRunLength(side, CornerBlockedMaxReach)       how far the hand row runs on, along the surface
-ReachTo      = min(run + ½ cell + 10 cm, CornerBlockedMaxReach)            only when the row ends within the cap
-inner reach  = max(CapR + CornerInnerArmDistance, ReachTo)
-edge reach   = max(CornerOuterArmDistance, ReachTo)                        (the wrap ray starts from it)
+search       = CornerBlockedMaxReach on the blocked side (the arms on the others)
+run          = GetClimbHandRowRunLength(side, search)       how far the hand row runs on, along the surface
+probe        = only if run < search: from the hand row's end, with no arm limit
 ```
 
+- The probe itself is the [usual one, from the hand row's end](#probing-from-the-hand-rows-end); only the distance to that end changes.
 - A side with nothing to turn onto (a thin wall, a narrow gap) still finds no valid corner and **stays blocked** — stopping short of a dead end is intended.
-- `CornerBlockedMaxReach` (120 cm; 0 = off) caps it. The farther the corner, the more the turn clip's warp stretches its path — a watch item.
-- **Debug** (`game.climbing.DebugDraw`), a label beside the body on the blocked side: `stride blocked: corner probe to 85 cm -> turn offered` (green) / `-> no corner to turn` (silver), or `the hand row runs on past 120 cm - no corner in reach`.
+- `CornerBlockedMaxReach` (120 cm; 0 = off) caps the search. The farther the corner, the more the turn clip's warp stretches its path — a watch item.
+- **Debug** (`game.climbing.DebugDraw`), a label beside the body on the blocked side: `stride blocked: the hand row ends 85 cm away -> turn offered` (green) / `-> no corner to turn` (silver), or `the hand row runs on past 120 cm - no corner in reach`.
 
 ## Corner turns — input-driven turn (C++ done; clips + AnimBP pending)
 

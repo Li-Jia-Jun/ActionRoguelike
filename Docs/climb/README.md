@@ -94,10 +94,12 @@ Logs: `[ClimbSurface] the climb can't hold: …` (why the climb dropped), `[Clim
 **Corner turns** ([Corner turns](corner-turns.md))
 | Draw | Colors |
 |---|---|
+| Hand row's end | white dot = where the probe starts (face 1 at the corner) |
 | Inner probe | yellow = valid inner wall · red = obstruction or not climbable · silver = nothing there |
 | Edge probe | silver = the face continues · orange = the face ends (an outer edge) |
 | Wrap probe | yellow = valid outer face · red = not |
 | End pose's hand row | green = a hold · red = none |
+| Arm label | silver `inner/outer corner N cm away (arm M)`: a corner beyond its arm, not offered |
 | Corner line and label | white line; the label turns red when the angle is out of range |
 | Mid ghost | cyan · red = blocked |
 | End ghost | green = available · orange = fits, but the new face has no hand purchase · red = blocked |
@@ -144,17 +146,31 @@ Logs: `[ClimbSurface] the climb can't hold: …` (why the climb dropped), `[Clim
 | Climb Limb IK | swivel circle green = allowed, red = blocked · white = chosen spoke · yellow spoke = the preferred one, when moved off it · yellow line = the clamped part of the target · grey = colliders |
 | Climb Surface Warp | cyan = flat → warped hand / foot · orange = the reach rule moved it · fades toward grey as the warp fades past the wall's edge · teal points = the map (`bDrawSurfaceMap`) |
 
-
 ## TODO
 
+
+- Key points
+  - surface map marching
+  - in-place clips
+  - idle retreat from ill pose (limb schedule, bezier curve swing, body weight shift)
+  - hang and dead hang
+
+- Demo
+  - climb boolean walls
+  - climb thin walls, show corner turn
+  - 
+
+
+- More adaptive climb
+  - cannot move forward for some reason
+  - capsule slides on curve surface when there is no input
+  - move to a hand void spot then stuck
+  - mantle up/down on edges that has small bumps on surface
+
 - Climbing + Combat
-
   - GAS stamina
-
   - Mantle takedown (on moving platform): grab ankle (IK), Enemy fall clip + Ragdoll takeover
- 
   - On hit loose grip (L+R)
-
   - Warp settings into UDAtaAsset for designers to tweak
 
 - Sync markers for diagnoal blends
@@ -170,10 +186,6 @@ Logs: `[ClimbSurface] the climb can't hold: …` (why the climb dropped), `[Clim
 - Climb on animated surface (need in-place body swing animation).
 
 - Climb on uneven surfaces (especially surface intersections) — milestone 8 above.
-
-- Surface map watch items:
-  - On a vertically concave wall, the standoff from the surface under the waist can pull the capsule's ends into the wall (idea: the standoff from the most protruding strip sample).
-  - A corner turn offered from up to `CornerBlockedMaxReach` (120 cm) away stretches the turn clip's warp.
 
 - Upper body misses but still can climb.
 

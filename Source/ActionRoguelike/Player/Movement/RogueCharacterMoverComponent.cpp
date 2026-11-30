@@ -4053,34 +4053,26 @@ void URogueCharacterMoverComponent::RefreshCornerProbes()
 
 	// Both sides every tick, independent of the stick: availability is published like the mantle-down affordance, and
 	// whichever design consumes it (montage traversal or input-driven strikes) just reads the side it needs.
-	// THE MAP DRAWS THE LINE between a climb and a corner: a side whose hand row runs on, unbroken, past the probe's reach is a
-	// surface the climb follows (a cylinder's curve) - no corner there. Only where the hand row ENDS within reach - an edge, or
-	// a turn sharper than ClimbSurfaceMapMaxTurnPerCell - does the probe look for the corner.
+	// THE MAP DRAWS THE LINE between a climb and a corner: a side whose hand row runs on, unbroken, past the arms is a surface
+	// the climb follows (a cylinder's curve) - no corner there. Only where the hand row ENDS - an edge, or a turn sharper than
+	// ClimbSurfaceMapMaxTurnPerCell - does the probe look for the corner, and it looks FROM THERE (ProbeCorner): that spot is
+	// face 1 at the corner.
 	float CapR = 0.0f;
 	float CapHH = 0.0f;
 	GetClimbCapsuleSize(CapR, CapHH);
-	const double Reach = FMath::Max(static_cast<double>(CornerOuterArmDistance), static_cast<double>(CapR + CornerInnerArmDistance))
-		+ 0.5 * ClimbSurfaceMap.Spacing().X;
-	// BLOCKED -> TURN: on the side a blocked stride heads, look for the corner where the surface actually ENDS - the map's hand
-	// row runs out at the edge (or at an inner corner the march won't turn) - just past it, up to CornerBlockedMaxReach. The
-	// stride check stops the climb a stride short of a corner, at a distance that depends on where the clip plants its hands,
-	// not on a fixed extra: only the map says where the corner is.
-	const double HalfCell = 0.5 * ClimbSurfaceMap.Spacing().X;
+	const double ArmReach = FMath::Max(static_cast<double>(CornerOuterArmDistance), static_cast<double>(CapR + CornerInnerArmDistance));
 	for (const float Side : { -1.0f, 1.0f })
 	{
-		float ReachTo = 0.0f;
+		// BLOCKED -> TURN: on the side a blocked stride heads, the hand row's end counts up to CornerBlockedMaxReach, past the
+		// arms. The stride check stops the climb a stride short of a corner, at a distance that depends on where the clip plants
+		// its hands, not on a fixed extra: only the map says where the corner is.
 		const bool bBlockedThisSide = ClimbStrideBlockedSide == Side && IsClimbMoveBlocked() && CornerBlockedMaxReach > 0.0f;
-		if (bBlockedThisSide)
+		const double SearchTo = bBlockedThisSide ? FMath::Max(ArmReach, static_cast<double>(CornerBlockedMaxReach)) : ArmReach;
+		const double RunLength = GetClimbHandRowRunLength(Side, SearchTo);
+		const bool bRowEnds = RunLength < SearchTo - UE_KINDA_SMALL_NUMBER;
+		if (bRowEnds)
 		{
-			const double RunLength = GetClimbHandRowRunLength(Side, CornerBlockedMaxReach);
-			if (RunLength < CornerBlockedMaxReach)
-			{
-				ReachTo = static_cast<float>(FMath::Min(RunLength + HalfCell + 10.0, static_cast<double>(CornerBlockedMaxReach)));
-			}
-		}
-		if (!IsClimbHandRowContinuous(Side, FMath::Max(Reach, static_cast<double>(ReachTo))))
-		{
-			(Side > 0.0f ? RightCorner : LeftCorner) = ProbeCorner(Side, ReachTo);
+			(Side > 0.0f ? RightCorner : LeftCorner) = ProbeCorner(Side, RunLength, /*bArmLimited*/ !bBlockedThisSide);
 		}
 #if ENABLE_DRAW_DEBUG
 		if (bBlockedThisSide && CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
@@ -4088,24 +4080,14 @@ void URogueCharacterMoverComponent::RefreshCornerProbes()
 			const FClimbCornerProbeResult& Probed = (Side > 0.0f) ? RightCorner : LeftCorner;
 			const FVector N = ClimbDominantSurfaceNormalCache.GetSafeNormal();
 			const FVector WallRight = FVector::CrossProduct(N, FVector::VectorPlaneProject(GetUpDirection(), N).GetSafeNormal());
-			const FString What = (ReachTo <= 0.0f)
-				? FString::Printf(TEXT("the hand row runs on past %.0f cm - no corner in reach"), CornerBlockedMaxReach)
-				: FString::Printf(TEXT("corner probe to %.0f cm -> %s"), ReachTo, Probed.bAvailable ? TEXT("turn offered") : TEXT("no corner to turn"));
+			const FString What = !bRowEnds
+				? FString::Printf(TEXT("the hand row runs on past %.0f cm - no corner in reach"), SearchTo)
+				: FString::Printf(TEXT("the hand row ends %.0f cm away -> %s"), RunLength, Probed.bAvailable ? TEXT("turn offered") : TEXT("no corner to turn"));
 			DrawDebugString(GetWorld(), GetUpdatedComponent()->GetComponentLocation() + WallRight * Side * 60.0f + GetUpDirection() * 40.0f,
 				FString::Printf(TEXT("stride blocked: %s"), *What), nullptr, Probed.bAvailable ? FColor::Green : FColor::Silver, 0.0f);
 		}
 #endif
 	}
-}
-
-bool URogueCharacterMoverComponent::IsClimbHandRowContinuous(float Side, double Distance) const
-{
-	const FClimbSurfaceMap& Map = ClimbSurfaceMap;
-	if (!Map.bValid || Map.StartCell == INDEX_NONE || Map.HandRow == INDEX_NONE)
-	{
-		return false;
-	}
-	return GetClimbHandRowRunLength(Side, Distance) >= Distance - UE_KINDA_SMALL_NUMBER;
 }
 
 double URogueCharacterMoverComponent::GetClimbHandRowRunLength(float Side, double MaxDistance) const
@@ -4131,7 +4113,7 @@ double URogueCharacterMoverComponent::GetClimbHandRowRunLength(float Side, doubl
 	return MaxDistance;
 }
 
-FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, float ReachTo) const
+FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, double EndDistance, bool bArmLimited) const
 {
 	FClimbCornerProbeResult Result;
 
@@ -4150,45 +4132,97 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, f
 	float CapHH = 0.0f;
 	GetClimbCapsuleSize(CapR, CapHH);
 	const float Standoff = (CornerWallStandoff > 0.0f) ? CornerWallStandoff : CapR;
-
-	// Current wall basis - same convention as the climb mode, so "right" here is the stick's +Y while climbing.
-	const FVector N1 = ClimbDominantSurfaceNormalCache;
-	const FVector P1 = ClimbDominantSurfaceLocationCache;
 	const FVector Up = GetUpDirection();
+	const FVector Center = Updated->GetComponentLocation();
+	const float SameFaceDot = FMath::Cos(FMath::DegreesToRadians(MaxClimbNormalDeviationDegrees));
+	const FClimbSurfaceMap& Map = ClimbSurfaceMap;
+	const bool bHasHandRow = Map.bValid && Map.StartCell != INDEX_NONE && Map.HandRow != INDEX_NONE;
+
+	// --- Stage 1: face 1 AT THE CORNER ---
+	// Where the surface map's hand row ends on this side (EndDistance along it from the body) IS face 1 at the corner: N1 and
+	// P1 come from the map there, and the rays start there, a capsule radius off it, at the hand row's height - the one
+	// height a valid climb needs (while hanging, both faces may exist only up at the hands). The body's frame would do on a
+	// flat face, but on a curved one it has turned away from the corner by (distance to it) / R, and rays along the body's
+	// tangent plane drift off the surface: a ~70 deg crease between two 3 m cylinders read under 50 (no turn offered), and the
+	// corner line sat off the real crease. Without a map spot there (no hand row): the body's frame and hand row, as before.
+	FVector N1 = ClimbDominantSurfaceNormalCache.GetSafeNormal();
+	FVector P1 = ClimbDominantSurfaceLocationCache;
+	bool bFromRowEnd = false;
+	double HalfCell = 0.0;
+	if (bHasHandRow)
+	{
+		HalfCell = 0.5 * Map.Spacing().X;
+		FVector EndPoint;
+		FVector EndNormal;
+		double EndCoverage = 0.0;
+		const FVector2D EndUV(Side * EndDistance, Map.CellUV(0, Map.HandRow).Y);
+		if (Map.Sample(EndUV, EndPoint, EndNormal, &EndCoverage) && EndCoverage >= 0.5 && !EndNormal.IsNearlyZero())
+		{
+			N1 = EndNormal.GetSafeNormal();
+			P1 = EndPoint;
+			bFromRowEnd = true;
+		}
+	}
+
+	// Face 1's wall basis there - the climb mode's convention, so "right" is the stick's +Y.
 	FVector WallUp = (Up - Up.ProjectOnToNormal(N1)).GetSafeNormal();
 	if (WallUp.IsNearlyZero()) { WallUp = Up; }
 	const FVector WallRight = FVector::CrossProduct(N1, WallUp).GetSafeNormal();
 	const FVector SideDir = WallRight * Side;
-	const FVector Center = Updated->GetComponentLocation();
-	const float SameFaceDot = FMath::Cos(FMath::DegreesToRadians(MaxClimbNormalDeviationDegrees));
 
-	// --- Stage 1: find the side face at the HAND ROW ---
-	// The surface map's hand row, so the probe and the climb agree on where the hands are. Only the hands matter: a valid
-	// climb needs just the hand row, and while hanging both faces may exist only up there - any lower probe would read the
-	// void as "no corner" (or a false edge).
-	const double HandHeight = (ClimbSurfaceMap.bValid && ClimbSurfaceMap.HandRow != INDEX_NONE)
-		? ClimbSurfaceMap.CellUV(0, ClimbSurfaceMap.HandRow).Y : static_cast<double>(ClimbHandRowFallbackHeight);
-	const FVector Origin = Center + WallUp * HandHeight;
-	const float Gap = FVector::DotProduct(Origin - P1, N1); // perpendicular distance to the current face at the hands
+	// The rays: Origin = the probe's spot a capsule radius off face 1, and how far each ray looks.
+	//  - From the hand row's end, the INNER ray starts a capsule radius BACK (an acute corner's face 2 leans over face 1, so
+	//    right at the end it may already be behind the start) and reaches past the end far enough to meet face 2 a capsule
+	//    radius off face 1 for any turn down to the min: half a cell (the end lies within about half a cell of the crease)
+	//    + CapR / tan(min turn) + 10 cm. The EDGE test sits half a cell + 10 cm past the end - beyond the edge - and the wrap
+	//    ray comes back to half a cell short of the end.
+	//  - From the body (fallback): the arms, as before.
+	FVector Origin;
+	FVector InnerStart;
+	float InnerReach = 0.0f;  // from InnerStart
+	float EdgeReach = 0.0f;   // from Origin
+	float WrapBack = 0.0f;    // how far the wrap ray comes back short of Origin
+	if (bFromRowEnd)
+	{
+		const float MinTurnForRay = FMath::Clamp(FMath::Min(CornerMinTurnDegrees, ClimbSurfaceMapMaxTurnPerCell), 20.0f, 89.0f);
+		Origin = P1 + N1 * CapR;
+		InnerStart = Origin - SideDir * CapR;
+		InnerReach = CapR + static_cast<float>(HalfCell) + CapR / FMath::Tan(FMath::DegreesToRadians(MinTurnForRay)) + 10.0f;
+		EdgeReach = static_cast<float>(HalfCell) + 10.0f;
+		WrapBack = static_cast<float>(HalfCell);
+	}
+	else
+	{
+		const double HandHeight = bHasHandRow ? Map.CellUV(0, Map.HandRow).Y : static_cast<double>(ClimbHandRowFallbackHeight);
+		Origin = Center + WallUp * HandHeight;
+		InnerStart = Origin;
+		InnerReach = CapR + CornerInnerArmDistance;
+		EdgeReach = CornerOuterArmDistance;
+	}
+	const float Gap = FVector::DotProduct(Origin - P1, N1); // perpendicular distance to face 1 at the probe's spot
+#if ENABLE_DRAW_DEBUG
+	if (bDebug && bFromRowEnd)
+	{
+		// Where the hand row ends - the probe's spot on face 1.
+		DrawDebugPoint(World, P1 + N1 * 2.0f, 10.0f, FColor::White, false, -1.0f, 0);
+	}
+#endif
 
 	ERogueClimbCornerType Type = ERogueClimbCornerType::None;
 	FHitResult FaceHit;
 
-	// (a) INNER: a side ray, in front of the face. Anything it hits is either the concave corner's wall (it must face back
-	// at us and be climbable) or an obstruction - and an obstruction rules out an outer corner on this side too.
-	// The arms - or, on a side a blocked stride heads, to where the hand row ends (ReachTo; CornerBlockedMaxReach).
-	const float InnerReach = FMath::Max(CapR + CornerInnerArmDistance, ReachTo);
-	const float EdgeReach = FMath::Max(CornerOuterArmDistance, ReachTo);
-	const FVector InnerEnd = Origin + SideDir * InnerReach;
+	// (a) INNER: a side ray, in front of face 1. Anything it hits is either the concave corner's wall (it must face back at
+	// us, at a lean the body can climb) or an obstruction - and an obstruction rules out an outer corner on this side too.
+	const FVector InnerEnd = InnerStart + SideDir * InnerReach;
 	FHitResult InnerHit;
-	if (World->LineTraceSingleByChannel(InnerHit, Origin, InnerEnd, ECC_WorldStatic, ClimbQueryParams))
+	if (World->LineTraceSingleByChannel(InnerHit, InnerStart, InnerEnd, ECC_WorldStatic, ClimbQueryParams))
 	{
 		const bool bValid = IsClimbableLean(InnerHit.ImpactNormal) // a face the body can climb at
 			&& FVector::DotProduct(InnerHit.ImpactNormal, SideDir) < 0.0f;
 #if ENABLE_DRAW_DEBUG
 		if (bDebug)
 		{
-			DrawDebugLine(World, Origin, InnerHit.ImpactPoint, bValid ? FColor::Yellow : FColor::Red, false, -1.0f, 0, 1.0f);
+			DrawDebugLine(World, InnerStart, InnerHit.ImpactPoint, bValid ? FColor::Yellow : FColor::Red, false, -1.0f, 0, 1.0f);
 		}
 #endif
 		if (!bValid)
@@ -4203,12 +4237,12 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, f
 #if ENABLE_DRAW_DEBUG
 		if (bDebug)
 		{
-			DrawDebugLine(World, Origin, InnerEnd, FColor::Silver, false, -1.0f, 0, 0.5f);
+			DrawDebugLine(World, InnerStart, InnerEnd, FColor::Silver, false, -1.0f, 0, 0.5f);
 		}
 #endif
-		// (b) OUTER edge test: a forward ray at the arm distance. If the SAME face is still there, the wall continues past
-		// our reach on this side - no corner. (Cheap gate: the wrap ray below only fires at an actual edge.) We're climbing,
-		// so our own face exists at the hands - a miss here really is the face ending beside us, not a void below.
+		// (b) OUTER edge test: a ray into face 1 past where it should have ended. If the SAME face is still there, the wall
+		// continues on this side (the hand row ended at a hole) - no corner. (Cheap gate: the wrap ray below only fires at an
+		// actual edge.) We're climbing, so face 1 exists at the hands - a miss here really is the face ending beside us.
 		const FVector EdgeOrigin = Origin + SideDir * EdgeReach;
 		const FVector EdgeEnd = EdgeOrigin - N1 * (Gap + CornerOuterWrapDepth);
 		FHitResult EdgeHit;
@@ -4225,11 +4259,11 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, f
 			return Result;
 		}
 
-		// (c) OUTER wrap ray - the mantle-down backward-ray trick turned 90deg: start PAST the edge and BEHIND the face's
-		// plane, fire back toward the body. The first climbable hit is the side face; its normal points the way we were
-		// moving (+SideDir), which is what makes it convex.
+		// (c) OUTER wrap ray - the mantle-down backward-ray trick turned 90deg: start PAST the edge and BEHIND face 1's plane,
+		// fire back toward the body. The first climbable hit is the side face; its normal points the way we were moving
+		// (+SideDir), which is what makes it convex.
 		const FVector WrapStart = EdgeEnd + SideDir * CornerOuterWrapOut;
-		const FVector WrapEnd = WrapStart - SideDir * (EdgeReach + CornerOuterWrapOut);
+		const FVector WrapEnd = WrapStart - SideDir * (EdgeReach + CornerOuterWrapOut + WrapBack);
 		FHitResult WrapHit;
 		const bool bWrapHit = World->LineTraceSingleByChannel(WrapHit, WrapStart, WrapEnd, ECC_WorldStatic, ClimbQueryParams);
 		const bool bValid = bWrapHit && !WrapHit.bStartPenetrating
@@ -4247,6 +4281,25 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, f
 		}
 		Type = ERogueClimbCornerType::Outer;
 		FaceHit = WrapHit;
+	}
+
+	// THE ARMS (not on a blocked stride's side): the face must end within its arm of the body, measured ALONG THE HAND ROW -
+	// inner: a capsule radius + CornerInnerArmDistance, outer: CornerOuterArmDistance - so a curve doesn't stretch it.
+	if (bArmLimited && bFromRowEnd)
+	{
+		const double Arm = (Type == ERogueClimbCornerType::Inner) ? static_cast<double>(CapR + CornerInnerArmDistance)
+			: static_cast<double>(CornerOuterArmDistance);
+		if (EndDistance > Arm)
+		{
+#if ENABLE_DRAW_DEBUG
+			if (bDebug)
+			{
+				DrawDebugString(World, FaceHit.ImpactPoint, FString::Printf(TEXT("%s corner %.0f cm away (arm %.0f)"),
+					Type == ERogueClimbCornerType::Inner ? TEXT("inner") : TEXT("outer"), EndDistance, Arm), nullptr, FColor::Silver, 0.0f);
+			}
+#endif
+			return Result;
+		}
 	}
 
 	const FVector N2 = FaceHit.ImpactNormal;

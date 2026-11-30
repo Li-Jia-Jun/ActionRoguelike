@@ -715,10 +715,6 @@ protected:
 	// face, or a hair's penetration, isn't a miss.
 	bool DoesClimbCapsuleFit(const FVector& Center, const FVector& FaceNormal) const;
 
-	// Whether the hand row runs on, unbroken, Distance along the surface to this side of the body (Side +1 = right) - a curve
-	// the climb follows, not a corner. False without a hand row.
-	bool IsClimbHandRowContinuous(float Side, double Distance) const;
-
 	// How far the hand row runs on, unbroken, to this side of the body before the surface ends (cm along it; an edge, or a turn
 	// the map won't march - a corner), up to MaxDistance. 0 without a hand row.
 	double GetClimbHandRowRunLength(float Side, double MaxDistance) const;
@@ -849,14 +845,14 @@ protected:
 	// can drive a prompt/anim and the debug draw shows both). Populates LeftCorner/RightCorner.
 	void RefreshCornerProbes();
 
-	// One side (Side = +1 right / -1 left along WallRight), at the grid's hand-row height: an INNER side ray (a
-	// near-perpendicular wall beside you), else an OUTER edge test (the face ends within reach) + wrap ray (from past the
-	// edge and behind the face, back toward the body - finds the side face). Then the corner line = plane intersection,
-	// Mid/End transforms in the corner frame, and fit + new-face hand-purchase validation.
-	// ReachTo (cm, 0 = the arms only): look for the corner at least this far along the hand row - the inner side ray and the
-	// outer edge test reach max(their arm, ReachTo). Set when a stride toward this side is blocked: to where the map's hand
-	// row ends, just past it (CornerBlockedMaxReach).
-	FClimbCornerProbeResult ProbeCorner(float Side, float ReachTo = 0.0f) const;
+	// One side (Side = +1 right / -1 left), FROM WHERE THE SURFACE MAP'S HAND ROW ENDS - EndDistance cm along it from the
+	// body: face 1 at the corner (its normal and point from the map there; the body's frame without a map spot). From there,
+	// at the hand row's height: an INNER side ray (a wall beside you), else an OUTER edge test (the face ends) + wrap ray
+	// (from past the edge and behind the face, back toward the body - finds the side face). Then the corner line = plane
+	// intersection, Mid/End transforms in the corner frame, and fit + new-face hand-purchase validation.
+	// bArmLimited: the face must end within the arm (CornerInnerArmDistance / CornerOuterArmDistance) along the hand row; off
+	// on a side a blocked stride heads (CornerBlockedMaxReach caps how far the end is searched for instead).
+	FClimbCornerProbeResult ProbeCorner(float Side, double EndDistance, bool bArmLimited) const;
 
 	// The corner clip assigned for this corner type + side (null if none).
 	UAnimSequence* GetCornerTurnAnimationFor(ERogueClimbCornerType Type, bool bRight) const;
@@ -1764,32 +1760,36 @@ protected:
 
 	// --- Corner turns (probe) ---
 	// The MAP draws the line between a climb and a corner: the probe runs on a side only where the surface map's hand row
-	// ENDS within reach (IsClimbHandRowContinuous) - a bend the map marches across (a cylinder) is climbed, one it stops at (a
-	// turn sharper than ClimbSurfaceMapMaxTurnPerCell, an edge) is a corner. Inner = side ray hits a wall beside you; outer =
-	// the face ends within reach and a wrap ray finds the side face around the edge. Both resolve to the same corner frame.
+	// ENDS within the arms (GetClimbHandRowRunLength) - a bend the map marches across (a cylinder) is climbed, one it stops at
+	// (a turn sharper than ClimbSurfaceMapMaxTurnPerCell, an edge) is a corner - and it probes FROM that end: face 1 at the
+	// corner, so the turn and the corner line are measured at the crease, not at the body (on a curved face the body's frame
+	// has turned away from it). Inner = side ray hits a wall beside you; outer = the face ends and a wrap ray finds the side
+	// face around the edge. Both resolve to the same corner frame.
 
 	// (No height knob: the probe runs at the surface map's HAND row - the same single authority as the climb itself. A valid
 	// climb only needs the hand row, so the turn does too; lower probes would wrongly reject a corner while hanging, where the
 	// faces only exist up at the hands.)
 
-	// INNER arming: the side wall must be within (capsule radius + this) of the capsule centre.
+	// INNER arming: the hand row must end (at the inner corner) within (capsule radius + this) of the body, along the surface.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float CornerInnerArmDistance = 20.0f;
 
 	// BLOCKED -> TURN: when the stride check blocks a stride toward this side (the next hold lies past an edge, the capsule
-	// would hit a side wall), the corner probe on that side reaches to where the surface map's hand row ENDS - the edge or the
-	// corner, however far the stride check stopped the climb from it - up to this (cm). The climb stops a stride short of a
-	// corner, beyond the arm distances, so without it a turnable corner was never offered. A side with nothing to turn onto
-	// (a thin wall, a narrow gap) still finds no valid corner and stays blocked. The farther, the more the corner clip's warp
-	// stretches its path. 0 = off.
+	// would hit a side wall), the corner probe on that side looks for where the surface map's hand row ENDS - the edge or the
+	// corner, however far the stride check stopped the climb from it - up to this (cm), past the arms, and probes from there.
+	// The climb stops a stride short of a corner, beyond the arm distances, so without it a turnable corner was never offered.
+	// A side with nothing to turn onto (a thin wall, a narrow gap) still finds no valid corner and stays blocked. The farther,
+	// the more the corner clip's warp stretches its path. 0 = off.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float CornerBlockedMaxReach = 120.0f;
 
-	// OUTER arming: the face must END within this lateral distance of the capsule centre (the edge-test ray sits here).
+	// OUTER arming: the hand row must end (at the outer edge) within this of the body, along the surface. (Without a map spot
+	// to probe from, the edge-test ray sits this far to the side of the body.)
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float CornerOuterArmDistance = 30.0f;
 
-	// OUTER wrap ray origin: this far past the edge-test point (laterally) ...
+	// OUTER wrap ray origin: this far past the edge-test point (laterally; the edge test sits half a cell + 10 cm past the
+	// hand row's end) ...
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float CornerOuterWrapOut = 30.0f;
 
