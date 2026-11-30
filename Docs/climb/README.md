@@ -15,7 +15,7 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 | [Stopping well: the idle retreat](idle-retreat.md) | bad-segment skip, sequenced retreat, re-grip swing, weight shift, reach leash + cap, clip-switch blend |
 | [Climb locomotion](climb-locomotion.md) | the body follows the clip: the ClimbDistance curve, speed blending (the math), the 8-direction input settle, the ring-walk blendspace input, round → square, the move direction along the surface, the stride check, scalar vs full root motion |
 | [Mantle up & down](mantle.md) | the shared skeleton, the top-out probe + lip scan + steep tilts, the always-succeed mantle down, the retarget fix, the start- and end-pose seams |
-| [Corner turns](corner-turns.md) | the map-gated corner probe, blocked → turn, the input-driven turn, the custom playhead warp |
+| [Corner turns](corner-turns.md) | the map-gated corner probe, blocked → turn, the input-driven turn, predicted pins (clip corner → real crease), the custom playhead warp |
 
 ## Architecture
 
@@ -76,7 +76,7 @@ Logs: `[ClimbSurface] the climb can't hold: …` (why the climb dropped), `[Clim
 | Foot probe sweep | green = foothold · red = hanging |
 | Contact probe (hold traces) | magenta = contact found · silver = miss |
 | Climb pin sphere | cyan = approaching · green = locked |
-| Corner pin sphere | green = held · red = (re)acquired this tick |
+| Corner pin sphere | predicted: cyan = approaching · green = locked; reactive fallback: green = held · red = (re)acquired this tick |
 | IK target sent to the rig | white sphere (size = weight), white line to the pin while they differ |
 | Reach cap | yellow line = the part of the target the limb can't reach |
 | Leash drag | magenta = along the clip's line · orange = to the nearest spot in reach · cyan arrow = the clip's line at the pin |
@@ -104,6 +104,8 @@ Logs: `[ClimbSurface] the climb can't hold: …` (why the climb dropped), `[Clim
 | Mid ghost | cyan · red = blocked |
 | End ghost | green = available · orange = fits, but the new face has no hand purchase · red = blocked |
 | During the turn | strike targets cyan (Mid) / green (End) vs silver = where the unwarped clip would end · capsule target yellow while turning, magenta while holding |
+| Corner frames (3 s, as the turn starts) | orange line = the clip's own corner · white = the real crease · arrows = each face's direction away from the line |
+| Predicted hold (3 s, per plant) | orange line = the clip's hold → its spot on the real face · trace magenta = its face, silver = nothing there |
 
 **Mantle up** ([Mantle](mantle.md))
 | Draw | Colors |

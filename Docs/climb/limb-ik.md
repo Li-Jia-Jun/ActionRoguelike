@@ -46,6 +46,7 @@ rig (anim):           input pose → weight shift → Climb Surface Warp → Cli
 ### Predictive placement (sustained climb)
 - **Bake, offline:** `URogueClimbContactBaker` (an Animation Modifier) finds each plant at the stance curve's rising crossing of `PlantDetectThreshold`.
   - It stores the contact's **component-space** landing in `URogueClimbContactMetaData`: two per limb on two-strike clips, with holds that wrap the loop seam handled circularly.
+  - The pose is sampled as the game plays it, with the clip's own root lock applied (`bIncorporateRootMotionIntoPose` off), so landings are root-relative. That matters for the root-locked corner clips ([predicted corner pins](corner-turns.md#predicted-pins)); in-place clips are unaffected.
   - It also stamps a monotonic `ClimbPhase` 0 → 1 curve, because a stance value repeats and a phase value doesn't. Turn `bStampPhaseCurve` off for the idle clip: only move clips may carry it ([Speed blending](climb-locomotion.md#speed-blending)).
 - **Destination clip:**
   - Moving = the dominant blendspace sample (`GetDominantClimbClip`; from the raw intent, so the IK switches at the stick's clip change while the pose crossfades; note the axis swap, BS input = `(Intent.Y, Intent.X)`).
@@ -80,8 +81,10 @@ flowchart LR
 - Keep it high enough that the weight tracks the authored ramps.
 - **Why it replaced the target spring:** the spring started stale on an approach's first tick and trailed body-moving targets by ~0.18 s × speed, then slid into the hold after the lock. Both came from easing in the wrong frame and resetting on the wrong tick.
 
-### Corner turns: reactive pins
-- The corner clips have no baked contacts, so each limb probes **both faces** from its live bone and pins to the nearest valid hit (`ResolveLimbPin`).
+### Corner turns: predicted pins, reactive fallback
+- **Predicted** for every limb the corner clip has baked holds for: each hold is mapped from the clip's own corner onto the real crease and traced onto its face, then approached, locked and released as above ([Corner turns: predicted pins](corner-turns.md#predicted-pins)).
+- **Reactive** for an unbaked clip or limb (below): the old behaviour, kept as the fallback.
+- Each limb probes **both faces** from its live bone and pins to the nearest valid hit (`ResolveLimbPin`).
 - The corner clip's stance curves gate pin and release (`LimbStanceThreshold`); weight = the stance curve.
 - **Acquire at the hit, then hold rigidly; never re-probe a held pin.** Re-probing reads the limb the IK already moved, so the pin creeps.
 - The leash drags a held pin along its face; one it can't keep in reach holds (the reach cap bends it) until the stance ends.
@@ -114,7 +117,7 @@ flowchart LR
 3. Apply the surface offset once at consume, from the raw pin.
 4. Predictive targets come from the **baked anchor** resolved against the mesh root, never from the live, IK'd limb.
 
-*History:* the sustained climb first used reactive pins with a pile of settle, relax and re-acquire rules. Predictive placement replaced all of it (2026-11-01); the reactive resolver survives only for corner turns.
+*History:* the sustained climb first used reactive pins with a pile of settle, relax and re-acquire rules. Predictive placement replaced all of it (2026-11-01). The reactive resolver then served the corner turns until they were predicted too (2026-11-30); it survives only as their fallback for unbaked clips.
 
 ## Part 2 — Solver: how the limb bends
 

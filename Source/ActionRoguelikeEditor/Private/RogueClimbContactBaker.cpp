@@ -22,9 +22,14 @@ void URogueClimbContactBaker::OnApply_Implementation(UAnimSequence* Animation)
 
 	const double Length = Animation->GetPlayLength();
 
-	// In-place clip: we want the pose as authored (no root motion baked into bone transforms).
+	// The pose AS THE GAME PLAYS IT: no root motion baked into the bone transforms. AnimPose defaults to IGNORING the clip's root
+	// lock (bIncorporateRootMotionIntoPose), which on a root-motion clip - the corner turns, root-locked - baked the root's
+	// travel and turn up to each plant into its landing, and the runtime then applied them a second time (holds drifting off by
+	// up to ~75 cm late in the clip). Off, the clip's own root lock applies: a root-locked clip's landings are root-relative; an
+	// in-place clip's are unchanged.
 	FAnimPoseEvaluationOptions Options;
 	Options.bExtractRootMotion = false;
+	Options.bIncorporateRootMotionIntoPose = false;
 	Options.bEvaluateCurves = false;
 
 	URogueClimbContactMetaData* Meta = NewObject<URogueClimbContactMetaData>(Animation);

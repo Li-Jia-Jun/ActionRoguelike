@@ -57,9 +57,10 @@ struct FRogueClimbContactBakeEntry
  * Offline baker for predictive climb limb IK. For each configured limb it finds the plant frames - AUTO-DETECTED from the
  * stance curve's holds (each rising crossing of PlantDetectThreshold) unless the entry's manual Plants list overrides them -
  * samples the contact bone in COMPONENT space at each, and writes the results into a URogueClimbContactMetaData on the clip.
- * Add it to a climb AnimSequence's Animation Modifiers, configure the limbs, and Apply. Runs on the IN-PLACE clip (the one
- * the game plays): component space there is root-relative, which is exactly what the runtime needs to re-anchor each landing
- * onto the real wall. Sampling at the rising crossing is deliberate - that's the moment of full contact, before the in-place
+ * Add it to a climb AnimSequence's Animation Modifiers, configure the limbs, and Apply. Runs on the clip the game plays - an
+ * IN-PLACE climb clip, or a ROOT-LOCKED root-motion clip (the corner turns: Force Root Lock on) - sampled with the clip's own
+ * root lock applied, so component space is root-relative: exactly what the runtime needs to re-anchor each landing onto the
+ * real wall. Sampling at the rising crossing is deliberate - that's the moment of full contact, before the in-place
  * clip's planted foot slides back through the hold.
  */
 UCLASS()

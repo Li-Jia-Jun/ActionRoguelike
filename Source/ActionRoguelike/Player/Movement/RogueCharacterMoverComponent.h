@@ -205,6 +205,14 @@ struct FClimbCornerProbeResult
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|Corner")
 	FVector NewWallLocation = FVector::ZeroVector;
 
+	// The current face AT THE CORNER: where the surface map's hand row ends (the climb frame without a map spot). The turn and
+	// the corner line are measured from it, and the turn's predicted pins rebuild the start face's holds on it.
+	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|Corner")
+	FVector OldWallNormalAtCorner = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|Corner")
+	FVector OldWallLocationAtCorner = FVector::ZeroVector;
+
 	// Strike 1: at the corner, facing into the bisector of the two faces.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|Corner")
 	FTransform MidTransform = FTransform::Identity;
@@ -250,6 +258,32 @@ struct FRogueCornerTurnState
 	FVector OldWallLocation = FVector::ZeroVector;
 	FVector NewWallNormal = FVector::ZeroVector;
 	FVector NewWallLocation = FVector::ZeroVector;
+
+	// --- PREDICTED PINS (URogueCharacterMoverComponent::SetupCornerTurnContactFrame) ---
+	// A corner as the pins read it: the corner line (Point at the middle pose's height, Dir up) and per face (0 = the start
+	// face, 1 = the new face) its normal and the in-face direction AWAY from the line.
+	struct FCornerFrame
+	{
+		FVector Point = FVector::ZeroVector;
+		FVector Dir = FVector::UpVector;
+		FVector Normal[2] = { FVector::ZeroVector, FVector::ZeroVector };
+		FVector Away[2] = { FVector::ZeroVector, FVector::ZeroVector };
+	};
+	// One limb's predicted hold for one plant - resolved once (both corners are fixed for the turn).
+	struct FPredictedHold
+	{
+		int32 Plant = INDEX_NONE;                 // index into the limb's baked Plants; INDEX_NONE = none resolved yet
+		bool bFound = false;                      // the trace found its face there
+		int32 Face = 0;                           // 0 = the start face, 1 = the new face
+		FVector Location = FVector::ZeroVector;   // the surface hit (or PlaneSpot without one)
+		FVector Normal = FVector::ZeroVector;
+		FVector PlaneSpot = FVector::ZeroVector;  // on the live face's plane at the crease, before the trace
+	};
+	// Valid = the clip has baked holds and both corners resolved: the pins are predicted. Invalid = the reactive pins.
+	bool bContactFrameValid = false;
+	FCornerFrame ClipFrame;   // the clip's own corner: the walls its start and end poses face, played from the live start
+	FCornerFrame LiveFrame;   // the real one: the probe's crease
+	FPredictedHold Predicted[RogueClimbLimb::Count];
 };
 
 /**
@@ -853,6 +887,28 @@ protected:
 	// bArmLimited: the face must end within the arm (CornerInnerArmDistance / CornerOuterArmDistance) along the hand row; off
 	// on a side a blocked stride heads (CornerBlockedMaxReach caps how far the end is searched for instead).
 	FClimbCornerProbeResult ProbeCorner(float Side, double EndDistance, bool bArmLimited) const;
+
+	// The least turn a corner may have (degrees): the lower of CornerMinTurnDegrees and the map's turn limit less
+	// CornerTurnMapMargin - so every crease the map stops at is one the corner can take.
+	float GetCornerMinTurnDegrees() const;
+
+	// PREDICTED CORNER PINS, set up as the turn begins (BeginCornerTurn): the clip's own corner - the walls its start and end
+	// poses face, a capsule radius ahead, played from the live start - and the live one, the probe's crease. Only for a clip
+	// with baked holds (URogueClimbContactBaker; the clip must be root-locked); otherwise the turn keeps the reactive pins.
+	void SetupCornerTurnContactFrame(const FClimbCornerProbeResult& Corner);
+
+	// One plant's predicted hold: where the clip holds (its landing on the UNWARPED clip at the plant time), that hold's face
+	// (the clip face it lies nearer) and its place on it - distance from the corner line along the face, along the line, off
+	// the face - rebuilt on the live face at the real crease, then line-traced into that face along its normal; only a hit on
+	// that face counts.
+	FRogueCornerTurnState::FPredictedHold PredictCornerHold(int32 Limb, const FRogueClimbLimbPlant& Plant, bool bIsArm) const;
+
+	// Corner-turn pin for a limb the clip has baked holds for: weight = the corner clip's own stance curve at the playhead; the
+	// plant nearest the playhead (no loop); its predicted hold approached, then world-locked at PredictiveLockStanceValue if in
+	// reach, released when the stance ends. A hold the climb handed over stays until its stance lets go. Over a void: a hand
+	// searches back toward its last grip, a foot hangs.
+	void ResolveCornerPinPredicted(FClimbLimbPin& Pin, int32 Limb, FName StanceCurveName, const FRogueClimbLimbContact& Contact,
+		bool bIsArm);
 
 	// The corner clip assigned for this corner type + side (null if none).
 	UAnimSequence* GetCornerTurnAnimationFor(ERogueClimbCornerType Type, bool bRight) const;
@@ -1798,10 +1854,20 @@ protected:
 	float CornerOuterWrapDepth = 25.0f;
 
 	// Accepted turn angle (between the two face normals); the clips are authored for ~90 and the warp absorbs the rest of this
-	// window. The effective min is the lower of this and ClimbSurfaceMapMaxTurnPerCell: the probe only runs where the map
-	// stopped at a sharp turn, so any turn the map won't march across must be a turn the corner can take - no dead band.
+	// window. The effective min is the lower of this and (ClimbSurfaceMapMaxTurnPerCell - CornerTurnMapMargin): the probe only
+	// runs where the map stopped at a sharp turn, so any turn the map won't march across must be a turn the corner can take -
+	// no dead band (GetCornerMinTurnDegrees).
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
 	float CornerMinTurnDegrees = 60.0f;
+
+	// THE MARGIN under the map's turn limit: the corner accepts turns down to (ClimbSurfaceMapMaxTurnPerCell - this). The map
+	// and the probe measure a crease in different places - the map's step from a cell just before it to a hit right at it, the
+	// probe from the hand row's end (up to half a cell before it) to its ray's hit (past it) - and on convex faces the normals
+	// turn away from the crease, so the probe reads a few degrees lower. Without a margin a crease just over the map's limit
+	// stopped the map and read just under it in the probe: neither climbed nor turned (two overlapping 3 m cylinders). Safe: the
+	// probe only runs where the map stopped, so a curve the map marches across never becomes a corner.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "45.0"))
+	float CornerTurnMapMargin = 10.0f;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
 	float CornerMaxTurnDegrees = 120.0f;

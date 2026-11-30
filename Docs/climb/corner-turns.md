@@ -29,13 +29,16 @@ arms       : end ≤ CapR + CornerInnerArmDistance (inner) / CornerOuterArmDista
 - **The arms are measured along the hand row,** from the body to the end, so a curve doesn't stretch them. A corner found beyond its arm isn't offered (debug: silver `inner corner 70 cm away (arm 54)`). On a [blocked stride](#blocked--turn)'s side there's no arm limit.
 - **Fallback:** with no map spot at the end (no hand row), the body's frame and hand row are used, with the arms from the body, as before.
 - The corner turn still takes the **old face** from the climb frame at the body when it starts: it's what a turn settled back to R0 returns to.
+- The probe also keeps face 1's normal and point at the corner (`OldWallNormalAtCorner` / `LocationAtCorner`) for the [predicted pins](#predicted-pins).
 
 **Hand row only.** The probe runs at **one height: the surface map's hand row** (its height along the wall from the capsule centre; `ClimbHandRowFallbackHeight` without a map). There's no separate height knob, so probe and climb always agree on where the hands are. *Why:* a valid climb only needs the hand row (the hand-purchase gate), so a valid turn doesn't need more either. The first version also probed the torso and required both heights to agree (notch rejection); that **failed every corner while hanging**, where both faces exist only up at the hands — the lower rays found nothing, the edge test read the void as "face ended", the wrap ray missed. It also covers the opposite case (old face braced, new face only has the hand band). Trade-off accepted: no multi-height notch rejection; the End-pose hand-row replay (below) still rejects a side face too small to climb.
 
 **Classification is the ray, not a later test.** From the hand row's end, at the hand row's height:
 - **Inner** — a side ray along face 1's `±WallRight` at the end, in front of the face. A hit facing back at us at a lean the body can climb (`IsClimbableLean`) = concave corner; any other hit = obstruction (also rules out an outer corner on that side).
 - **Outer** — edge test: a ray into face 1 just past the end; if the *same* face is still there (within `MaxClimbNormalDeviationDegrees`, 35°, of face 1 at the end), the hand row only ended at a hole: no corner. Otherwise a **wrap ray** (the mantle-down backward-ray trick turned 90°): start past the edge and `CornerOuterWrapDepth` *behind* the face plane, fire back toward the body; the hit at a climbable lean is the side face, normal pointing the way we were moving.
-- Turn angle `acos(N1·N2)` must sit in `[min(CornerMinTurnDegrees, ClimbSurfaceMapMaxTurnPerCell), CornerMaxTurnDegrees]` (50–120 with the defaults). The probe only runs where the map stopped at a sharp turn, so a turn the map won't march across is one the corner can take: no band where neither does (the old grid left 35–60° open).
+- Turn angle `acos(N1·N2)` must sit in `[min(CornerMinTurnDegrees, ClimbSurfaceMapMaxTurnPerCell − CornerTurnMapMargin), CornerMaxTurnDegrees]` (40–120 with the defaults; `GetCornerMinTurnDegrees`). The probe only runs where the map stopped at a sharp turn, so a turn the map won't march across must be one the corner can take: no band where neither does (the old grid left 35–60° open).
+  - **The margin** (`CornerTurnMapMargin`, 10°): the map and the probe measure a crease in different places. The map's step runs from a cell just before the crease to a hit right at it. The probe runs from the hand row's end (up to half a cell before) to its ray's hit (past it). On convex faces the normals turn away from the crease, so the probe reads a few degrees lower. Without the margin, a crease just over 50° stopped the map but read just under 50° in the probe, and was neither climbed nor turned. That happened on two overlapping 3 m cylinders, depending on where the body stood.
+  - It's safe: the probe never runs where the map marches on, so a curve can't become a corner this way.
 - A [blocked stride](#blocked--turn) toward a side searches that side's hand row up to `CornerBlockedMaxReach`, with no arm limit.
 
 **Corner frame — no edge scan.** The corner is the exact intersection line of the two planes (`FMath::IntersectPlanes2`), oriented up and slid to the character's height. Both poses are built off it, same formula for both types:
@@ -93,6 +96,44 @@ Exact at both ends, zero correction while the clip body is still (reach phases),
 **Hang state through the turn — freeze, don't latch.** The foot probes self-gate on `IsClimbing()`, so in the turn's own mode they reset `IsLowerBodyHanging()` to false → the AnimBP's smoothed hang alpha decayed mid-turn and re-rose on hand-off. A separate latched `IsCornerTurnLowerBodyHanging()` was the first fix, but two hang bools means two smoothed alphas that reset on every climb↔corner switch. Now `RefreshFootProbes` simply **returns early while corner-turning**, freezing the per-foot results and the gross hang at their pre-turn values (the probes can't run meaningfully mid-turn anyway: one target plane while the body straddles two, from swinging foot bones). So `IsLowerBodyHanging()` is the single hang source for climb **and** corner; `IsCornerTurnLowerBodyHanging()` remains only as an equivalent for existing AnimBP nodes. Corollary: the idle foot latch carries over the hand-off — a turn that *settles* onto the new face (stick released) keeps hanging feet hanging until the player moves, even if the new face has footholds.
 
 **Debug (`game.climbing.DebugDraw`) during the turn:** cyan Mid / green End targets, silver = where the *unwarped* clip would end each strike (the silver→target gap is the warp correction — tune `CornerInner/OuterEndOffset` and Mid to shrink it), yellow = current capsule target (magenta while holding at the rest).
+
+## Predicted pins
+
+**Motive.** The turn used to place hands and feet *reactively*. Each limb grabbed the nearest face from wherever its bone was when its stance curve crossed 0.5, then locked. At that moment a limb is often still mid-swing over the start face, and near a 60° crease either face passes the same-face test. So between two overlapping cylinders, all four limbs could end up on one. The turn's body path is a pure function of the playhead, so every hold can be predicted exactly, as in the climb walk. Each hold is carried in the **corner's** coordinates, not the character's: from the corner the clip was authored on to the real one.
+
+```
+clip corner = the walls the clip's start and end poses face (a capsule radius ahead), played from the live start
+real corner = the probe's crease: face 1 at the hand row's end, face 2 at the probe's hit
+each plant  → the clip's hold: its baked landing, placed by the UNWARPED clip at the plant time
+            → its face: the nearer FACE (a half-plane ending at the corner line), not the nearer plane
+            → (u, v, h): along that face from the line, along the line from the middle pose's height, off the face
+real hold   = C + L·v + A_face·u, line-traced into that face along its normal; only a hit on that face counts
+```
+
+![Top: the clip's own 90 degree corner, the middle pose on its bisector with a hand and a foot on each face, mapped onto the real 56 degree crease between curved faces, each hold keeping its face and distances. Bottom: at an outer corner a hold just round the edge reads nearer the start face's plane (13 cm vs 14) but is nearer the new face (19 cm to where the start face ends vs 14)](images/corner-pins-mapping.svg)
+
+- **Why the corner's coordinates.**
+  - The character's coordinates bake in the clip's 90° corner and its starting distance; the corner's don't.
+  - A wider or narrower corner turns each face about the line, and that face's holds turn with it.
+  - The middle hold gets exactly the clip's own split: one hand and one foot on each face.
+- **The clip's corner comes from the clip itself** (`SetupCornerTurnContactFrame`, as the turn starts). It's built from `ComputeCornerClipCapsule(0, t)`, the clip's own root path played from where you are. So a clip authored at 85°, or with its start pose not quite square to its wall, still maps.
+- **Face, not plane.** At an inner corner the two agree: holds sit in front of both faces. At an outer corner, a hold just round the edge sits behind the start face's plane and close to it, yet off that face (bottom row of the figure). The distance to a face is the hold's clearance if it lies out over the face; if it's short of the face, it's the distance to the corner line.
+- **Curved faces:** the rebuilt spot lies on the face's tangent plane at the crease. The trace lands it on the surface, which is about `u²/2R` behind.
+- **Once per plant:** both corners are fixed for the turn, so each hold is mapped and traced once, then cached.
+- **The rest works like the climb walk** (`ResolveCornerPinPredicted`):
+  - the weight is the corner clip's own stance curve at the playhead;
+  - each limb aims at the plant nearest the playhead (no wrap, so scrubbing back resolves to the earlier one);
+  - it approaches the hold and locks at `PredictiveLockStanceValue` if the hold is within reach, then releases when the stance ends;
+  - the target is followed in world space; it doesn't ride with the body.
+- **Holds the climb hands over** stay where they are until their stance lets go.
+- **Over a void:** a hand searches back toward its last grip; a foot stays unpinned and hangs.
+- **Fallback:** a clip or limb without baked holds keeps the reactive pins ([Limb IK](limb-ik.md#corner-turns-predicted-pins-reactive-fallback)). A baked clip that isn't root-locked logs a warning and stays reactive too.
+- **Setup:** bake each corner clip with `URogueClimbContactBaker`, with the same limb entries as the climb clips. Turn `bStampPhaseCurve` **off**: corner clips mustn't carry `ClimbPhase`. Force Root Lock stays on.
+  - The baker samples the pose with the clip's own root lock applied (`bIncorporateRootMotionIntoPose` off). AnimPose's default ignores the lock. That baked the root's travel and turn into every hold, the turn then applied them a second time, and holds drifted off by up to ~75 cm late in the clip.
+- **Debug** (`game.climbing.DebugDraw`):
+  - **As the turn starts (3 s):** an orange line for the clip's corner and a white line for the real crease, each with its two faces' away arrows. Logs: `[CornerTurn] predicted holds: the clip's corner turns 90 deg, the real one 56 deg`, then where the start, middle and end capsules sit against each corner.
+  - **Per plant (3 s):** an orange line from the clip's hold to its spot on the real face, then the trace (magenta = its face, silver = nothing there). Log, e.g. `[CornerTurn] LH plant 0.93s: clip hold off face1 +8 / face2 -20 cm -> face 1, u 20 v +80 h +8 -> trace: its face`.
+  - **Spheres:** cyan = approaching, green = locked. A line is logged on each lock and each fallback.
 
 ## Why writing a custom warping instead of using the built-in motion-warp?
 

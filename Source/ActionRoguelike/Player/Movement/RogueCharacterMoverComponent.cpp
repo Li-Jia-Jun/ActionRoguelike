@@ -1139,16 +1139,18 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 	}
 	else if (bCorner)
 	{
-		// Corner turn (REACTIVE - the corner clips carry no baked contacts): probe BOTH faces from each live limb and pin to
-		// the nearest valid hit, so a limb auto-selects the face it's actually on as the turn carries it old -> new (and the
-		// 4-limb straddle at the rest). The stance curves authored on the corner clip gate pin/release; weight = that curve.
+		// Corner turn. PREDICTED for every limb the corner clip has baked holds for (URogueClimbContactMetaData, and the contact
+		// frame set up as the turn began - SetupCornerTurnContactFrame): each plant's hold is mapped from the clip's own corner
+		// onto the real crease and traced onto its face, then approached, locked and released like the climb's
+		// (ResolveCornerPinPredicted). REACTIVE otherwise (an unbaked clip or limb): probe BOTH faces from the live limb and pin
+		// to the nearest valid hit; the stance curves authored on the corner clip gate pin/release; weight = that curve.
 		const FVector N1 = CornerTurn.OldWallNormal;
 		const FVector P1 = CornerTurn.OldWallLocation;
 		const FVector N2 = CornerTurn.NewWallNormal;
 		const FVector P2 = CornerTurn.NewWallLocation;
 		const FVector Center = Updated->GetComponentLocation();
 
-		// Corner pins are reactive and world-locked - nothing APPROACHES here. Clear a flag left over from the climb, or the
+		// Corner pins are world-fixed targets - nothing rides with the body here. Clear a flag left over from the climb, or the
 		// IK follow would carry that limb's target with the body and the reach leash would skip it.
 		for (FClimbLimbPin* Pin : AllPins)
 		{
@@ -1166,23 +1168,42 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 			return G2.bFound ? G2 : G1; // one found -> it; neither -> G1's default projection (a void target for the fallback)
 		};
 
-		const FVector LeftFootLoc  = Mesh ? Mesh->GetSocketLocation(LeftFootSocketName)  : Center;
-		const FVector RightFootLoc = Mesh ? Mesh->GetSocketLocation(RightFootSocketName) : Center;
-		const FVector LeftHandLoc  = Mesh ? Mesh->GetSocketLocation(LeftHandSocketName)  : Center;
-		const FVector RightHandLoc = Mesh ? Mesh->GetSocketLocation(RightHandSocketName) : Center;
-
-		const FClimbHandGrip LF = ProbeCorner(LeftFootLoc,  FootProbeRadius, FootProbeReach, FootProbeBackoff);
-		const FClimbHandGrip RF = ProbeCorner(RightFootLoc, FootProbeRadius, FootProbeReach, FootProbeBackoff);
-		const FClimbHandGrip LH = ProbeCorner(LeftHandLoc,  HandProbeRadius, HandProbeReach, HandProbeBackoff);
-		const FClimbHandGrip RH = ProbeCorner(RightHandLoc, HandProbeRadius, HandProbeReach, HandProbeBackoff);
-
 		// Reach leash first: a held pin the turn is carrying the body away from is dragged along its face, within reach.
 		LeashLimbTargetsWithinReach(Mesh, /*bPredictive*/ false);
 
-		ResolveLimbPin(LeftFootPin,  LeftFootStanceCurveName,  LF.bFound, LF.Location, LF.Normal, LF.Location, LF.Normal, /*bIsArm*/ false);
-		ResolveLimbPin(RightFootPin, RightFootStanceCurveName, RF.bFound, RF.Location, RF.Normal, RF.Location, RF.Normal, /*bIsArm*/ false);
-		ResolveLimbPin(LeftHandPin,  LeftHandStanceCurveName,  LH.bFound, LH.Location, LH.Normal, LH.Location, LH.Normal, /*bIsArm*/ true);
-		ResolveLimbPin(RightHandPin, RightHandStanceCurveName, RH.bFound, RH.Location, RH.Normal, RH.Location, RH.Normal, /*bIsArm*/ true);
+		struct FCornerLimb
+		{
+			FClimbLimbPin* Pin;
+			FName StanceCurve;
+			FName Socket;
+			float ProbeRadius;
+			float ProbeReach;
+			float ProbeBackoff;
+			bool bIsArm;
+		};
+		const FCornerLimb Limbs[RogueClimbLimb::Count] = {
+			{ &LeftFootPin,  LeftFootStanceCurveName,  LeftFootSocketName,  FootProbeRadius, FootProbeReach, FootProbeBackoff, false },
+			{ &RightFootPin, RightFootStanceCurveName, RightFootSocketName, FootProbeRadius, FootProbeReach, FootProbeBackoff, false },
+			{ &LeftHandPin,  LeftHandStanceCurveName,  LeftHandSocketName,  HandProbeRadius, HandProbeReach, HandProbeBackoff, true },
+			{ &RightHandPin, RightHandStanceCurveName, RightHandSocketName, HandProbeRadius, HandProbeReach, HandProbeBackoff, true },
+		};
+		for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
+		{
+			const FCornerLimb& CornerLimb = Limbs[Limb];
+			const FRogueClimbLimbContact* Contact = (CornerTurn.bContactFrameValid && CornerTurn.Animation)
+				? GetLimbContact(CornerTurn.Animation, CornerLimb.StanceCurve) : nullptr;
+			if (Contact && Contact->Plants.Num() > 0)
+			{
+				ResolveCornerPinPredicted(*CornerLimb.Pin, Limb, CornerLimb.StanceCurve, *Contact, CornerLimb.bIsArm);
+			}
+			else
+			{
+				const FVector FromLoc = Mesh ? Mesh->GetSocketLocation(CornerLimb.Socket) : Center;
+				const FClimbHandGrip Grip = ProbeCorner(FromLoc, CornerLimb.ProbeRadius, CornerLimb.ProbeReach, CornerLimb.ProbeBackoff);
+				ResolveLimbPin(*CornerLimb.Pin, CornerLimb.StanceCurve, Grip.bFound, Grip.Location, Grip.Normal, Grip.Location,
+					Grip.Normal, CornerLimb.bIsArm);
+			}
+		}
 
 		ResetIdleRetreat(); // a turn that settles with no input commits to idle only IdleRetreatDelaySeconds after it ends
 		LastDominantClimbClip.Reset();
@@ -2479,6 +2500,210 @@ void URogueCharacterMoverComponent::ResolveLimbPin(FClimbLimbPin& Pin, FName Sta
 		// GREEN = the pin HELD this tick (world-locked, correct); RED = it (re)acquired this tick.
 		const FColor PinColor = (bWasPinned && Pin.bPinned) ? FColor::Green : FColor::Red;
 		DrawDebugSphere(GetWorld(), Pin.Location, 6.0f, 10, PinColor, false, -1.0f, 0, 0.75f);
+	}
+#endif
+}
+
+FRogueCornerTurnState::FPredictedHold URogueCharacterMoverComponent::PredictCornerHold(int32 Limb, const FRogueClimbLimbPlant& Plant, bool bIsArm) const
+{
+	FRogueCornerTurnState::FPredictedHold Hold;
+	const FRogueCornerTurnState& State = CornerTurn;
+	const FRogueCornerTurnState::FCornerFrame& ClipCorner = State.ClipFrame;
+	const FRogueCornerTurnState::FCornerFrame& LiveCorner = State.LiveFrame;
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return Hold;
+	}
+	static const TCHAR* LimbNames[RogueClimbLimb::Count] = { TEXT("LF"), TEXT("RF"), TEXT("LH"), TEXT("RH") };
+	const TCHAR* LimbName = (Limb >= 0 && Limb < RogueClimbLimb::Count) ? LimbNames[Limb] : TEXT("?");
+
+	// WHERE THE CLIP HOLDS: its baked (root-relative) landing on the mesh, the mesh on the capsule, the capsule where the
+	// UNWARPED clip has it at the plant time - played from the live start, so in the clip's own corner.
+	const FTransform ClipCapsule = ComputeCornerClipCapsule(0, Plant.PlantTime);
+	const FVector ClipHold = (State.MeshRelative * ClipCapsule).TransformPosition(Plant.Landing.GetLocation());
+
+	// ITS FACE: the clip face it lies nearer - the FACE, a half-plane that ends at the corner line, not its whole plane: at an
+	// outer corner a hold just round the edge sits behind the start face's plane and close to it, yet off that face (it was
+	// pinned to the edge itself). Out on a face, the distance is its clearance; short of the line, it's the distance to the line.
+	// ITS PLACE on that face, from the clip's corner line: along the face away from the line (u), along the line from the
+	// middle pose's height (v), off the face (h).
+	const FVector Rel = ClipHold - ClipCorner.Point;
+	auto DistanceToFace = [&Rel, &ClipCorner](int32 F)
+	{
+		const double Along = FVector::DotProduct(Rel, ClipCorner.Away[F]);
+		const double Off = FVector::DotProduct(Rel, ClipCorner.Normal[F]);
+		return (Along >= 0.0) ? FMath::Abs(Off) : FMath::Sqrt(Along * Along + Off * Off);
+	};
+	const int32 Face = (DistanceToFace(0) <= DistanceToFace(1)) ? 0 : 1;
+	const double U = FMath::Max(0.0, FVector::DotProduct(Rel, ClipCorner.Away[Face]));
+	const double V = FVector::DotProduct(Rel, ClipCorner.Dir);
+	const double H = FVector::DotProduct(Rel, ClipCorner.Normal[Face]);
+
+	// REBUILT ON THE REAL CORNER: the same face, the same u and v from the real crease - a wider or narrower corner turns each
+	// face about the line, and its holds turn with it - then traced into that face along its normal at the crease (on a
+	// curved face the surface sits behind its tangent plane there by ~u^2 / 2R). Only a hit on THAT face counts: near a crease
+	// the usual same-face test (dot > 0.3) passes either face.
+	const FVector N = LiveCorner.Normal[Face];
+	const FVector OtherN = LiveCorner.Normal[1 - Face];
+	const FVector PlaneSpot = LiveCorner.Point + LiveCorner.Dir * V + LiveCorner.Away[Face] * U;
+	Hold.Face = Face;
+	Hold.PlaneSpot = PlaneSpot;
+	Hold.Location = PlaneSpot;
+	Hold.Normal = N;
+
+	const float Backoff = bIsArm ? HandProbeBackoff : FootProbeBackoff;
+	const float Reach = bIsArm ? HandProbeReach : FootProbeReach;
+	const FVector TraceStart = PlaneSpot + N * (FMath::Max(H, 0.0) + Backoff);
+	const FVector TraceEnd = PlaneSpot - N * Reach;
+	FHitResult Hit;
+	FString TraceResult = TEXT("nothing");
+	if (World->LineTraceSingleByChannel(Hit, TraceStart, TraceEnd, ECC_WorldStatic, ClimbQueryParams))
+	{
+		const FVector HitNormal = Hit.ImpactNormal.GetSafeNormal();
+		const double OwnDot = FVector::DotProduct(HitNormal, N);
+		const double OtherDot = FVector::DotProduct(HitNormal, OtherN);
+		if (Hit.bStartPenetrating)
+		{
+			TraceResult = TEXT("started inside geometry");
+		}
+		else if (IsTouchableSurface(HitNormal) && OwnDot > OtherDot)
+		{
+			Hold.bFound = true;
+			Hold.Location = Hit.ImpactPoint;
+			Hold.Normal = HitNormal;
+			TraceResult = FString::Printf(TEXT("its face, %.0f cm in from the plane spot"), FVector::DotProduct(PlaneSpot - Hit.ImpactPoint, N));
+		}
+		else
+		{
+			TraceResult = FString::Printf(TEXT("REJECTED (n.own %.2f, n.other %.2f)"), OwnDot, OtherDot);
+		}
+	}
+	if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+	{
+		// Where the clip holds relative to its own corner, and where that lands on the real one.
+		UE_LOG(LogTemp, Log, TEXT("[CornerTurn] %s plant %.2fs: clip hold off face1 %+.0f / face2 %+.0f cm -> face %d, u %.0f v %+.0f h %+.0f -> trace: %s"),
+			LimbName, Plant.PlantTime, FVector::DotProduct(Rel, ClipCorner.Normal[0]), FVector::DotProduct(Rel, ClipCorner.Normal[1]),
+			Face + 1, U, V, H, *TraceResult);
+	}
+
+#if ENABLE_DRAW_DEBUG
+	if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+	{
+		// Resolved once per plant, so kept 3 s: ORANGE = the clip's hold -> its spot on the real face's plane; the trace into
+		// that face, MAGENTA = it found its face, SILVER = nothing of that face there.
+		DrawDebugLine(World, ClipHold, PlaneSpot, FColor::Orange, false, 3.0f, 0, 0.5f);
+		DrawDebugLine(World, TraceStart, Hold.bFound ? Hold.Location : TraceEnd, Hold.bFound ? FColor::Magenta : FColor::Silver, false, 3.0f, 0, 1.0f);
+	}
+#endif
+	return Hold;
+}
+
+void URogueCharacterMoverComponent::ResolveCornerPinPredicted(FClimbLimbPin& Pin, int32 Limb, FName StanceCurveName,
+	const FRogueClimbLimbContact& Contact, bool bIsArm)
+{
+	const UAnimSequence* Clip = CornerTurn.Animation;
+	const double Playhead = CornerTurn.Playhead;
+	const float Dt = LastPreSimDeltaSeconds;
+	const float WeightSpeed = GetLimbIKFollowSpeed();
+
+	// WEIGHT: the corner clip's OWN stance curve at the playhead - not the blended pose (entering the turn, the AnimBP is still
+	// crossfading from the climb). Out of a stance, the limb swings with the clip.
+	const float W = Clip ? EvaluateClipCurve(*Clip, StanceCurveName, Playhead) : 0.0f;
+	if (W <= FootPlantIdleInputDeadzone)
+	{
+		Pin.bPinned = false;
+		Pin.bApproaching = false;
+		Pin.Weight = 0.0f;
+		return;
+	}
+
+	// HOLD: world-locked until the stance ends - including a hold the climb handed over (the turn starts from the climb's grips:
+	// they stay where they are until their stance lets go). The reach leash, run just before, keeps it in reach.
+	if (!Pin.bPinned)
+	{
+		// The plant nearest the playhead in time - the clip doesn't loop (no wrap), and scrubbing back resolves to the earlier one.
+		const FRogueClimbLimbPlant* Plant = Contact.FindNearestPlant(static_cast<float>(Playhead), /*Period*/ 0.0f);
+		if (!Plant)
+		{
+			Pin.Weight = 0.0f;
+			return;
+		}
+		const int32 PlantIndex = static_cast<int32>(Plant - Contact.Plants.GetData());
+		FRogueCornerTurnState::FPredictedHold& Hold = CornerTurn.Predicted[Limb];
+		const bool bNewHold = Hold.Plant != PlantIndex;
+		if (bNewHold)
+		{
+			// Mapped and traced once per plant: both corners are fixed for the turn, so its hold is a fixed world point.
+			Hold = PredictCornerHold(Limb, *Plant, bIsArm);
+			Hold.Plant = PlantIndex;
+		}
+
+		if (Hold.bFound)
+		{
+			// APPROACH (followed in world - the target doesn't ride with the body), then LOCK at full contact - only a hold the
+			// limb can reach, as in the climb.
+			Pin.Location = Hold.Location;
+			Pin.Normal = Hold.Normal;
+			bool bInReach = true;
+			if (const USkeletalMeshComponent* Mesh = CacheOwnerCharacter ? CacheOwnerCharacter->GetMesh() : nullptr)
+			{
+				const FName RootBone = GetLimbRootBoneName(Limb);
+				const float LimbReach = GetLimbReachLength(Mesh, Limb);
+				if (LimbReach > KINDA_SMALL_NUMBER && Mesh->GetBoneIndex(RootBone) != INDEX_NONE)
+				{
+					const FVector IKTarget = Pin.Location + Pin.Normal.GetSafeNormal() * LimbPinSurfaceOffset;
+					bInReach = FVector::DistSquared(Mesh->GetBoneLocation(RootBone), IKTarget) <= FMath::Square(LimbReach);
+				}
+			}
+			if (W >= PredictiveLockStanceValue && bInReach)
+			{
+				Pin.bPinned = true;
+				Pin.LeashPlantDistance = -1.0f; // the leash measures the new hold's distance
+				Pin.bHasLastPin = true;
+				Pin.LastPinLocation = Pin.Location;
+				Pin.LastPinNormal = Pin.Normal;
+				if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+				{
+					UE_LOG(LogTemp, Log, TEXT("[CornerTurn] limb %d locks on face %d at %.2fs"), Limb, Hold.Face + 1, Playhead);
+				}
+			}
+		}
+		else
+		{
+			if (bNewHold && CVarClimbingDebugDrawing.GetValueOnGameThread())
+			{
+				UE_LOG(LogTemp, Log, TEXT("[CornerTurn] limb %d: no hold on face %d at %.2fs - %s"), Limb, Hold.Face + 1, Playhead,
+					(bIsArm && Pin.bHasLastPin) ? TEXT("back toward its last grip") : TEXT("unpinned"));
+			}
+			// Nothing of its face there (a void, a face too short): a hand searches back toward its last grip, like the climb's
+			// arms over a void; a foot stays unpinned and hangs.
+			FVector FallbackLocation;
+			FVector FallbackNormal;
+			if (bIsArm && Pin.bHasLastPin
+				&& FindHandFallbackGrip(Hold.PlaneSpot, Pin.LastPinLocation, CornerTurn.LiveFrame.Normal[Hold.Face], FallbackLocation, FallbackNormal))
+			{
+				Pin.bPinned = true;
+				Pin.Location = FallbackLocation;
+				Pin.Normal = FallbackNormal;
+				Pin.LeashPlantDistance = -1.0f;
+			}
+			else
+			{
+				Pin.Weight = 0.0f;
+				return;
+			}
+		}
+	}
+
+	// Weight eases toward the stance curve (a jump - entering the turn mid-ramp - eases in instead of snapping).
+	Pin.Weight = (WeightSpeed > 0.0f && Dt > 0.0f) ? FMath::FInterpTo(Pin.Weight, W, Dt, WeightSpeed) : W;
+
+#if ENABLE_DRAW_DEBUG
+	if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
+	{
+		// CYAN = approaching its predicted hold, GREEN = locked/held - as in the climb.
+		DrawDebugSphere(GetWorld(), Pin.Location, 6.0f, 10, Pin.bPinned ? FColor::Green : FColor::Cyan, false, -1.0f, 0, 0.75f);
 	}
 #endif
 }
@@ -4184,7 +4409,7 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, d
 	float WrapBack = 0.0f;    // how far the wrap ray comes back short of Origin
 	if (bFromRowEnd)
 	{
-		const float MinTurnForRay = FMath::Clamp(FMath::Min(CornerMinTurnDegrees, ClimbSurfaceMapMaxTurnPerCell), 20.0f, 89.0f);
+		const float MinTurnForRay = FMath::Clamp(GetCornerMinTurnDegrees(), 20.0f, 89.0f);
 		Origin = P1 + N1 * CapR;
 		InnerStart = Origin - SideDir * CapR;
 		InnerReach = CapR + static_cast<float>(HalfCell) + CapR / FMath::Tan(FMath::DegreesToRadians(MinTurnForRay)) + 10.0f;
@@ -4307,14 +4532,16 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, d
 	Result.Type = Type;
 	Result.NewWallNormal = N2;
 	Result.NewWallLocation = P2;
+	Result.OldWallNormalAtCorner = N1;
+	Result.OldWallLocationAtCorner = P1;
 	Result.TurnDegrees = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(N1, N2), -1.0f, 1.0f)));
 
 	// --- Stage 2: the corner frame ---
 	// The corner is the exact intersection line of the two planes (no edge scan needed). Orient it upward and slide it to
 	// the character's height, so the turn happens where we are.
-	// The min is the lower of CornerMinTurnDegrees and the map's turn limit: this only runs where the map stopped at a sharp
-	// turn, so a turn the map won't march across must be one the corner can take - no band where neither does.
-	const float MinTurnDegrees = FMath::Min(CornerMinTurnDegrees, ClimbSurfaceMapMaxTurnPerCell);
+	// The min sits under the map's turn limit (GetCornerMinTurnDegrees): this only runs where the map stopped at a sharp turn,
+	// so a turn the map won't march across must be one the corner can take - no band where neither does.
+	const float MinTurnDegrees = GetCornerMinTurnDegrees();
 	FVector LinePoint, LineDir;
 	if (Result.TurnDegrees < MinTurnDegrees || Result.TurnDegrees > CornerMaxTurnDegrees
 		|| !FMath::IntersectPlanes2(LinePoint, LineDir, FPlane(P1, N1), FPlane(P2, N2)))
@@ -4419,6 +4646,13 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, d
 	return Result;
 }
 
+float URogueCharacterMoverComponent::GetCornerMinTurnDegrees() const
+{
+	// Under the map's turn limit by a margin: the probe reads a crease a few degrees lower than the map's step does (it measures
+	// a little farther from it on both faces), so a crease just over the limit must still read as a corner.
+	return FMath::Max(0.0f, FMath::Min(CornerMinTurnDegrees, ClimbSurfaceMapMaxTurnPerCell - CornerTurnMapMargin));
+}
+
 UAnimSequence* URogueCharacterMoverComponent::GetCornerTurnAnimationFor(ERogueClimbCornerType Type, bool bRight) const
 {
 	switch (Type)
@@ -4495,7 +4729,145 @@ bool URogueCharacterMoverComponent::BeginCornerTurn(bool bRight)
 		CornerTurn.StrikeClipAngle[Strike] = CornerTurn.StrikeStart[Strike].GetRotation().AngularDistance(CornerTurn.StrikeClipEnd[Strike].GetRotation());
 	}
 
+	// The pins: predicted from the clip's baked holds where it has them (mapped from the clip's own corner onto the real one).
+	SetupCornerTurnContactFrame(Corner);
+
 	return true;
+}
+
+void URogueCharacterMoverComponent::SetupCornerTurnContactFrame(const FClimbCornerProbeResult& Corner)
+{
+	FRogueCornerTurnState& State = CornerTurn;
+	State.bContactFrameValid = false;
+	for (FRogueCornerTurnState::FPredictedHold& Hold : State.Predicted)
+	{
+		Hold = FRogueCornerTurnState::FPredictedHold();
+	}
+	const UAnimSequence* Clip = State.Animation;
+	if (!Clip)
+	{
+		return;
+	}
+
+	// Only a clip with baked holds predicts; the rest keep the reactive pins.
+	bool bAnyHolds = false;
+	for (const FName Stance : { LeftFootStanceCurveName, RightFootStanceCurveName, LeftHandStanceCurveName, RightHandStanceCurveName })
+	{
+		const FRogueClimbLimbContact* Contact = GetLimbContact(Clip, Stance);
+		bAnyHolds |= Contact && Contact->Plants.Num() > 0;
+	}
+	if (!bAnyHolds)
+	{
+		return;
+	}
+	// The baker samples with the root as the clip plays it: root-locked, its holds are root-relative - what the runtime
+	// places on the capsule. Without the lock they'd carry the root's travel and land off by it.
+	if (!Clip->bForceRootLock)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[CornerTurn] '%s' has baked holds but Force Root Lock is off - its holds include the root's travel; using the reactive pins. Turn Force Root Lock on (the corner turn needs it anyway) and re-apply the contact baker."),
+			*GetNameSafe(Clip));
+		return;
+	}
+
+	float CapR = 0.0f;
+	float CapHH = 0.0f;
+	GetClimbCapsuleSize(CapR, CapHH);
+	const FVector Up = GetUpDirection();
+	const bool bInner = State.Type == ERogueClimbCornerType::Inner;
+
+	// A face's in-face direction away from the line: inner, each face runs out IN FRONT of the other (+its normal); outer,
+	// round BEHIND it.
+	auto AwayFrom = [bInner](const FVector& Dir, const FVector& Normal, const FVector& OtherNormal)
+	{
+		FVector Away = FVector::CrossProduct(Dir, Normal).GetSafeNormal();
+		const FVector Extent = bInner ? OtherNormal : -OtherNormal;
+		if (FVector::DotProduct(Away, Extent) < 0.0)
+		{
+			Away = -Away;
+		}
+		return Away;
+	};
+
+	// --- THE CLIP'S CORNER: played from the live start (the unwarped clip), the walls its start and end poses face - the climb
+	// faces into the wall (the capsule's forward = -normal) a capsule radius off it - and where they meet. Built from the clip
+	// itself, so a clip authored at 85 deg, or a start pose not square to its wall, still maps exactly.
+	const FTransform ClipStart = ComputeCornerClipCapsule(0, State.RestTimes[0]);
+	const FTransform ClipMid = ComputeCornerClipCapsule(0, State.RestTimes[1]);
+	const FTransform ClipEnd = ComputeCornerClipCapsule(0, State.RestTimes[2]);
+	const FVector ClipN0 = -ClipStart.GetRotation().GetForwardVector();
+	const FVector ClipN1 = -ClipEnd.GetRotation().GetForwardVector();
+	const FVector ClipP0 = ClipStart.GetLocation() - ClipN0 * CapR;
+	const FVector ClipP1 = ClipEnd.GetLocation() - ClipN1 * CapR;
+	const float ClipTurn = static_cast<float>(FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(ClipN0, ClipN1), -1.0, 1.0))));
+	FVector ClipLinePoint;
+	FVector ClipLineDir;
+	if (ClipTurn < 20.0f || ClipTurn > 160.0f
+		|| !FMath::IntersectPlanes2(ClipLinePoint, ClipLineDir, FPlane(ClipP0, ClipN0), FPlane(ClipP1, ClipN1)))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[CornerTurn] '%s': its start and end poses turn %.0f deg - no corner to map holds from; using the reactive pins."),
+			*GetNameSafe(Clip), ClipTurn);
+		return;
+	}
+	ClipLineDir = ClipLineDir.GetSafeNormal();
+	if (FVector::DotProduct(ClipLineDir, Up) < 0.0)
+	{
+		ClipLineDir = -ClipLineDir;
+	}
+	FRogueCornerTurnState::FCornerFrame& ClipFrame = State.ClipFrame;
+	ClipFrame.Dir = ClipLineDir;
+	ClipFrame.Point = ClipLinePoint + ClipLineDir * FVector::DotProduct(ClipMid.GetLocation() - ClipLinePoint, ClipLineDir);
+	ClipFrame.Normal[0] = ClipN0;
+	ClipFrame.Normal[1] = ClipN1;
+	ClipFrame.Away[0] = AwayFrom(ClipLineDir, ClipN0, ClipN1);
+	ClipFrame.Away[1] = AwayFrom(ClipLineDir, ClipN1, ClipN0);
+
+	// --- THE LIVE CORNER: the probe's crease - face 1 where the hand row ends, face 2 at the ray's hit - its point at the
+	// middle pose's height (the middle pose sits on the crease's bisector there).
+	const FVector LiveDir = Corner.CornerDirection.GetSafeNormal();
+	const FVector LiveN0 = (!Corner.OldWallNormalAtCorner.IsNearlyZero() ? Corner.OldWallNormalAtCorner : State.OldWallNormal).GetSafeNormal();
+	const FVector LiveN1 = Corner.NewWallNormal.GetSafeNormal();
+	if (LiveDir.IsZero() || LiveN0.IsZero() || LiveN1.IsZero())
+	{
+		return;
+	}
+	FRogueCornerTurnState::FCornerFrame& LiveFrame = State.LiveFrame;
+	LiveFrame.Dir = LiveDir;
+	LiveFrame.Point = Corner.CornerPoint + LiveDir * FVector::DotProduct(Corner.MidTransform.GetLocation() - Corner.CornerPoint, LiveDir);
+	LiveFrame.Normal[0] = LiveN0;
+	LiveFrame.Normal[1] = LiveN1;
+	LiveFrame.Away[0] = AwayFrom(LiveDir, LiveN0, LiveN1);
+	LiveFrame.Away[1] = AwayFrom(LiveDir, LiveN1, LiveN0);
+	State.bContactFrameValid = true;
+
+#if ENABLE_DRAW_DEBUG
+	if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
+	{
+		// The two corners for 3 s: ORANGE = the clip's own (played from here), WHITE = the real crease; each face's away direction.
+		const float LiveTurn = static_cast<float>(FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(LiveN0, LiveN1), -1.0, 1.0))));
+		UE_LOG(LogTemp, Log, TEXT("[CornerTurn] predicted holds: the clip's corner turns %.0f deg, the real one %.0f deg"), ClipTurn, LiveTurn);
+		auto CornerReport = [](const FRogueCornerTurnState::FCornerFrame& Frame, const FVector& Capsule)
+		{
+			const FVector Rel = Capsule - Frame.Point;
+			return FString::Printf(TEXT("off face1 %+.0f / face2 %+.0f, along face1 %+.0f / face2 %+.0f"),
+				FVector::DotProduct(Rel, Frame.Normal[0]), FVector::DotProduct(Rel, Frame.Normal[1]),
+				FVector::DotProduct(Rel, Frame.Away[0]), FVector::DotProduct(Rel, Frame.Away[1]));
+		};
+		UE_LOG(LogTemp, Log, TEXT("[CornerTurn]   clip corner: start capsule %s | middle %s | end %s"),
+			*CornerReport(ClipFrame, ClipStart.GetLocation()), *CornerReport(ClipFrame, ClipMid.GetLocation()), *CornerReport(ClipFrame, ClipEnd.GetLocation()));
+		UE_LOG(LogTemp, Log, TEXT("[CornerTurn]   real corner: start capsule %s | middle target %s | end target %s"),
+			*CornerReport(LiveFrame, State.StrikeStart[0].GetLocation()), *CornerReport(LiveFrame, Corner.MidTransform.GetLocation()),
+			*CornerReport(LiveFrame, Corner.EndTransform.GetLocation()));
+		for (const FRogueCornerTurnState::FCornerFrame* Frame : { &ClipFrame, &LiveFrame })
+		{
+			const FColor Color = (Frame == &ClipFrame) ? FColor::Orange : FColor::White;
+			DrawDebugLine(GetWorld(), Frame->Point - Frame->Dir * 100.0f, Frame->Point + Frame->Dir * 100.0f, Color, false, 3.0f, 0, 1.5f);
+			for (int32 Face = 0; Face < 2; ++Face)
+			{
+				DrawDebugDirectionalArrow(GetWorld(), Frame->Point, Frame->Point + Frame->Away[Face] * 40.0f, 6.0f, Color, false, 3.0f, 0, 1.0f);
+			}
+		}
+	}
+#endif
 }
 
 FTransform URogueCharacterMoverComponent::ComputeCornerClipCapsule(int32 Strike, double Time) const

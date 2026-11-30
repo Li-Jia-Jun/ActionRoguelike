@@ -79,3 +79,6 @@ DerivedDataCache/*
 
 # VS plugin
 Plugins/VisualStudioTools
+
+# Maps
+Content/SoStylized/*
