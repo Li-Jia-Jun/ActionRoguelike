@@ -292,6 +292,15 @@ struct FClimbSurfaceMap
 	bool IsOnSurface(const FVector2D& UV) const;
 
 	/**
+	 * The surface's normal at (s, t) from its SHAPE: the cross product of the map's points one cell above / below and one cell
+	 * to either side - not the normal of the triangle the trace hit. A faceted mesh (a 32-sided cylinder) reports one flat
+	 * face's normal per trace, so a normal read under a point stays put across a facet and jumps at its edge; the points slide
+	 * continuously over the facets, so this turns smoothly (on a circle the chord's perpendicular is the true radial direction),
+	 * and on a flat wall it is the face's normal. Averages the surface over about a cell. False without the neighbours' points.
+	 */
+	bool SampleShapeNormal(const FVector2D& UV, FVector& OutNormal) const;
+
+	/**
 	 * The surface spot for (s, t): (s, t) itself when it's on the surface (OutDistance 0); otherwise the nearest on-surface
 	 * spot within SnapRadius (a ring of directions, then refined) and its distance. False when there's none - over a void.
 	 */

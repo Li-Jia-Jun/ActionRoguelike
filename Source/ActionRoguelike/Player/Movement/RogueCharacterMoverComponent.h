@@ -435,6 +435,11 @@ public:
 	bool ShouldAlignToClimbSurface() const { return bAlignToClimbSurface; }
 	FVector GetClimbDominantSurfaceLocation() const { return ClimbDominantSurfaceLocationCache; }
 
+	// THE CLIMB'S DISTANCE FROM THE WALL: how far the capsule centre is held off the climb frame's plane (ClimbWallStandoff;
+	// 0 = the walking capsule radius). Every place the climb puts the body against a wall uses it - the climb mode's contact,
+	// the grab, the entry, the stride check, the corner turn's poses, the mantle down's hang.
+	float GetClimbStandoff() const;
+
 	/**
 	 * The climb's MOVE BASIS along the surface: the surface's up and right where the body is heading - ClimbMoveLookahead cm
 	 * along the surface from the body, in the stick's direction (StickUpRight: X = up the wall, Y = right) - the climb frame's
@@ -736,6 +741,10 @@ protected:
 	// ClimbStrideMaxTurnDegrees) - once per hand swing (re-checked as a hand lifts off its hold - its stance curve drops below
 	// PredictiveLockStanceValue - when the direction changes, and from idle). Sets bClimbMoveBlocked.
 	void RefreshClimbStrideCheck(const FMoverInputCmdContext& InputCmd);
+
+	// Debug (game.climbing.DebugShake): one log line per tick with the body's move and turn in the climb frame, the frame's
+	// own change, the standoff error, the clip's speed, the stick and the stride check - to find what jitters.
+	void LogClimbShake(const FMoverInputCmdContext& InputCmd);
 	// One check of the stride StickUpRight asks for, on Clip (the clip that stick plays) from PhaseTime (seconds into it).
 	// LeadHand = the hand lifting off now (its stance curve name): only its next hold counts, and the body where it'll be when
 	// that hand plants. NAME_None (from idle, a turn) = either hand's next hold, the body at the farther one.
@@ -753,8 +762,18 @@ protected:
 	// the map won't march - a corner), up to MaxDistance. 0 without a hand row.
 	double GetClimbHandRowRunLength(float Side, double MaxDistance) const;
 
-	// The capsule's radius / half height (the climb's defaults without a capsule).
+	// THE CLIMB'S COLLISION SIZE: the capsule as it is in any climb mode - the walking half height and ClimbCapsuleRadius (the
+	// walking radius when that's 0). What the climb's fit tests use.
 	void GetClimbCapsuleSize(float& OutRadius, float& OutHalfHeight) const;
+
+	// THE WALKING SIZE: the capsule as authored on the character (cached at BeginPlay, before any climb shrinks it) - for fits
+	// that end standing (the mantle up's landing) and probes measured from a standing body (the mantle probes).
+	void GetWalkingCapsuleSize(float& OutRadius, float& OutHalfHeight) const;
+
+	// Pre-sim: in any climb mode the capsule takes the climb radius (shrinking never collides); out of them it grows back to
+	// the walking radius - only where the walking capsule fits (letting go, it may still be up against the wall).
+	void RefreshClimbCapsuleSize();
+	void CacheWalkingCapsuleSize();
 
 	// The seed rows' heights from the capsule centre along its up (cm): the average of ClimbIdleClip's two baked hand holds /
 	// foot holds; the fallback heights without contact data. Pose-independent (rigid with the body). True = from the idle clip.
@@ -995,11 +1014,26 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "90.0"))
 	float ClimbSurfaceCeilingDegrees = 80.0f;
 
-	// FIT TOLERANCE, shared by every climb capsule fit (the grab, the stride check, the corner turn's poses, the mantle up's
-	// landing, the mantle down's corridor): the test capsule shrinks by this (cm), so resting one radius off a face, or a minor
-	// penetration the move resolves on its own, still fits. The real capsule keeps its size.
+	// FIT TOLERANCE for the climb's capsule fits (the grab, the stride check, the mantle up's landing, the mantle down's
+	// corridor): the test capsule shrinks by this (cm), so a minor penetration the move resolves on its own still fits. The real
+	// capsule keeps its size. With a climb capsule thinner than the standoff (ClimbCapsuleRadius < ClimbWallStandoff) the body
+	// already sits clear of a flat wall, so this can be small. (The corner turn's poses test the real capsule instead.)
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float ClimbFitSkin = 3.0f;
+
+	// THE STANDOFF: how far the capsule centre is held off the wall while climbing (cm) - where the climb clips have the wall
+	// (their hands and feet land there). 0 = the walking capsule radius (the body just touching). Used everywhere the climb
+	// places the body against a wall (GetClimbStandoff). Keep it >= ClimbCapsuleRadius, or the collision capsule is held inside
+	// the wall.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float ClimbWallStandoff = 0.0f;
+
+	// THE CLIMB CAPSULE: the capsule's radius while in any climb mode (cm) - about the torso, not the walking body's swinging
+	// arms. Smaller than the standoff, it sits clear of a flat wall (no grinding, no snagging after a corner turn). It grows back
+	// to the walking radius once out of the climb, where that fits. Projectiles hit the mesh's physics asset, not the capsule,
+	// so this doesn't change what can hit the climber. 0 = keep the walking radius.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float ClimbCapsuleRadius = 25.0f;
 
 	// STRIDE CHECK: the most the frame may turn between the body now and the stride's destination (degrees; 0 = off, the
 	// default). Off because the map already draws the line: a bend it marches across is climbed, one it stops at is a corner.
@@ -1341,6 +1375,15 @@ protected:
 	// for faceted meshes - and every bit of it is lag on a curve (the grid's plane ran at 10).
 	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap|Frame", meta = (ClampMin = "0.0"))
 	float ClimbFrameNormalSmoothingSpeed = 20.0f;
+
+	// NORMALS FROM THE SURFACE'S SHAPE (FClimbSurfaceMap::SampleShapeNormal) for the climb frame (the strip - and so the stride
+	// check's destination frame) and the move direction: the cross product of the map's neighbouring points, instead of the
+	// normal of the triangle each trace hit. On a faceted mesh (UE's cylinder has 32 sides: 11.25 deg each) the traced normal
+	// stays put across a facet and jumps at its edge - the frame stepped, flipped back and forth at each edge for a few ticks,
+	// and the body, the map and the limbs shook. Shape normals turn smoothly; on a flat wall they're the face's normal. Holds
+	// and pins keep the traced normal (the real contact). Off = the traced normals.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap|Frame")
+	bool bClimbFrameShapeNormals = true;
 
 	// MOVE DIRECTION along the surface: the body moves along the surface's tangent this far ahead of it in the stick's direction
 	// (cm along the surface). 0 = the tangent right at the body: follows a smooth curve exactly (the standoff fixes the tiny
@@ -1872,10 +1915,6 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
 	float CornerMaxTurnDegrees = 120.0f;
 
-	// Gap from a face to the capsule centre in the Mid/End poses. 0 = auto (capsule radius, body just touching) - the same
-	// rule as the climb mode's ClimbWallStandoff, so the End pose matches what Climbing will hold.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float CornerWallStandoff = 0.0f;
 
 	// How far along the NEW face, away from the corner line, the End pose sits (capsule centre). Tune per type until the
 	// clip's own root travel lands close to it (the warp should correct, not create, the motion). Inner must exceed the
@@ -2072,6 +2111,20 @@ protected:
 	// Duration (s) of the current pre-sim step, derived from consecutive LastPreSimTimeMs (clamped); feeds the limb-IK weight
 	// smoothing + target spring and the ClimbDistance speed.
 	float LastPreSimDeltaSeconds = 0.0f;
+
+	// The capsule's authored (walking) size, UNSCALED - cached before any climb shrinks it (CacheWalkingCapsuleSize).
+	bool bWalkingCapsuleCached = false;
+	float WalkingCapsuleRadius = 0.0f;
+	float WalkingCapsuleHalfHeight = 0.0f;
+	// Out of the climb with the walking capsule not fitting yet (logged once per wait).
+	bool bClimbCapsuleRestoreBlocked = false;
+
+	// LogClimbShake's last tick.
+	bool bShakeLastValid = false;
+	FVector ShakeLastLocation = FVector::ZeroVector;
+	FQuat ShakeLastRotation = FQuat::Identity;
+	FVector ShakeLastFrameNormal = FVector::ZeroVector;
+	FVector ShakeLastFramePoint = FVector::ZeroVector;
 
 	// Idle-retreat sequencer state. IdleRetreatArmSimTimeMs = the last tick we were NOT idle-climbing (moving, corner turning,
 	// off the wall), so committed idle = IdleRetreatDelaySeconds past it. The plan is built once per idle (bIdleRetreatPlanned)

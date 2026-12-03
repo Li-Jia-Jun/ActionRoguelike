@@ -6,7 +6,7 @@ Turning around inner (concave) and outer (convex) corners: the probe that finds 
 
 Detection + the two turn transforms, published per side (`LeftCorner`/`RightCorner`, `GetClimbCorner(bRight)`), mode-agnostic so either turn design can consume it. `RefreshCornerProbes` runs both sides every pre-sim tick while climbing (stick-independent, like the mantle-down affordance).
 
-**The map draws the line.** A side is probed only where the [surface map](surface-warp.md)'s hand row **ends** within the arms (`GetClimbHandRowRunLength`, searched to `max(CornerOuterArmDistance, CapR + CornerInnerArmDistance)`). The row ends at an edge, or at a turn sharper than `ClimbSurfaceMapMaxTurnPerCell`. A side whose hand row runs on is a surface the climb follows (a cylinder's curve), not a corner. *Why:* climbing sideways round a thin cylinder used to trigger the corner turn.
+**The map draws the line.** A side is probed only where the [surface map](surface-warp.md)'s hand row **ends** within the arms (`GetClimbHandRowRunLength`, searched to `max(CornerOuterArmDistance, standoff + CornerInnerArmDistance)`). The row ends at an edge, or at a turn sharper than `ClimbSurfaceMapMaxTurnPerCell`. A side whose hand row runs on is a surface the climb follows (a cylinder's curve), not a corner. *Why:* climbing sideways round a thin cylinder used to trigger the corner turn.
 
 ### Probing from the hand row's end
 
@@ -15,17 +15,17 @@ Detection + the two turn transforms, published per side (`LeftCorner`/`RightCorn
 ```
 end        = GetClimbHandRowRunLength(side, search)       the last on-surface spot along the hand row
 N1, P1     = the map's normal and point at the end          face 1 at the corner
-origin     = P1 + N1·CapR                                   at the hand row's height
-inner ray  = from origin − side·CapR, reaching ½ cell + CapR / tan(min turn) + 10 cm past the end
+origin     = P1 + N1·standoff                               at the hand row's height, where the body is held
+inner ray  = from origin − side·standoff, reaching ½ cell + standoff / tan(min turn) + 10 cm past the end
 edge test  = ½ cell + 10 cm past the end;   wrap ray back to ½ cell short of the end
-arms       : end ≤ CapR + CornerInnerArmDistance (inner) / CornerOuterArmDistance (outer), along the hand row
+arms       : end ≤ standoff + CornerInnerArmDistance (inner) / CornerOuterArmDistance (outer), along the hand row
 ```
 
 ![Top view of two overlapping cylinders meeting at a 70 degree crease. Before: the body's frame normal and the side ray's hit normal read 49 degrees, under the 50 degree minimum. Now: face 1's normal from the map where the hand row ends, and face 2's at the crease, read about 70 degrees](images/corner-probe-row-end.svg)
 
 - **Both normals are now taken at the crease.** Face 1's comes from the map at the end, and face 2's from a ray hit just past it. So the turn angle `acos(N1·N2)` and the corner line (the two tangent planes' intersection) land on the real crease.
 - **Half a cell:** the hand row's end is where coverage drops to 0.5, within about half a cell of the crease.
-- **The inner ray starts a capsule radius back.** An acute corner's face 2 leans over face 1, so right at the end it may already be behind the ray's start. It reaches past the end far enough to meet face 2 a capsule radius off face 1, for any turn down to the minimum.
+- **The inner ray starts one standoff back.** An acute corner's face 2 leans over face 1, so right at the end it may already be behind the ray's start. It reaches past the end far enough to meet face 2 one standoff off face 1, for any turn down to the minimum.
 - **The arms are measured along the hand row,** from the body to the end, so a curve doesn't stretch them. A corner found beyond its arm isn't offered (debug: silver `inner corner 70 cm away (arm 54)`). On a [blocked stride](#blocked--turn)'s side there's no arm limit.
 - **Fallback:** with no map spot at the end (no hand row), the body's frame and hand row are used, with the arms from the body, as before.
 - The corner turn still takes the **old face** from the climb frame at the body when it starts: it's what a turn settled back to R0 returns to.
@@ -47,9 +47,9 @@ Away2 = ⊥ to the line, in face 2, pointing away from the corner   (toward +N1 
 End   = C + N2·standoff + Away2·EndOffset,   rot = MakeFromZX(WallUp2, −N2)   // climb's own pose → seamless hand-off
 Mid   = C + Bisector·r,   r = inner ? standoff / cos(θ/2) : standoff          // inner: off BOTH faces; outer: orbit the edge
 ```
-Mid = strike 1 (round the corner), End = strike 2 (onto the new face) — matching the clips' two strikes, and the two warp targets later. `standoff` = capsule radius by default (same rule as `ClimbWallStandoff`).
+Mid = strike 1 (round the corner), End = strike 2 (onto the new face) — matching the clips' two strikes, and the two warp targets later. `standoff` = the climb's one standoff (`GetClimbStandoff`, `ClimbWallStandoff`), so the End pose is what the climb holds.
 
-**Validation (always-succeed):** both poses fit (skin-shrunk by the shared `ClimbFitSkin`), and the surface map's **hand-row probe** (the grab's own test) is built **from the End pose** against face 2, requiring the **move** threshold — so the climb is guaranteed to hold the face at hand-off and a turn never strands you in a cling.
+**Validation (always-succeed):** both poses fit the **real** climb capsule, with no skin. Where something pokes in (a curved or uneven face: the poses are placed against tangent planes), the pose is pushed out along its face normal by up to 10 cm: End along the new face's normal, Mid along the bisector. Beyond that, the turn isn't offered. *Why:* the turn moves with collision relaxed, so a pose left overlapping by the skin handed the climb a capsule already inside the wall, and its first sweep stuck. Then the surface map's **hand-row probe** (the grab's own test) is built **from the End pose** against face 2, requiring the **move** threshold — so the climb is guaranteed to hold the face at hand-off and a turn never strands you in a cling.
 
 **Debug (`game.climbing.DebugDraw`):** a white dot where the hand row ends (the probe's spot), inner ray yellow/red, edge test orange (edge) / silver (face continues), wrap ray yellow/red, a silver `inner/outer corner N cm away (arm M)` when it's beyond the arm, white corner line, Mid ghost cyan, End ghost green (available) / orange (new face lacks hands) / red (blocked), the End pose's hand row green (a hold) / red (none), label `R OUTER 90 deg`.
 
@@ -102,7 +102,7 @@ Exact at both ends, zero correction while the clip body is still (reach phases),
 **Motive.** The turn used to place hands and feet *reactively*. Each limb grabbed the nearest face from wherever its bone was when its stance curve crossed 0.5, then locked. At that moment a limb is often still mid-swing over the start face, and near a 60° crease either face passes the same-face test. So between two overlapping cylinders, all four limbs could end up on one. The turn's body path is a pure function of the playhead, so every hold can be predicted exactly, as in the climb walk. Each hold is carried in the **corner's** coordinates, not the character's: from the corner the clip was authored on to the real one.
 
 ```
-clip corner = the walls the clip's start and end poses face (a capsule radius ahead), played from the live start
+clip corner = the walls the clip's start and end poses face (one standoff ahead), played from the live start
 real corner = the probe's crease: face 1 at the hand row's end, face 2 at the probe's hit
 each plant  → the clip's hold: its baked landing, placed by the UNWARPED clip at the plant time
             → its face: the nearer FACE (a half-plane ending at the corner line), not the nearer plane

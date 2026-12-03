@@ -47,6 +47,12 @@ TAutoConsoleVariable<bool> CVarClimbingDebugSurfaceMap(TEXT("game.climbing.Debug
 	TEXT("it would sink in), empty cells (red), and a gap readout. (0 = off, 1 = enabled)"),
 	ECVF_Cheat);
 
+TAutoConsoleVariable<bool> CVarClimbingDebugShake(TEXT("game.climbing.DebugShake"), false,
+	TEXT("Log the climbing body's motion every tick, in the climb frame: its move into the wall / right / up, its turn, how far ")
+	TEXT("the climb frame turned and moved, the distance error against the standoff, the clip's speed, the stick, the stride ")
+	TEXT("check and the seed column - to find what jitters. One line per tick: capture a few seconds. (0 = off, 1 = enabled)"),
+	ECVF_Cheat);
+
 TAutoConsoleVariable<float> CVarClimbingDebugSurfaceMapLift(TEXT("game.climbing.DebugSurfaceMapLift"), 2.0f,
 	TEXT("Draw the climb surface map this many cm off the surface: each cell along its own normal, the flat-wall draws (empty ")
 	TEXT("cells, the outline) along the plane normal. A line between two cells is a chord, so on a convex curve or over a bump ")
@@ -111,6 +117,9 @@ void URogueCharacterMoverComponent::BeginPlay()
 	CacheOwnerCharacter = Cast<ACharacter>(GetOwner());
 
 	ClimbQueryParams.AddIgnoredActor(CacheOwnerCharacter);
+
+	// The capsule's authored size, before any climb shrinks it.
+	CacheWalkingCapsuleSize();
 
 	// Cache the owner's warping component (added on the pawn). UMoverComponent auto-wires its adapter to this.
 	if (AActor* Owner = GetOwner())
@@ -456,6 +465,7 @@ void URogueCharacterMoverComponent::HandlePreSimulationTick(const FMoverTimeStep
 			? FMath::Min(static_cast<float>((NowMs - LastPreSimTimeMs) / 1000.0), 0.1f) : 0.0f;
 		LastPreSimTimeMs = NowMs;
 	}
+	RefreshClimbCapsuleSize();               // the climb capsule in a climb mode, the walking one out of it (where it fits)
 	RefreshClimbSurface(TimeStep, InputCmd); // the surface map -> the climb frame -> grab / stay / move (the hands decide)
 	RefreshClimbEntry();                     // the grab's approach + brace: arrived, pose ready -> the limb IK arms
 	RefreshClimbStrideCheck(InputCmd);       // the stride the stick asks for, checked at its destination once per strike
@@ -464,6 +474,14 @@ void URogueCharacterMoverComponent::HandlePreSimulationTick(const FMoverTimeStep
 	RefreshFootProbes();   // per-foot foothold probes + the both-feet gross-hang flag (self-gates on IsClimbing)
 	RefreshLimbPins();     // per-limb world-locked plant/grip pins for the Control Rig (predictive climb, reactive corner)
 	RefreshCornerProbes(); // left/right inner/outer corner detection + turn transforms (self-gates on IsClimbing)
+	if (CVarClimbingDebugShake.GetValueOnGameThread())
+	{
+		LogClimbShake(InputCmd); // the body's per-tick motion in the climb frame (game.climbing.DebugShake)
+	}
+	else
+	{
+		bShakeLastValid = false;
+	}
 
 	// The up-mantle probe matters while climbing (feeds the climb->mantle top-out); the mantle-down probe matters while
 	// grounded (feeds the walk->mantle-down transition). They're mutually exclusive by state, so only one runs per tick.
@@ -512,14 +530,155 @@ bool URogueCharacterMoverComponent::IsTouchableSurface(const FVector& Normal) co
 	return UpDot >= -FMath::Sin(FMath::DegreesToRadians(ClimbSurfaceCeilingDegrees));
 }
 
-void URogueCharacterMoverComponent::GetClimbCapsuleSize(float& OutRadius, float& OutHalfHeight) const
+void URogueCharacterMoverComponent::LogClimbShake(const FMoverInputCmdContext& InputCmd)
+{
+	const USceneComponent* Updated = GetUpdatedComponent();
+	if (!Updated || !IsClimbing() || !bClimbFrameValid)
+	{
+		bShakeLastValid = false;
+		return;
+	}
+	const FVector Location = Updated->GetComponentLocation();
+	const FQuat Rotation = Updated->GetComponentQuat();
+	const FVector N = ClimbFrameNormal.GetSafeNormal();
+	FVector Up = FVector::VectorPlaneProject(GetUpDirection(), N).GetSafeNormal();
+	if (Up.IsZero())
+	{
+		Up = GetUpDirection();
+	}
+	const FVector Right = FVector::CrossProduct(N, Up).GetSafeNormal();
+
+	if (bShakeLastValid)
+	{
+		// The last sim tick's move and turn, in this tick's climb frame: in = toward the wall.
+		const FVector Delta = Location - ShakeLastLocation;
+		FVector Axis = FVector::UpVector;
+		float Angle = 0.0f;
+		(Rotation * ShakeLastRotation.Inverse()).GetNormalized().ToAxisAndAngle(Axis, Angle);
+		const FVector Turn = Axis * FMath::RadiansToDegrees(Angle);
+		const double FrameTurn = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(N, ShakeLastFrameNormal), -1.0, 1.0)));
+		const double PointMoved = FVector::Dist(ClimbFrameLocation, ShakeLastFramePoint);
+		const double Gap = FVector::DotProduct(Location - ClimbFrameLocation, N) - GetClimbStandoff();
+		float Along = 0.0f;
+		const bool bAlong = GetClimbAlongWallSpeed(Along);
+		const FCharacterDefaultInputs* Inputs = InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
+		const FVector Stick = Inputs ? Inputs->GetMoveInput() : FVector::ZeroVector;
+		float Phase = 0.0f;
+		GetClimbMovePhase(Phase);
+		const int32 SeedColumn = (ClimbSurfaceMap.bValid && ClimbSurfaceMap.StartCell != INDEX_NONE && ClimbSurfaceMap.Columns > 0)
+			? ClimbSurfaceMap.StartCell % ClimbSurfaceMap.Columns : -1;
+		UE_LOG(LogTemp, Log, TEXT("[ClimbShake] dt %.3f | move in %+.2f right %+.2f up %+.2f cm | turn yaw %+.2f pitch %+.2f roll %+.2f deg | frame turn %.2f deg, point %.2f cm%s | gap %+.2f cm | along %s | stick %+.2f %+.2f | blocked %d | phase %.3f | seed col %d"),
+			LastPreSimDeltaSeconds,
+			-FVector::DotProduct(Delta, N), FVector::DotProduct(Delta, Right), FVector::DotProduct(Delta, Up),
+			FVector::DotProduct(Turn, Up), FVector::DotProduct(Turn, Right), FVector::DotProduct(Turn, N),
+			FrameTurn, PointMoved, bClimbFramePointUnderBody ? TEXT("") : TEXT(" (strip)"),
+			Gap, bAlong ? *FString::Printf(TEXT("%.0f cm/s"), Along) : TEXT("-"),
+			Stick.X, Stick.Y, bClimbMoveBlocked ? 1 : 0, Phase, SeedColumn);
+	}
+	ShakeLastLocation = Location;
+	ShakeLastRotation = Rotation;
+	ShakeLastFrameNormal = N;
+	ShakeLastFramePoint = ClimbFrameLocation;
+	bShakeLastValid = true;
+}
+
+void URogueCharacterMoverComponent::CacheWalkingCapsuleSize()
+{
+	if (bWalkingCapsuleCached)
+	{
+		return;
+	}
+	if (const UCapsuleComponent* Capsule = Cast<UCapsuleComponent>(GetUpdatedComponent()))
+	{
+		WalkingCapsuleRadius = Capsule->GetUnscaledCapsuleRadius();
+		WalkingCapsuleHalfHeight = Capsule->GetUnscaledCapsuleHalfHeight();
+		bWalkingCapsuleCached = true;
+	}
+}
+
+void URogueCharacterMoverComponent::GetWalkingCapsuleSize(float& OutRadius, float& OutHalfHeight) const
 {
 	OutRadius = 34.0f;
 	OutHalfHeight = 88.0f;
 	if (const UCapsuleComponent* Capsule = Cast<UCapsuleComponent>(GetUpdatedComponent()))
 	{
-		OutRadius = Capsule->GetScaledCapsuleRadius();
-		OutHalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+		const float Scale = Capsule->GetShapeScale();
+		OutRadius = (bWalkingCapsuleCached ? WalkingCapsuleRadius : Capsule->GetUnscaledCapsuleRadius()) * Scale;
+		OutHalfHeight = (bWalkingCapsuleCached ? WalkingCapsuleHalfHeight : Capsule->GetUnscaledCapsuleHalfHeight()) * Scale;
+	}
+}
+
+void URogueCharacterMoverComponent::GetClimbCapsuleSize(float& OutRadius, float& OutHalfHeight) const
+{
+	float WalkRadius = 0.0f;
+	float WalkHalfHeight = 0.0f;
+	GetWalkingCapsuleSize(WalkRadius, WalkHalfHeight);
+	OutRadius = (ClimbCapsuleRadius > 0.0f) ? FMath::Min(ClimbCapsuleRadius, WalkRadius) : WalkRadius;
+	OutHalfHeight = FMath::Max(WalkHalfHeight, OutRadius);
+}
+
+float URogueCharacterMoverComponent::GetClimbStandoff() const
+{
+	if (ClimbWallStandoff > 0.0f)
+	{
+		return ClimbWallStandoff;
+	}
+	float WalkRadius = 0.0f;
+	float WalkHalfHeight = 0.0f;
+	GetWalkingCapsuleSize(WalkRadius, WalkHalfHeight);
+	return WalkRadius;
+}
+
+void URogueCharacterMoverComponent::RefreshClimbCapsuleSize()
+{
+	UCapsuleComponent* Capsule = Cast<UCapsuleComponent>(GetUpdatedComponent());
+	UWorld* World = GetWorld();
+	if (!Capsule || !World)
+	{
+		return;
+	}
+	CacheWalkingCapsuleSize();
+	if (!bWalkingCapsuleCached)
+	{
+		return;
+	}
+
+	// In any climb mode (climb, mantle, corner turn): the climb radius. Out of them: the walking one.
+	const float Scale = FMath::Max(Capsule->GetShapeScale(), UE_KINDA_SMALL_NUMBER);
+	float ClimbRadius = 0.0f;
+	float ClimbHalfHeight = 0.0f;
+	GetClimbCapsuleSize(ClimbRadius, ClimbHalfHeight);
+	const float Wanted = IsInClimbState() ? ClimbRadius / Scale : WalkingCapsuleRadius; // unscaled
+	const float Current = Capsule->GetUnscaledCapsuleRadius();
+	if (FMath::IsNearlyEqual(Current, Wanted, 0.01f))
+	{
+		bClimbCapsuleRestoreBlocked = false;
+		return;
+	}
+	if (Wanted < Current)
+	{
+		Capsule->SetCapsuleRadius(Wanted, /*bUpdateOverlaps*/ false); // shrinking never collides
+		return;
+	}
+
+	// GROWING BACK - only where the walking capsule fits (the un-crouch rule): letting go of a wall, the body is still at the
+	// climb standoff, closer than the walking radius may be. It grows as soon as the body has moved clear (a jump-off, a fall
+	// away, walking off), and stays at the climb radius meanwhile.
+	const FCollisionShape Shape = FCollisionShape::MakeCapsule(Wanted * Scale, FMath::Max(Capsule->GetScaledCapsuleHalfHeight(), Wanted * Scale));
+	const bool bBlocked = World->OverlapBlockingTestByChannel(Capsule->GetComponentLocation(), Capsule->GetComponentQuat(),
+		Capsule->GetCollisionObjectType(), Shape, ClimbQueryParams, FCollisionResponseParams(Capsule->GetCollisionResponseToChannels()));
+	if (!bBlocked)
+	{
+		Capsule->SetCapsuleRadius(Wanted, /*bUpdateOverlaps*/ true);
+		bClimbCapsuleRestoreBlocked = false;
+	}
+	else if (!bClimbCapsuleRestoreBlocked)
+	{
+		bClimbCapsuleRestoreBlocked = true;
+		if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+		{
+			UE_LOG(LogTemp, Log, TEXT("[ClimbCapsule] out of the climb, but the walking capsule doesn't fit here yet - keeping the climb radius until it does"));
+		}
 	}
 }
 
@@ -1563,7 +1722,7 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 					float CapR = 0.0f;
 					float CapHH = 0.0f;
 					GetClimbCapsuleSize(CapR, CapHH);
-					const FVector Pose = Center - ClimbFrameNormal * (FVector::DotProduct(Center - ClimbFrameLocation, ClimbFrameNormal) - CapR);
+					const FVector Pose = Center - ClimbFrameNormal * (FVector::DotProduct(Center - ClimbFrameLocation, ClimbFrameNormal) - GetClimbStandoff());
 					bCanClimb = DoesClimbCapsuleFit(Pose, ClimbFrameNormal);
 #if ENABLE_DRAW_DEBUG
 					if (CVarClimbingDebugDrawing.GetValueOnGameThread())
@@ -1894,7 +2053,11 @@ bool URogueCharacterMoverComponent::SampleClimbStrip(const FVector2D& Offset, FV
 			double Coverage = 0.0;
 			if (Map.Sample(FVector2D(S, T), Point, SurfaceNormal, &Coverage) && Coverage > UE_KINDA_SMALL_NUMBER)
 			{
-				NormalSum += SurfaceNormal * Coverage;
+				// The surface's shape, not the triangle under the sample (bClimbFrameShapeNormals): a faceted mesh's traced
+				// normal steps at every edge.
+				FVector ShapeNormal;
+				const bool bShape = bClimbFrameShapeNormals && Map.SampleShapeNormal(FVector2D(S, T), ShapeNormal);
+				NormalSum += (bShape ? ShapeNormal : SurfaceNormal) * Coverage;
 				PointSum += Point * Coverage;
 				UVSum += FVector2D(S, T) * Coverage;
 				WeightSum += Coverage;
@@ -2018,6 +2181,13 @@ bool URogueCharacterMoverComponent::GetClimbMoveBasis(const FVector2D& StickUpRi
 	FVector SurfaceNormal;
 	if (Map.Sample(AheadUV, AheadPoint, SurfaceNormal, &Coverage))
 	{
+		// The surface's shape ahead, not the facet the point lands on (bClimbFrameShapeNormals) - else the direction kinks by a
+		// facet's angle at every edge of a faceted mesh.
+		FVector ShapeNormal;
+		if (bClimbFrameShapeNormals && Map.SampleShapeNormal(AheadUV, ShapeNormal))
+		{
+			SurfaceNormal = ShapeNormal;
+		}
 		MoveNormal = FMath::Lerp(Map.Normal, SurfaceNormal, FMath::Clamp(Coverage, 0.0, 1.0)).GetSafeNormal();
 		if (MoveNormal.IsZero())
 		{
@@ -2100,11 +2270,8 @@ void URogueCharacterMoverComponent::RefreshClimbEntry()
 	double ToGo = 0.0;
 	if (Updated && !ClimbDominantSurfaceNormalCache.IsNearlyZero())
 	{
-		float CapR = 0.0f;
-		float CapHH = 0.0f;
-		GetClimbCapsuleSize(CapR, CapHH);
 		const FVector N = ClimbDominantSurfaceNormalCache.GetSafeNormal();
-		ToGo = FVector::DotProduct(Updated->GetComponentLocation() - ClimbDominantSurfaceLocationCache, N) - CapR;
+		ToGo = FVector::DotProduct(Updated->GetComponentLocation() - ClimbDominantSurfaceLocationCache, N) - GetClimbStandoff();
 		bClimbEntryArrived |= ToGo <= ClimbEntryArriveTolerance;
 	}
 
@@ -2412,11 +2579,8 @@ bool URogueCharacterMoverComponent::ValidateClimbStride(const FVector& StickUpRi
 		|| FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(DestNormal, ClimbFrameNormal), -1.0, 1.0))) <= ClimbStrideMaxTurnDegrees;
 
 	// The CAPSULE there: the body's displacement along the frame, then to the standoff off the destination's surface, facing it.
-	float CapR = 0.0f;
-	float CapHH = 0.0f;
-	GetClimbCapsuleSize(CapR, CapHH);
 	const FVector Moved = Updated->GetComponentLocation() + Map.Right * Offset.X + Map.Up * Offset.Y;
-	const FVector DestCenter = Moved - DestNormal * (FVector::DotProduct(Moved - DestPoint, DestNormal) - CapR);
+	const FVector DestCenter = Moved - DestNormal * (FVector::DotProduct(Moved - DestPoint, DestNormal) - GetClimbStandoff());
 	Verdict.bFits = DoesClimbCapsuleFit(DestCenter, DestNormal);
 	Verdict.bHasPose = true;
 	Verdict.CapsuleCenter = DestCenter;
@@ -4282,10 +4446,7 @@ void URogueCharacterMoverComponent::RefreshCornerProbes()
 	// the climb follows (a cylinder's curve) - no corner there. Only where the hand row ENDS - an edge, or a turn sharper than
 	// ClimbSurfaceMapMaxTurnPerCell - does the probe look for the corner, and it looks FROM THERE (ProbeCorner): that spot is
 	// face 1 at the corner.
-	float CapR = 0.0f;
-	float CapHH = 0.0f;
-	GetClimbCapsuleSize(CapR, CapHH);
-	const double ArmReach = FMath::Max(static_cast<double>(CornerOuterArmDistance), static_cast<double>(CapR + CornerInnerArmDistance));
+	const double ArmReach = FMath::Max(static_cast<double>(CornerOuterArmDistance), static_cast<double>(GetClimbStandoff() + CornerInnerArmDistance));
 	for (const float Side : { -1.0f, 1.0f })
 	{
 		// BLOCKED -> TURN: on the side a blocked stride heads, the hand row's end counts up to CornerBlockedMaxReach, past the
@@ -4356,7 +4517,7 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, d
 	float CapR = 0.0f;
 	float CapHH = 0.0f;
 	GetClimbCapsuleSize(CapR, CapHH);
-	const float Standoff = (CornerWallStandoff > 0.0f) ? CornerWallStandoff : CapR;
+	const float Standoff = GetClimbStandoff(); // the body off each face; CapR / CapHH = the climb capsule the poses must fit
 	const FVector Up = GetUpDirection();
 	const FVector Center = Updated->GetComponentLocation();
 	const float SameFaceDot = FMath::Cos(FMath::DegreesToRadians(MaxClimbNormalDeviationDegrees));
@@ -4395,11 +4556,11 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, d
 	const FVector WallRight = FVector::CrossProduct(N1, WallUp).GetSafeNormal();
 	const FVector SideDir = WallRight * Side;
 
-	// The rays: Origin = the probe's spot a capsule radius off face 1, and how far each ray looks.
-	//  - From the hand row's end, the INNER ray starts a capsule radius BACK (an acute corner's face 2 leans over face 1, so
+	// The rays: Origin = the probe's spot one standoff off face 1 (where the body is held), and how far each ray looks.
+	//  - From the hand row's end, the INNER ray starts one standoff BACK (an acute corner's face 2 leans over face 1, so
 	//    right at the end it may already be behind the start) and reaches past the end far enough to meet face 2 a capsule
 	//    radius off face 1 for any turn down to the min: half a cell (the end lies within about half a cell of the crease)
-	//    + CapR / tan(min turn) + 10 cm. The EDGE test sits half a cell + 10 cm past the end - beyond the edge - and the wrap
+	//    + Standoff / tan(min turn) + 10 cm. The EDGE test sits half a cell + 10 cm past the end - beyond the edge - and the wrap
 	//    ray comes back to half a cell short of the end.
 	//  - From the body (fallback): the arms, as before.
 	FVector Origin;
@@ -4410,9 +4571,9 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, d
 	if (bFromRowEnd)
 	{
 		const float MinTurnForRay = FMath::Clamp(GetCornerMinTurnDegrees(), 20.0f, 89.0f);
-		Origin = P1 + N1 * CapR;
-		InnerStart = Origin - SideDir * CapR;
-		InnerReach = CapR + static_cast<float>(HalfCell) + CapR / FMath::Tan(FMath::DegreesToRadians(MinTurnForRay)) + 10.0f;
+		Origin = P1 + N1 * Standoff;
+		InnerStart = Origin - SideDir * Standoff;
+		InnerReach = Standoff + static_cast<float>(HalfCell) + Standoff / FMath::Tan(FMath::DegreesToRadians(MinTurnForRay)) + 10.0f;
 		EdgeReach = static_cast<float>(HalfCell) + 10.0f;
 		WrapBack = static_cast<float>(HalfCell);
 	}
@@ -4421,7 +4582,7 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, d
 		const double HandHeight = bHasHandRow ? Map.CellUV(0, Map.HandRow).Y : static_cast<double>(ClimbHandRowFallbackHeight);
 		Origin = Center + WallUp * HandHeight;
 		InnerStart = Origin;
-		InnerReach = CapR + CornerInnerArmDistance;
+		InnerReach = Standoff + CornerInnerArmDistance;
 		EdgeReach = CornerOuterArmDistance;
 	}
 	const float Gap = FVector::DotProduct(Origin - P1, N1); // perpendicular distance to face 1 at the probe's spot
@@ -4512,7 +4673,7 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, d
 	// inner: a capsule radius + CornerInnerArmDistance, outer: CornerOuterArmDistance - so a curve doesn't stretch it.
 	if (bArmLimited && bFromRowEnd)
 	{
-		const double Arm = (Type == ERogueClimbCornerType::Inner) ? static_cast<double>(CapR + CornerInnerArmDistance)
+		const double Arm = (Type == ERogueClimbCornerType::Inner) ? static_cast<double>(Standoff + CornerInnerArmDistance)
 			: static_cast<double>(CornerOuterArmDistance);
 		if (EndDistance > Arm)
 		{
@@ -4581,7 +4742,7 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, d
 	}
 	const float EndOffset = (Type == ERogueClimbCornerType::Inner) ? CornerInnerEndOffset : CornerOuterEndOffset;
 	const FQuat EndQuat = MakeFacingQuat(N2);
-	const FVector EndLoc = Corner + N2 * Standoff + Away2 * EndOffset;
+	FVector EndLoc = Corner + N2 * Standoff + Away2 * EndOffset;
 	Result.EndTransform = FTransform(EndQuat, EndLoc);
 
 	// Mid (strike 1): rounding the corner, facing into the bisector. Inner: Standoff off BOTH faces (nestled in the
@@ -4590,14 +4751,34 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, d
 	const float HalfCos = FMath::Cos(FMath::DegreesToRadians(Result.TurnDegrees * 0.5f));
 	const float MidDistance = (Type == ERogueClimbCornerType::Inner) ? Standoff / FMath::Max(HalfCos, 0.1f) : Standoff;
 	const FQuat MidQuat = MakeFacingQuat(Bisector);
-	const FVector MidLoc = Corner + Bisector * MidDistance;
+	FVector MidLoc = Corner + Bisector * MidDistance;
 	Result.MidTransform = FTransform(MidQuat, MidLoc);
 
 	// --- Stage 3: validation (the always-succeed contract) ---
-	// (a) Both poses fit. Shrunk by a skin so resting one radius off a face isn't an overlap.
-	const FCollisionShape FitCapsule = FCollisionShape::MakeCapsule(FMath::Max(CapR - ClimbFitSkin, 1.0f), FMath::Max(CapHH - ClimbFitSkin, CapR - ClimbFitSkin));
-	const bool bMidFits = !World->OverlapAnyTestByChannel(MidLoc, MidQuat, ECC_WorldStatic, FitCapsule, ClimbQueryParams);
-	const bool bEndFits = !World->OverlapAnyTestByChannel(EndLoc, EndQuat, ECC_WorldStatic, FitCapsule, ClimbQueryParams);
+	// (a) Both poses fit the REAL climb capsule - no skin: the turn moves with collision relaxed, so a pose left overlapping
+	// handed the climb a capsule already inside the wall, and its first sweep stuck. Where something pokes in (a curved or
+	// uneven face - the poses are placed against tangent planes), the pose is pushed out along its face normal (End: the new
+	// face's; Mid: the bisector, away from both faces) by up to 10 cm; beyond that the turn isn't offered.
+	const FCollisionShape FitCapsule = FCollisionShape::MakeCapsule(CapR, FMath::Max(CapHH, CapR));
+	auto FitsPushedOut = [this, World, &FitCapsule](FVector& Location, const FQuat& Rotation, const FVector& OutDirection)
+	{
+		constexpr float MaxPushOut = 10.0f;
+		constexpr float PushStep = 2.0f;
+		for (float Push = 0.0f; Push <= MaxPushOut + KINDA_SMALL_NUMBER; Push += PushStep)
+		{
+			const FVector Candidate = Location + OutDirection * Push;
+			if (!World->OverlapAnyTestByChannel(Candidate, Rotation, ECC_WorldStatic, FitCapsule, ClimbQueryParams))
+			{
+				Location = Candidate;
+				return true;
+			}
+		}
+		return false;
+	};
+	const bool bMidFits = FitsPushedOut(MidLoc, MidQuat, Bisector);
+	const bool bEndFits = FitsPushedOut(EndLoc, EndQuat, N2);
+	Result.MidTransform = FTransform(MidQuat, MidLoc);
+	Result.EndTransform = FTransform(EndQuat, EndLoc);
 
 	// (b) Hand purchase on the new face: the surface map's HAND ROW probe (the grab's own test), built from the End pose
 	// against face 2 - so the climb is guaranteed to hold the face at hand-off - and requiring the MOVE threshold, so a turn
@@ -4769,9 +4950,7 @@ void URogueCharacterMoverComponent::SetupCornerTurnContactFrame(const FClimbCorn
 		return;
 	}
 
-	float CapR = 0.0f;
-	float CapHH = 0.0f;
-	GetClimbCapsuleSize(CapR, CapHH);
+	const float Standoff = GetClimbStandoff(); // the climb holds the body this far off its wall, so the clip's walls are this far ahead
 	const FVector Up = GetUpDirection();
 	const bool bInner = State.Type == ERogueClimbCornerType::Inner;
 
@@ -4796,8 +4975,8 @@ void URogueCharacterMoverComponent::SetupCornerTurnContactFrame(const FClimbCorn
 	const FTransform ClipEnd = ComputeCornerClipCapsule(0, State.RestTimes[2]);
 	const FVector ClipN0 = -ClipStart.GetRotation().GetForwardVector();
 	const FVector ClipN1 = -ClipEnd.GetRotation().GetForwardVector();
-	const FVector ClipP0 = ClipStart.GetLocation() - ClipN0 * CapR;
-	const FVector ClipP1 = ClipEnd.GetLocation() - ClipN1 * CapR;
+	const FVector ClipP0 = ClipStart.GetLocation() - ClipN0 * Standoff;
+	const FVector ClipP1 = ClipEnd.GetLocation() - ClipN1 * Standoff;
 	const float ClipTurn = static_cast<float>(FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(ClipN0, ClipN1), -1.0, 1.0))));
 	FVector ClipLinePoint;
 	FVector ClipLineDir;
@@ -5029,7 +5208,7 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 	// Use the real capsule for the fit test
 	float CapR = 0.0f;
 	float CapHH = 0.0f;
-	GetClimbCapsuleSize(CapR, CapHH);
+	GetWalkingCapsuleSize(CapR, CapHH); // a standing body: the landing ends walking
 	
 	const FVector Up = GetUpDirection();
 	FVector WallUp = (Up - Up.ProjectOnToNormal(WallNormal)).GetSafeNormal();
@@ -5179,7 +5358,7 @@ bool URogueCharacterMoverComponent::ComputePreciseMantleEdge(FTransform& OutEdge
 
 	float CapR = 0.0f;
 	float CapHH = 0.0f;
-	GetClimbCapsuleSize(CapR, CapHH);
+	GetWalkingCapsuleSize(CapR, CapHH); // a standing body: the landing ends walking
 	// Include the SAME UpBias the cheap probe / overhead gate use for their Feet, so this scan's [Min, Max] band lines up
 	// with the band the overhead already validated. Without it the scan's band sat UpBias (= OnClimbAdditionalOffset)
 	// LOWER, so a lip near the top of the band fell above the scan's Hi=Max and the search pegged ~UpBias below the lip
@@ -5295,7 +5474,12 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 
 	float CapR = 0.0f;
 	float CapHH = 0.0f;
-	GetClimbCapsuleSize(CapR, CapHH);
+	GetWalkingCapsuleSize(CapR, CapHH); // the probes reach out from the standing body
+	// The hang it ends in: the climb holds the body one standoff off the face, in the climb capsule.
+	const float HangStandoff = GetClimbStandoff();
+	float HangR = 0.0f;
+	float HangHH = 0.0f;
+	GetClimbCapsuleSize(HangR, HangHH);
 
 	const FVector Location = Updated->GetComponentLocation();
 	const FVector Feet = Location - Up * CapHH;
@@ -5413,11 +5597,11 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 	}
 
 	const FQuat HangQuat = FRotationMatrix::MakeFromZX(WallUp, -WallNormal).ToQuat();  // Z = WallUp -> capsule axis runs along the wall
-	const FVector HangCenter = LipPoint - WallUp * MantleDownHangDrop + WallNormal * CapR;
+	const FVector HangCenter = LipPoint - WallUp * MantleDownHangDrop + WallNormal * HangStandoff;
 	const FVector HangFeet = HangCenter - WallUp * CapHH;                               // corridor BOTTOM (= the purple hang target)
-	const FVector CorridorTop = LipPoint + WallUp * MantleDownSwingClearanceUp + WallNormal * CapR; // TOP: above the lip, same one-radius face offset
+	const FVector CorridorTop = LipPoint + WallUp * MantleDownSwingClearanceUp + WallNormal * HangStandoff; // TOP: above the lip, the same standoff off the face
 	const FVector CorridorCenter = (HangFeet + CorridorTop) * 0.5f;
-	const float CorridorRadius = FMath::Max(1.0f, CapR - ClimbFitSkin);
+	const float CorridorRadius = FMath::Max(1.0f, HangR - ClimbFitSkin);
 	const float CorridorHalfHeight = FMath::Max(CorridorRadius, (CorridorTop - HangFeet).Size() * 0.5f); // tips land on HangFeet / CorridorTop
 	const FCollisionShape CorridorCapsule = FCollisionShape::MakeCapsule(CorridorRadius, CorridorHalfHeight);
 	const bool bCorridorClear = !GetWorld()->OverlapAnyTestByChannel(CorridorCenter, HangQuat, ECC_WorldStatic, CorridorCapsule, ClimbQueryParams);
@@ -5467,7 +5651,7 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 			DrawDebugSphere(GetWorld(), MantleDownHangTransformCache.GetLocation(), 10.0f, 12, FColor::Purple, false, -1.0f, 0, 2.0f);  // down warp target (upright-feet drop)
 			// The DESIRED final hang capsule (center on HangCenter, tilted to the wall): the live capsule should coincide
 			// with this after the hand-off, flush against the face, on every tilt. Its side sits exactly CapR off the face.
-			DrawDebugCapsule(GetWorld(), HangCenter, CapHH, CapR, HangQuat, FColor::Purple, false, -1.0f, 0, 1.0f);
+			DrawDebugCapsule(GetWorld(), HangCenter, CapHH, HangR, HangQuat, FColor::Purple, false, -1.0f, 0, 1.0f);
 		}
 	}
 #endif
@@ -5618,12 +5802,9 @@ bool URogueCharacterMoverComponent::BeginMantleDown()
 	// traversal nothing touches these) instead of re-finding it with a probe along the capsule's forward.
 	if (!MantleDownWallNormalCache.IsNearlyZero())
 	{
-		float CapR = 0.0f;
-		float CapHH = 0.0f;
-		GetClimbCapsuleSize(CapR, CapHH);
 		ClimbDominantSurfaceNormalCache = MantleDownWallNormalCache.GetSafeNormal();
-		// A point ON the face: the hang target's feet sit one capsule radius off it.
-		ClimbDominantSurfaceLocationCache = MantleDownHangTransformCache.GetLocation() - ClimbDominantSurfaceNormalCache * CapR;
+		// A point ON the face: the hang target sits one standoff off it.
+		ClimbDominantSurfaceLocationCache = MantleDownHangTransformCache.GetLocation() - ClimbDominantSurfaceNormalCache * GetClimbStandoff();
 	}
 
 	// (Capsule collision is relaxed for the traversal by URogueMantleDownMode::Activate/Deactivate.)

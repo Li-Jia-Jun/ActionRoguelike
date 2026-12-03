@@ -8,7 +8,7 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 
 | Doc | Covers |
 |---|---|
-| [Grab, hold & the climb frame](climb-enter-detection.md) | two seed rows (the hands first) + the lip search, per-sample vs body rules, the climb frame from the map, grab / stay / move, the entry phase (approach, brace, IK arming, input dead zone), the standoff controller |
+| [Grab, hold & the climb frame](climb-enter-detection.md) | two seed rows (the hands first) + the lip search, per-sample vs body rules, the climb frame from the map, grab / stay / move, the entry phase (approach, brace, IK arming, input dead zone), the standoff controller, the climb capsule and the standoff |
 | [Surface map & warp](surface-warp.md) | the marched surface map (seed rows, a geometry-only march, who reads it), the warp formula, per-joint, reach rule, pins + leash through the map |
 | [Hang](hang.md) | hang states, a hanging foot letting go, the procedural dead hang, the hang anim recipe, hang-move experiments, the planned tuck |
 | [Limb IK](limb-ik.md) | pins (where + how much: predictive placement, IK follow, corner pins, foot probes) and the Climb Limb IK swivel solver |
@@ -43,7 +43,7 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 - **Anim** (component, game-thread): the surface map (`ClimbSurfaceMap`) + the `IsLowerBodyHanging()` / `CanMoveWhileClimbing()` bools, the per-foot `LeftFootProbe`/`RightFootProbe` (`bHanging` + foothold `TargetLocation`/`TargetNormal`), the limb pins + weight shift + `ClimbLimbIKPlanes` for the Control Rig.
 
 ## Tuning knobs
-`ClimbSampleReach` (how far from the wall a grab starts), `MinHorizontalDegreesToStartClimbing`, `ClimbHandWindowHalfWidth` + `ClimbHandRowMinCells` (grab/cling) / `ClimbHandRowMinCellsToMove` (traverse), `ClimbHandRowLipSearch`, `MaxWallTiltFromVerticalDegrees` (the body's overhang) / `ClimbSurfaceCeilingDegrees` (per sample), `ClimbFitSkin`, the map's extent + `ClimbSurfaceMapMaxTurnPerCell` (a curve vs a corner), `ClimbFrameNormalSmoothingSpeed`, `ClimbMoveLookahead`, the entry (`ClimbEntry*`), `CornerBlockedMaxReach`, per-foot IK search radius + interp/hysteresis, tuck offset. (Hang-blend smoothing lives in the AnimBP now, not a C++ knob.)
+`ClimbSampleReach` (how far from the wall a grab starts), `MinHorizontalDegreesToStartClimbing`, `ClimbHandWindowHalfWidth` + `ClimbHandRowMinCells` (grab/cling) / `ClimbHandRowMinCellsToMove` (traverse), `ClimbHandRowLipSearch`, `MaxWallTiltFromVerticalDegrees` (the body's overhang) / `ClimbSurfaceCeilingDegrees` (per sample), `ClimbFitSkin`, `ClimbWallStandoff` (the body's distance from the wall) + `ClimbCapsuleRadius` (the climb capsule), `bClimbFrameShapeNormals`, the map's extent + `ClimbSurfaceMapMaxTurnPerCell` (a curve vs a corner), `ClimbFrameNormalSmoothingSpeed`, `ClimbMoveLookahead`, the entry (`ClimbEntry*`), `CornerBlockedMaxReach`, per-foot IK search radius + interp/hysteresis, tuck offset. (Hang-blend smoothing lives in the AnimBP now, not a C++ knob.)
 
 ## Debug draw legend
 
@@ -52,6 +52,7 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 - `game.climbing.DebugSurfaceMap` (on by default): the surface map, drawn `game.climbing.DebugSurfaceMapLift` (2 cm) off the surface so it doesn't sink in.
 - The Control Rig nodes' `DebugSettings`: in PIE they need `ControlRig.EnableDrawInterfaceInGame 1`.
 - `game.climbing.DebugLeash` only logs; it draws nothing.
+- `game.climbing.DebugShake` (off) only logs: one line per tick while climbing, with the body's motion in the climb frame, to find a jitter ([Grab & hold](climb-enter-detection.md#debug)).
 
 **Rule of thumb** (a few draws differ; the tables are exact):
 - **Probes:** green = valid · orange = hit something, but it doesn't qualify · red = miss or blocked · silver = a side trace for information.

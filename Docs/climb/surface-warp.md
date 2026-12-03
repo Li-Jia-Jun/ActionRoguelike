@@ -72,8 +72,8 @@ The map **describes**; each reader decides for itself.
 | Reader | Reads |
 |---|---|
 | Grab, stay, move ([Grab & hold](climb-enter-detection.md)) | The hand row's holds (`CountHandRowCells` in the hand window) |
-| The climb frame | The body strip's coverage-weighted normals, the surface under the body |
-| The move direction ([Locomotion](climb-locomotion.md#move-direction-along-the-surface)) | The surface's normal a little ahead |
+| The climb frame | The body strip's coverage-weighted shape normals (`SampleShapeNormal`), the surface under the body |
+| The move direction ([Locomotion](climb-locomotion.md#move-direction-along-the-surface)) | The surface's shape normal a little ahead |
 | The stride check ([Locomotion](climb-locomotion.md#stride-check)) | The next hold (`FindSurface`), the destination strip |
 | The corner probe ([Corner turns](corner-turns.md)) | Where the hand row ends (`GetClimbHandRowRunLength`): face 1's normal and point there, its height |
 | The warp, the pins, the leash (below) | `Sample`, `FindSurface`, `Locate`, the reach searches |
@@ -93,6 +93,9 @@ The map **describes**; each reader decides for itself.
   - `coverage` = how much real surface is around. Valid cells count, and so do one-cell holes the march stepped over. It's 1 on the wall, falling to 0 one cell past the last valid cell;
   - **on the surface** = coverage ≥ 0.5 (`IsOnSurface`): the wall's edge is taken halfway between the last valid cell and the first empty one;
   - false only with no valid corner.
+- `SampleShapeNormal(s, t)` returns the normal from the map's **shape**: the cross product of the points one cell up and down and one cell to either side.
+  - A traced normal on a faceted mesh stays put across a facet and jumps at its edge; this one turns smoothly. On a circle, the chord's perpendicular is the true radial direction.
+  - The climb frame and the move direction use it. Holds keep the traced normal.
 - `FindSurface(s, t)` returns the point itself when it's on the surface. Otherwise it returns the nearest on-surface spot within `SnapRadius` (a ring of directions, refined) and its distance. None = a void.
 - `Locate(world)` returns the `(s, t)` of the surface point nearest a world point: the nearest cell, then refined on the tangent plane. Use it for points **on** the surface (pins, the body). `ToUV` is only for the clip's flat pose.
 - `CountHandRowCells(HalfWidth)` returns the hand row's touchable cells within `HalfWidth` of the body: the holds (and, optionally, their average point and normal).

@@ -578,6 +578,33 @@ bool FClimbSurfaceMap::IsOnSurface(const FVector2D& UV) const
 	return Sample(UV, Point, SurfaceNormal, &Coverage) && Coverage >= OnSurfaceCoverage;
 }
 
+bool FClimbSurfaceMap::SampleShapeNormal(const FVector2D& UV, FVector& OutNormal) const
+{
+	// The points one cell either way across and up (Sample carries on along the edge's tangent past the last cell, so a point
+	// near an edge still has its neighbours). Right = Normal x Up, so Up x Right points out of the wall.
+	const FVector2D Step = Spacing();
+	FVector ToLeft, ToRight, ToBelow, ToAbove, PointNormal;
+	if (!Sample(UV - FVector2D(Step.X, 0.0), ToLeft, PointNormal) || !Sample(UV + FVector2D(Step.X, 0.0), ToRight, PointNormal)
+		|| !Sample(UV - FVector2D(0.0, Step.Y), ToBelow, PointNormal) || !Sample(UV + FVector2D(0.0, Step.Y), ToAbove, PointNormal))
+	{
+		return false;
+	}
+	FVector Shape = FVector::CrossProduct(ToAbove - ToBelow, ToRight - ToLeft).GetSafeNormal();
+	if (Shape.IsZero())
+	{
+		return false;
+	}
+	// Facing out like the surface itself (the trace's normal at UV).
+	FVector Point;
+	FVector Traced;
+	if (Sample(UV, Point, Traced) && FVector::DotProduct(Shape, Traced) < 0.0)
+	{
+		Shape = -Shape;
+	}
+	OutNormal = Shape;
+	return true;
+}
+
 double FClimbSurfaceMap::SnapWeight(double Distance) const
 {
 	if (Distance <= 0.0)

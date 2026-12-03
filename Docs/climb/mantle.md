@@ -29,7 +29,9 @@ Both work on walls tilted up to ±40°. The one formula to remember there: the l
   - SkewWarp warps the **endpoint, not the path**: the in-between is the clip's own root motion, skewed. An early enough window split is the main lever.
   - A very short window with no speed clamp overshoots (all remaining travel crammed into little time). Fix: a longer window or a clamp.
 - **Face vs top:** `dot(normal, Up) < MantleMinWalkableDot` = a wall face, else a walkable top. The same walkable gate is used everywhere: the climb's body rule (`IsClimbableLean`) hands off to walking at it too. The mantle probes use the strict face rule (`IsSurfaceClimbable`: leans ≤ `MaxWallTiltFromVerticalDegrees` either way), not the climb's looser per-sample rule ([Grab & hold](climb-enter-detection.md#2-per-sample-vs-the-body-two-rules)).
-- **Fit tests** are shrunk by the shared `ClimbFitSkin` (3 cm), like every climb fit: resting one radius off a face, or a minor penetration the move resolves on its own, still fits.
+- **Fit tests** are shrunk by the shared `ClimbFitSkin` (3 cm): resting one radius off a face, or a minor penetration the move resolves on its own, still fits.
+  - The mantle up's landing tests the **walking** capsule (`GetWalkingCapsuleSize`), because it ends standing.
+  - The mantle down's corridor tests the climb capsule ([the climb capsule](climb-enter-detection.md#the-climb-capsule-and-the-standoff)).
 - **Probe the face wall-relative, the landing world-space:**
   - rays into the face go along `−WallNormal`, with origins at the tilted capsule's real bottom (`center − WallUp·CapHH`);
   - the landing and the capsule fit stay world-vertical, because the character stands upright on top.
@@ -81,7 +83,7 @@ Before the fix, on 30–40° walls leaning away, the lip scan failed (no cyan or
   - Averaged samples give the wall plane; the topmost hit ≈ the lip; the top-to-bottom span confirms a hangable face.
 - **Extra gates:**
   - **Min face height**, measured along `WallUp`.
-  - **Clearance corridor:** one capsule lying parallel to the wall (shrunk by `ClimbFitSkin`), from the hang feet up past the lip. It tests the whole swing-over-and-hang volume at once and is anchored at the hang feet so it doesn't drift with tilt.
+  - **Clearance corridor:** one climb capsule lying parallel to the wall, one standoff off it (shrunk by `ClimbFitSkin`), from the hang feet up past the lip. It tests the whole swing-over-and-hang volume at once and is anchored at the hang feet so it doesn't drift with tilt.
   - **Loose facing:** within ~25°; the warp snaps the rest.
 - Walking off an edge still just falls; mantle down is button-only.
 
@@ -100,7 +102,7 @@ hands above the lip by   = hand-row height − MantleDownHangDrop      (along th
 the climb holds the lip  ⇐ that ≤ ClimbHandRowLipSearch              (or ≤ 0: the hands are on the face already)
 ```
 
-- **Seeded frame.** `BeginMantleDown` seeds the climb frame caches with the probe's face (`MantleDownWallNormalCache`, and a point on it one capsule radius in from the hang target). The first climbing tick then builds its surface map on that face, like a corner turn's `FinishCornerTurn`, instead of re-finding it along the capsule's forward.
+- **Seeded frame.** `BeginMantleDown` seeds the climb frame caches with the probe's face (`MantleDownWallNormalCache`, and a point on it one standoff in from the hang target). The first climbing tick then builds its surface map on that face, like a corner turn's `FinishCornerTurn`, instead of re-finding it along the capsule's forward.
 - **The gate stays open through the traversal.** The climb's exit check can run on the hand-off tick itself, before the climb's own surface pass judges the face. Read as "can't hold", it dropped the body the instant the mantle down handed over.
 - **The lip search.** `MantleDownHangDrop` is how far below the lip, along the wall, the hang capsule centre lands (the "down" warp target). If that leaves the idle hands' height above the lip, the hand row finds no wall there. It then steps down to the lip's edge, up to `ClimbHandRowLipSearch` (30 cm), and the hands hold it ([Grab & hold](climb-enter-detection.md#1-seed-rows-the-hands-first)).
 - **No entry phase:** the limb pins arm at once.

@@ -6,9 +6,10 @@ Climbing needs one stable answer about the wall each tick: *can the hands hold h
 holds        = hand-row cells within ±ClimbHandWindowHalfWidth that a hand may touch
 grab / stay  : holds ≥ ClimbHandRowMinCells       and  the frame's lean is climbable
 move         : holds ≥ ClimbHandRowMinCellsToMove
-frame normal = normalize( Σ coverage_i · n_i )      down the body strip, feet row → hand row
+frame normal = normalize( Σ coverage_i · n_i )      down the body strip, feet row → hand row; n_i from the map's shape
 frame point  = the surface under the body           (the strip's surface where there's none)
 v_in         = clamp((gap − standoff) / dt, ±ClimbIntoWallSpeed)
+capsule      = ClimbCapsuleRadius thin in any climb mode, held one standoff (ClimbWallStandoff) off the frame's plane
 ```
 
 There's no separate detection grid or sweep. The off-wall grab is a cheap **hand-row probe**, which is the map's first stage on its own. Part of the [Climbing docs](README.md).
@@ -57,6 +58,11 @@ The map only **describes** the wall. Each cell records whether a hand may touch 
   - The strip runs down the body's column (±`ClimbFrameStripHalfWidth`, default 0), from the feet row up to the hand row. It covers the whole body, so the capsule's tilt fits both the hands and the feet.
   - It takes a sample every half cell, weighted by its coverage. A hole carries no weight, so in a hang the normal is the hands' alone.
   - The samples ride the body, so the normal moves continuously as it climbs.
+  - **Each sample's normal comes from the map's shape** (`SampleShapeNormal`, `bClimbFrameShapeNormals`), not from the triangle the trace hit. It's the cross product of the map's points one cell up and down and one cell to either side.
+    - *Why:* a trace on a faceted mesh returns the flat face's normal. On UE's 32-sided cylinder, that normal stayed put across a facet and jumped 11.25° at each edge.
+    - Right at an edge it also flipped back and forth for a few ticks. The map is traced along last tick's frame normal, so a frame tilted toward the next facet landed the trace back on the last one.
+    - The body, the map and the limbs shook. Shape normals turn smoothly, and on a flat wall they're the face's normal.
+    - Holds and pins keep the traced normal: that's the real surface at the contact.
   - It's smoothed lightly (`ClimbFrameNormalSmoothingSpeed`, 20/s) for faceted meshes, and raw on the first tick. Every bit of smoothing is lag on a curve; the old coverage grid's plane ran at 10/s and lagged about six ticks.
 - **The point** is the real surface **under the body** (`Locate` + `Sample`).
   - Where there's no surface under the body (a hole at the waist, a hang), it's the strip's covered surface instead, blended by the coverage under the body (smoothstep 0.25 → 0.75). So the standoff target doesn't jump as the body crosses a wall's edge.
@@ -81,7 +87,7 @@ The map only **describes** the wall. Each cell records whether a hand may touch 
    - the holds' wall faces the climber within `MinHorizontalDegreesToStartClimbing` (25°, horizontal);
    - the stick pushes into it: `dot(intent, −n) ≥ ClimbEnterIntoWallDot` (0.5).
 4. **The full map** is built in the holds' frame and the frame is taken from it. The frame's lean must be climbable, and the holds must still pass.
-5. **Fit:** the capsule at its climb pose (moved along the frame's normal to the standoff, facing the surface) must fit, shrunk by `ClimbFitSkin` (3 cm, shared by every climb fit).
+5. **Fit:** the **climb capsule** (`ClimbCapsuleRadius`) at its climb pose (moved along the frame's normal to the standoff, facing the surface) must fit, shrunk by `ClimbFitSkin` (3 cm).
 6. `CanClimbNow()` → `URogueClimbTransition` grabs and starts the [entry phase](#6-the-entry-phase). No grab → the caches are cleared, so a stale frame is never handed over.
 
 ## 5. Stay & move (climbing)
@@ -114,7 +120,7 @@ The grab from the air gets its own phase (`BeginClimbEntry`, started by the clim
 - **Hand-offs** (corner turn, mantle down) have no entry: the pins arm at once.
 
 ## 7. Wall contact: standoff, not a press
-- Each tick the climb mode measures the perpendicular gap from the capsule centre to the climb frame's **plane**. It moves toward `ClimbWallStandoff` (0 = auto = capsule radius, just touching), clamped to `ClimbIntoWallSpeed` (40 cm/s).
+- Each tick the climb mode measures the perpendicular gap from the capsule centre to the climb frame's **plane**. It moves toward the **standoff** (`ClimbWallStandoff` on the mover component, read through `GetClimbStandoff`; 0 = the walking capsule radius), clamped to `ClimbIntoWallSpeed` (40 cm/s).
   - It eases to a stop on arrival, and nudges back **out** if the capsule sank past the standoff.
   - It isn't scaled by the climb's surge: contact shouldn't pulse with the anim.
 - **Why (the hang bug):** a constant press had nothing to brace against in a hang (the body over a void, only the hands on the wall).
@@ -123,6 +129,35 @@ The grab from the air gets its own phase (`BeginClimbEntry`, started by the clim
   - `ClimbIntoWallSpeed = 0` stopped the fall but left a gap: the press had been doing two jobs.
 - Measuring to the **infinite plane** keeps the standoff valid even when the wall only exists up at the hands.
 - **Watch item:** on a vertically **concave** wall, a standoff from the surface under the waist can pull the capsule's ends into the wall. One fix idea is a standoff from the most protruding strip sample.
+
+### The climb capsule and the standoff
+The walking capsule used to do two jobs on the wall: it was the collision volume, and through "standoff 0 = its radius" it also set the body's distance from the wall. The two want different sizes.
+- The clips put the wall about 37–40 cm from the capsule centre: the corner turn's baked holds sat 5–9 cm in front of a 45 cm plane.
+- Collision only needs the torso.
+- At 45 cm the one capsule ground against the wall. A corner turn's end pose, tested with a 3 cm skin, could also leave the real capsule inside the wall, and the climb's first sweep stuck.
+
+So the two are split:
+
+```
+standoff      = ClimbWallStandoff (0 = the walking radius)      every place the climb puts the body against a wall
+climb capsule = ClimbCapsuleRadius (25 cm) in any climb mode    collision, and every climb fit test
+walking size  = the capsule as authored                         fits that end standing (the mantle-up landing)
+```
+
+- **One standoff** (`GetClimbStandoff`) is used by:
+  - the climb mode's contact;
+  - the grab's pose and the entry's arrival;
+  - the stride check's destination;
+  - the corner probe and its poses, and the predicted pins' clip corner;
+  - the mantle-down hang.
+
+  Set it to where the clips have the wall (about 38 cm for these clips) to hold the body at its authored distance.
+- **The climb capsule** (`RefreshClimbCapsuleSize`, in pre-sim) applies as soon as any climb mode starts: climbing, mantles, corner turns. Shrinking never collides.
+  - It grows back to the walking radius once out of them, but **only where the walking capsule fits**. When the body lets go it may still be up against the wall. It grows as soon as the body has moved clear, and logs `[ClimbCapsule] … keeping the climb radius until it does` once meanwhile.
+  - The half height stays as authored, because it places the mesh.
+- **Thinner than the standoff, it sits clear of a flat wall** (20 cm with the defaults). There's no grinding or snagging, and `ClimbFitSkin` matters less.
+- **Hits are unaffected.** Projectiles hit the mesh's physics asset: on the `Projectile` channel the capsule's `Pawn` profile ignores them and `CharacterMesh` blocks them. So the hit result names the bone, which is what a one-hand lose-grip reaction needs.
+- **The mantle probes keep the walking size:** their distances are measured from a standing body, and the landing ends standing.
 
 ## Settings
 | Setting | Default | Meaning |
@@ -134,7 +169,10 @@ The grab from the air gets its own phase (`BeginClimbEntry`, started by the clim
 | `ClimbHandRowMinCells` / `…ToMove` | 1 / 2 | Grab and stay / move |
 | `MaxWallTiltFromVerticalDegrees` | 40° | The body's overhang limit (and the mantle's strict face rule) |
 | `ClimbSurfaceCeilingDegrees` | 80° | A sample facing down more than this is no hold |
-| `ClimbFitSkin` | 3 cm | Shrink of every climb fit test |
+| `ClimbFitSkin` | 3 cm | Shrink of the climb's fit tests (the corner turn's poses test the real capsule) |
+| `ClimbWallStandoff` | 0 = the walking radius | The one standoff: target gap from the capsule centre to the frame's plane (about 38 cm puts the body where these clips have the wall) |
+| `ClimbCapsuleRadius` | 25 cm | The capsule's radius in any climb mode; 0 = keep the walking radius |
+| `bClimbFrameShapeNormals` | on | Frame and move-direction normals from the map's shape; off = the traced normals |
 | `ClimbFrameStripHalfWidth` | 0 cm | Strip width either side of the body's column |
 | `ClimbFrameNormalSmoothingSpeed` | 20 /s | Frame normal smoothing; 0 = raw |
 | `ClimbSampleReach` | 70 cm | How far ahead the grab probe looks (60 felt right in testing) |
@@ -148,14 +186,17 @@ The grab from the air gets its own phase (`BeginClimbEntry`, started by the clim
 | `ClimbEntryIKDelay` | 0.2 s | Fallback wait without the pose curve |
 | `ClimbEntryInputDeadZone` | 0.4 s | The stick is ignored this long after the grab |
 | `ClimbEntryMaxDuration` | 1 s | Arm the IK anyway after this |
-| `ClimbWallStandoff` (mode) | 0 = auto | Target gap to the frame's plane |
 | `ClimbIntoWallSpeed` (mode) | 40 cm/s | Standoff correction speed |
 
 ## Debug
 - **`game.climbing.DebugDraw`:**
   - **The grab's fit capsule:** green = fits (the grab is available), red = blocked.
   - **The entry label** (orange, over the head), for example `climb entry: 12 cm to the wall | limb IK waits: Stance_HandL 0.41 / 0.67 | stick in 0.25 s`.
-  - **Logs:** `[ClimbSurface] the climb can't hold: …` (why the climb dropped) and `[ClimbEntry] timed out …`.
+  - **Logs:** `[ClimbSurface] the climb can't hold: …` (why the climb dropped), `[ClimbEntry] timed out …` and `[ClimbCapsule] … keeping the climb radius until it does`.
+- **`game.climbing.DebugShake`** (off): one log line per tick while climbing.
+  - It logs the body's move (toward the wall, sideways, up) and turn in the climb frame, and how far the frame turned and moved.
+  - It also logs the standoff error, the clip's speed, the stick, the stride check and the map's seed column.
+  - A jitter shows as a value that flips sign tick to tick. That's how the faceted cylinder was found.
 - **`game.climbing.DebugSurfaceMap`:** the map itself (see [Surface warp](surface-warp.md#debug)), plus:
   - **Row labels:**
     - the hand row: `hand row (idle clip, on a lip 12 cm below): 3 hold(s)`, white or red;

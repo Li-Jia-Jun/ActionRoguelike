@@ -155,7 +155,7 @@ out = dir / max(|dir.x|, |dir.y|) · |in|     // (0.707, 0.707) → (1, 1);  (1,
 
 ```
 ahead     = (s, t)_body + ClimbMoveLookahead · normalize(stick right, stick up)      on the map, along the surface
-n_move    = lerp(frame normal, map normal at ahead, coverage at ahead)
+n_move    = lerp(frame normal, the map's shape normal ahead, coverage ahead)
 up, right = the frame's up / right, turned onto n_move by the minimal rotation
 direction = up · stick.x + right · stick.y
 ```
@@ -164,6 +164,7 @@ direction = up · stick.x + right · stick.y
 
 - **(s, t)_body** is `ClimbMoveReferenceUV`, set with the frame: the body's own spot, or the strip's covered middle where there's no surface under the body.
 - **The minimal rotation:** round a vertical cylinder, right wraps round it and up stays up; up a bulge, up tips with the surface.
+- **The normal ahead is the map's shape normal** (`SampleShapeNormal`), not the facet the point lands on. On a faceted mesh the direction otherwise kinked by a facet's angle at every edge.
 - **No surface ahead** (past an edge, over a hole): the coverage drops to 0, giving exactly the frame's basis. After the rebase, the map's flat frame is the climb frame.
 - **`ClimbMoveLookahead` (5 cm):**
   - 0 = the tangent right at the body. That follows a smooth curve exactly; the standoff fixes the tiny per-tick drift.
@@ -200,7 +201,7 @@ pass = the lead hand's next hold is surface a hand may touch
 - **The body at the destination:**
   - The strip's frame, shifted along the surface by the stride (`SampleClimbStrip` with an offset). Its point is the surface under the destination body where there is some.
   - The overhang limit applies to that frame. A walkable destination is fine: arriving, the climb hands off to walking.
-  - The capsule there is moved to the standoff off that surface, facing it, and fit-tested skin-shrunk (`DoesClimbCapsuleFit`, `ClimbFitSkin`).
+  - The climb capsule there (`ClimbCapsuleRadius`) is moved to the standoff off that surface, facing it, and fit-tested skin-shrunk (`DoesClimbCapsuleFit`, `ClimbFitSkin`).
 - **No turn limit by default.** The map already draws the climb / corner line: a bend it marches across is climbed, one it stops at is a corner. A per-stride limit would block a smooth cylinder: one ~90 cm strike round a 75 cm radius turns ~69°.
 - **Blocked → turn.** A blocked stride heading sideways (the corner turn's side rule: `|stick.y| ≥ CornerTurnIntentThreshold` and dominant) lets that side's corner probe reach to where the map's hand row ends ([Corner turns](corner-turns.md#blocked--turn)). So a turnable corner the climb stopped short of is offered, while a dead end (a thin wall) stays blocked.
 - Stopping a stride short of a dead end is intended. The check isn't relaxed to "the hands keep some purchase at the destination".
