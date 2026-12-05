@@ -7,6 +7,7 @@
 #include "ActionSystem/GameplayEvent/FRogueGameplayEventData.h"
 #include "RogueLimbSwivelSolver.h"
 #include "RogueClimbSurfaceMap.h"
+#include "RogueClimbRollingBall.h"
 #include "RogueCharacterMoverComponent.generated.h"
 
 class UAnimMontage;
@@ -169,18 +170,19 @@ enum class ERogueClimbCornerType : uint8
 };
 
 /**
- * Per-side corner-turn probe result (refreshed each pre-sim tick while climbing). Everything is expressed in the CORNER
- * FRAME: the corner line is the exact intersection of the current climb plane and the detected side face, and the two
- * transforms are built off it - Mid = rounding the corner (facing the bisector; the clip's first strike), End = on the
- * new face in the climb mode's pose (the second strike / the climb hand-off). Capsule-centre transforms.
+ * Per-side corner-turn probe result (refreshed each pre-sim tick while climbing), read from that side's rolling ball. The
+ * CORNER FRAME: the corner line is the exact intersection of the two faces the ball rests on either side of the bend, and
+ * Mid = where the ball rounds it (facing the bisector; the clip's first strike) - a capsule-centre transform. The second
+ * strike's End, on the new face, is found as the turn reaches the corner (URogueCharacterMoverComponent::FindCornerTurnEnd).
  */
 USTRUCT(BlueprintType)
 struct FClimbCornerProbeResult
 {
 	GENERATED_BODY()
 
-	// True when a corner of a supported angle was found on this side AND both transforms fit AND the new face has enough
-	// hand purchase to keep climbing (the always-succeed contract - a commit while this is true can't strand you).
+	// True when a corner of a supported angle was found on this side (not a step) AND the Mid pose fits. The new face's End -
+	// its room, its fit and its hand purchase - is found as the turn reaches the corner (FindCornerTurnEnd): a new face that
+	// can't take the turn holds it at the corner rest, and pulling back returns to the old face.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|Corner")
 	bool bAvailable = false;
 
@@ -198,15 +200,15 @@ struct FClimbCornerProbeResult
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|Corner")
 	FVector CornerDirection = FVector::ZeroVector;
 
-	// The new face's plane (from the hand-row probe hit).
+	// The new face's plane (where the rolling ball first rests on it past the bend).
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|Corner")
 	FVector NewWallNormal = FVector::ZeroVector;
 
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|Corner")
 	FVector NewWallLocation = FVector::ZeroVector;
 
-	// The current face AT THE CORNER: where the surface map's hand row ends (the climb frame without a map spot). The turn and
-	// the corner line are measured from it, and the turn's predicted pins rebuild the start face's holds on it.
+	// The current face AT THE CORNER: where the rolling ball last rests on it before the bend. The turn and the corner line are
+	// measured from it, and the turn's predicted pins rebuild the start face's holds on it.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|Corner")
 	FVector OldWallNormalAtCorner = FVector::ZeroVector;
 
@@ -217,9 +219,47 @@ struct FClimbCornerProbeResult
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|Corner")
 	FTransform MidTransform = FTransform::Identity;
 
-	// Strike 2: on the new face, oriented exactly like the climb mode (MakeFromZX(WallUp2, -N2)).
-	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|Corner")
-	FTransform EndTransform = FTransform::Identity;
+	// Why the probe accepted or rejected this corner (debug: logged per side when it changes). 0 = not probed (the stick isn't
+	// heading this way), 1 = available, 2 = the new face can't be climbed, 3 = a step to climb over (not a corner; up to
+	// ClimbStepOverMaxDepth deep), 4 = the ball stopped before any corner, 5 = beyond the arm, 6 = turn out of range, 7 = Mid
+	// doesn't fit, 10 = no corner within reach, 12 = no ball, 13 = the ball couldn't see far enough past the bend to tell a
+	// corner from a step, 14 = a step too deep to climb over and too shallow to turn round (the dead band between
+	// ClimbStepOverMaxDepth and CornerLandingDepth: blocked). (At the corner,
+	// FindCornerTurnEnd's: 8 = End doesn't fit, 9 = no hand purchase on the new face, 11 = the new face ends before the End
+	// pose.)
+	uint8 VerdictCode = 0;
+	FString Verdict;
+};
+
+/**
+ * What one side's rolling ball says about a corner (URogueCharacterMoverComponent::ReadCornerFromBall): the bend's samples, or
+ * why there's no corner. Indices are into that side's ball row (ClimbBallRows).
+ */
+struct FClimbBallCornerReading
+{
+	bool bCorner = false;
+	ERogueClimbCornerType Type = ERogueClimbCornerType::None;
+	int32 BendStart = INDEX_NONE; // b0: the ball's last sample on face 1, before the bend
+	int32 BendEnd = INDEX_NONE;   // b1: where the bend's turn completes
+	// The samples the two faces are read from (contact + surface normal): b0 and the first sample past the bend, unless that
+	// one's contact sits on the edge and its sweep reported the OTHER face's normal (an edge touches both faces; the sweep
+	// names one). Then the nearest sample that rests on the face it reports - its normal within half the bend of the ball's
+	// own - back toward the body for face 1, on past the bend for face 2.
+	int32 Face1 = INDEX_NONE;
+	int32 Face2 = INDEX_NONE;
+	// No sample within a body window rests on its face: that face's normal is the ball's own (flat - it loses the wall's lean,
+	// but it's never the wrong face).
+	bool bFace1FromBall = false;
+	bool bFace2FromBall = false;
+	int32 Mid = INDEX_NONE;       // the bend sample where half its turn is reached
+	double BendTurn = 0.0;        // the ball's turn across the bend (degrees; + inner, - outer)
+	double StartDistance = 0.0;   // along the surface (the ball's contacts), body -> face 1's sample (cm)
+	double LookedPast = 0.0;      // how far off face 1's plane the step check followed the surface past the bend (cm) - a step's depth
+	double MostBack = 0.0;        // the most the surface turned back within that (degrees)
+	double TurnFromBody = 0.0;    // the new face's turn from the climb frame's face, the bend's way (degrees)
+	double NeedLength = 0.0;      // > 0: the ball must roll on to this length (cm of its path) before this side can be read
+	uint8 VerdictCode = 0;        // no corner: why (FClimbCornerProbeResult::VerdictCode)
+	FString Verdict;
 };
 
 /** Outcome of one corner-turn tick (URogueCharacterMoverComponent::AdvanceCornerTurn). */
@@ -253,11 +293,22 @@ struct FRogueCornerTurnState
 	float StrikeClipAngle[2] = { 0.0f, 0.0f };   // the clip's own rotation over the strike (radians) - rotation-warp progress
 	FTransform MeshRelative;                     // mesh-in-capsule transform (root motion lives in mesh space)
 
-	// Both faces' planes, to seed the climb plane on whichever face we finish on.
+	// Both faces' planes, to seed the climb plane on whichever face we finish on. The new one is where the probe's ball first
+	// rested on it - where strike 2's End is searched from (FindCornerTurnEnd).
 	FVector OldWallNormal = FVector::ZeroVector;
 	FVector OldWallLocation = FVector::ZeroVector;
 	FVector NewWallNormal = FVector::ZeroVector;
 	FVector NewWallLocation = FVector::ZeroVector;
+
+	// The corner as the probe read it - what strike 2's End is found from as the turn reaches the corner (FindCornerTurnEnd):
+	// the corner line (at the body's height, up), the old face's normal there and the turn.
+	FVector CornerPoint = FVector::ZeroVector;
+	FVector CornerDirection = FVector::UpVector;
+	FVector OldFaceNormalAtCorner = FVector::ZeroVector;
+	float TurnDegrees = 0.0f;
+	// Strike 2's target (StrikeTarget[1]) is found and valid. Until then the turn can't go past the corner rest.
+	bool bEndReady = false;
+	uint8 EndVerdictCode = 0; // the last End verdict logged (FClimbCornerProbeResult::VerdictCode's)
 
 	// --- PREDICTED PINS (URogueCharacterMoverComponent::SetupCornerTurnContactFrame) ---
 	// A corner as the pins read it: the corner line (Point at the middle pose's height, Dir up) and per face (0 = the start
@@ -440,6 +491,13 @@ public:
 	// the grab, the entry, the stride check, the corner turn's poses, the mantle down's hang.
 	float GetClimbStandoff() const;
 
+	// THE BODY'S DISTANCE FROM THE CLIMB FRAME's plane: the standoff plus this tick's step clearance (ClimbStepClearance) - what
+	// the climb mode holds the capsule centre at, what the entry arrives at. Over a flat wall they're equal. The clips still have
+	// the wall at the standoff: the map's flat plane moves out with the clearance (RefreshClimbFrame), so the pose's hands and
+	// feet still land on the surface, the arms reaching that much farther.
+	float GetClimbBodyStandoff() const { return GetClimbStandoff() + ClimbStepClearance; }
+	float GetClimbStepClearance() const { return ClimbStepClearance; }
+
 	/**
 	 * The climb's MOVE BASIS along the surface: the surface's up and right where the body is heading - ClimbMoveLookahead cm
 	 * along the surface from the body, in the stick's direction (StickUpRight: X = up the wall, Y = right) - the climb frame's
@@ -600,7 +658,8 @@ protected:
 	
 	// THE CLIMB SURFACE, every pre-sim tick - the surface map decides, the hands first (replaces the 3x5 coverage grid):
 	//  - CLIMBING: the full map in last tick's climb frame (or the caches a hand-off left, or a hand-row probe along the
-	//    capsule's forward when there's neither), then the frame (RefreshClimbFrame), then the gates: the hand row's holds
+	//    capsule's forward when there's neither), shaped by the stick (MakeClimbMapShape: reaching farther where it heads, the
+	//    rows off the hand and feet rows only round the body), then the frame (RefreshClimbFrame), then the gates: the hand row's holds
 	//    (CanClimbNow / CanMoveWhileClimbing) and the frame's lean (IsClimbableLean).
 	//  - OFF THE WALL (not in any climb mode, and airborne if that's required): the ENTRY probe - the hand row only, along
 	//    the capsule's flat forward. Holds there, facing the climber, and a push into the wall -> the full map + the frame, its
@@ -712,11 +771,46 @@ protected:
 	// Publishes ClimbLimbIKPlanes (end of RefreshLimbPins): the wall face(s) the limb IK keeps knees/elbows clear of.
 	void RefreshLimbIKPlanes(const USkeletalMeshComponent* Mesh);
 
+	// THE CLIMBING MAP'S SHAPE (MakeClimbMapShape), for BuildClimbSurfaceMap: how far the map reaches to each side and past its
+	// bottom / top, and the BODY BAND - the columns where the rows off the hand and feet rows are marched. The cell spacing never
+	// changes (ClimbSurfaceMapHalfWidth / Columns, Bottom / Top / Rows set it): the reaches round up to whole cells.
+	struct FClimbMapShape
+	{
+		double Left = 0.0;       // cm along s from the body's column to the left edge
+		double Right = 0.0;      // ... to the right edge
+		double ExtraBelow = 0.0; // cm of rows added below ClimbSurfaceMapBottom
+		double ExtraAbove = 0.0; // ... above ClimbSurfaceMapTop
+		double BandMinS = TNumericLimits<double>::Lowest(); // the body band (cm along s; the defaults = every column)
+		double BandMaxS = TNumericLimits<double>::Max();
+	};
+
+	// The shape for this climbing tick, from the stick (the settled input the stride
+	// check reads right after) - each of the 8 directions leads on its own axes:
+	//  - SIDEWAYS: the side the stick heads (its sideways part >= sin 22.5 deg) reaches max(ClimbSurfaceMapHalfWidth,
+	//    CornerBlockedMaxReach + a cell) - the blocked -> turn search sees its full reach; any other side (both, with no
+	//    sideways push) reaches the corner arming (GetCornerArmReach), the hand window and the planted limbs, plus a cell.
+	//  - UP / DOWN: the edge the stick heads moves out by a stride (the stride check's travel x the push's up part) plus a cell,
+	//    so the destination body and the next holds are measured, not extended past the edge.
+	//  - THE BAND: the body's column to the stride's destination (the push's sideways part x the travel), +- the strip's half
+	//    width and a cell (the shape normal reads one cell either side).
+	FClimbMapShape MakeClimbMapShape(const FMoverInputCmdContext& InputCmd, const FVector& Center, const FVector& PlaneNormal) const;
+
+	// The stick's HEADING on the wall, (right, up) normalized: the settled stick - zero in the entry's brace (the stick is
+	// ignored there) or below FootPlantIdleInputDeadzone. An axis leads when the heading's part along it is at least
+	// sin 22.5 deg (the map's reach, the ball's side).
+	FVector2D GetClimbStickHeading(const FMoverInputCmdContext& InputCmd) const;
+
+	// How far along the hand row the corner probe looks for a corner each tick on either side (RefreshCornerProbes): the
+	// outer arming distance, or the standoff + the inner one, whichever is farther.
+	double GetCornerArmReach() const;
+
 	// Builds ClimbSurfaceMap in the frame (PlaneNormal, PlanePoint) around the capsule centre (FClimbSurfaceMap::BuildFromSeedRows,
 	// the seed rows from GetClimbSeedRowHeights). bHandRowOnly = stage 1 only (the grab probe). FrontReach / BackReach < 0 = the
-	// map's own settings.
+	// map's own settings. Shape = the climbing tick's shape (MakeClimbMapShape); null = the fixed, symmetric map, every row
+	// across the whole width (the grab, the entry, the corner turn's end pose).
 	void BuildClimbSurfaceMap(FClimbSurfaceMap& OutMap, const FVector& Center, const FVector& PlaneNormal, const FVector& PlanePoint,
-		bool bHandRowOnly, double FrontReach = -1.0, double BackReach = -1.0, bool* bOutSeedRowsFromIdleClip = nullptr) const;
+		bool bHandRowOnly, double FrontReach = -1.0, double BackReach = -1.0, bool* bOutSeedRowsFromIdleClip = nullptr,
+		const FClimbMapShape* Shape = nullptr) const;
 
 	// Draws ClimbSurfaceMap under game.climbing.DebugSurfaceMap.
 	void DrawClimbSurfaceMapDebug(bool bSeedRowsFromIdleClip) const;
@@ -730,6 +824,17 @@ protected:
 	// The body STRIP's surface, shifted by Offset in (s, t) from the body: the map's normals down the strip from the feet row to
 	// the hand row (+- ClimbFrameStripHalfWidth), and their points, weighted by coverage. False = no surface along it.
 	bool SampleClimbStrip(const FVector2D& Offset, FVector& OutNormal, FVector& OutPoint, FVector2D& OutMeanUV) const;
+
+	// THE STEP CLEARANCE at BodyUV (cm, >= 0): how much farther out than the standoff the capsule must sit, off the plane
+	// (PlanePoint, PlaneNormal), to clear what sticks out of the map round it. Every valid cell under the capsule's footprint
+	// (a stadium in (s, t): the climb capsule's radius round its axis) that rises off the plane by more than the gap the
+	// standoff leaves (standoff - capsule radius - ClimbFitSkin) pushes it out by the excess; a cell outside the footprint
+	// counts less with its distance from it (a ClimbStepOverMaxDepth step counts nothing ClimbStepClearanceLead away), so the
+	// body eases out before a step reaches it. A flat wall gives 0; at most ClimbStepOverMaxDepth. Only cells facing within 60
+	// deg of the plane's normal count (a step's face; not a floor, nor the far wall of an inner corner). OutWorstPoint
+	// (optional) = the surface point of the cell that set it.
+	double ComputeClimbStepClearance(const FVector2D& BodyUV, const FVector& PlanePoint, const FVector& PlaneNormal,
+		FVector* OutWorstPoint = nullptr) const;
 
 	// THE ENTRY phase, each pre-sim tick after the frame: has the body arrived at the standoff, is the pose ready (the pose
 	// curve's blended value, else the delay) - both, or the max duration: the limb pins arm; with the input dead zone passed
@@ -745,6 +850,9 @@ protected:
 	// Debug (game.climbing.DebugShake): one log line per tick with the body's move and turn in the climb frame, the frame's
 	// own change, the standoff error, the clip's speed, the stick and the stride check - to find what jitters.
 	void LogClimbShake(const FMoverInputCmdContext& InputCmd);
+	// Debug (game.climbing.DebugRollingBall): draws this tick's balls (ClimbBallRows) and logs their cost every 2 s next to the
+	// map build's, with each side's bends. BallMs / BallSweeps: this tick's balls, both sides.
+	void DrawClimbRollingBallDebug(double BallMs, int32 BallSweeps);
 	// One check of the stride StickUpRight asks for, on Clip (the clip that stick plays) from PhaseTime (seconds into it).
 	// LeadHand = the hand lifting off now (its stance curve name): only its next hold counts, and the body where it'll be when
 	// that hand plants. NAME_None (from idle, a turn) = either hand's next hold, the body at the farther one.
@@ -758,9 +866,13 @@ protected:
 	// face, or a hair's penetration, isn't a miss.
 	bool DoesClimbCapsuleFit(const FVector& Center, const FVector& FaceNormal) const;
 
-	// How far the hand row runs on, unbroken, to this side of the body before the surface ends (cm along it; an edge, or a turn
-	// the map won't march - a corner), up to MaxDistance. 0 without a hand row.
-	double GetClimbHandRowRunLength(float Side, double MaxDistance) const;
+	// A pose for a strike that moves with collision relaxed (the corner turn): it must fit the REAL climb capsule, no skin. Where
+	// something pokes in, it's pushed out along OutDirection by up to 10 cm (Location moved to the spot that fits). False if
+	// nothing within that fits.
+	bool FitClimbCapsulePushedOut(FVector& Location, const FQuat& Rotation, const FVector& OutDirection) const;
+
+	// The rolling ball's settings: the climb capsule's radius and the ClimbBall* steps.
+	FClimbRollingBallSettings MakeClimbBallSettings() const;
 
 	// THE CLIMB'S COLLISION SIZE: the capsule as it is in any climb mode - the walking half height and ClimbCapsuleRadius (the
 	// walking radius when that's 0). What the climb's fit tests use.
@@ -894,18 +1006,36 @@ protected:
 	// (behind the cheap gate) so a button press only fires when it's guaranteed to succeed (Zelda-style affordance).
 	void RefreshMantleDownProbe();
 
-	// Corner probes (run each pre-sim tick while climbing): probes BOTH sides every tick (stick-independent, so availability
-	// can drive a prompt/anim and the debug draw shows both). Populates LeftCorner/RightCorner.
-	void RefreshCornerProbes();
+	// Corner probes (run each pre-sim tick while climbing): only the side the stick heads - the map's sideways lead, or the turn
+	// transition's own test - since only a sideways stick can start a turn; the other side is "not probed". Rolls that side's
+	// ball (ClimbBallRows) from the hand seed just as far as ReadCornerFromBall asks, then ProbeCorner. Populates
+	// LeftCorner/RightCorner.
+	void RefreshCornerProbes(const FMoverInputCmdContext& InputCmd);
 
-	// One side (Side = +1 right / -1 left), FROM WHERE THE SURFACE MAP'S HAND ROW ENDS - EndDistance cm along it from the
-	// body: face 1 at the corner (its normal and point from the map there; the body's frame without a map spot). From there,
-	// at the hand row's height: an INNER side ray (a wall beside you), else an OUTER edge test (the face ends) + wrap ray
-	// (from past the edge and behind the face, back toward the body - finds the side face). Then the corner line = plane
-	// intersection, Mid/End transforms in the corner frame, and fit + new-face hand-purchase validation.
-	// bArmLimited: the face must end within the arm (CornerInnerArmDistance / CornerOuterArmDistance) along the hand row; off
-	// on a side a blocked stride heads (CornerBlockedMaxReach caps how far the end is searched for instead).
-	FClimbCornerProbeResult ProbeCorner(float Side, double EndDistance, bool bArmLimited) const;
+	// THE BALL DRAWS THE LINE between a climb and a corner. Reading one side's ball from the body outward, the first stretch
+	// that turns at least GetCornerMinTurnDegrees within CornerBodyWindow, starting within SearchTo (cm along the surface), is
+	// the event: its bend runs from b0 (the last sample on face 1) to b1 (where the turn completes). It's a step, not a corner -
+	// and nothing past a step is read - if past b1 the ball turns back by more than half of it before its contacts are
+	// CornerLandingDepth off face 1's plane (3 = climbed over, up to ClimbStepOverMaxDepth deep; 14 = deeper: the dead band),
+	// or if the new face has turned less than half the bend from the climb frame's face (the body's: 3). A ball that stops
+	// before covering that depth offers nothing (13). Otherwise it's a corner: + inner, - outer. NeedLength asks the caller to
+	// roll the ball on first.
+	FClimbBallCornerReading ReadCornerFromBall(const FClimbRollingBallRow& Row, float Side, double SearchTo) const;
+
+	// One side (Side = +1 right / -1 left) from its ball's reading: face 1 = the ball's last rest on it before the bend, face 2
+	// = its first past it (contacts + surface normals); the corner line = their planes' intersection; Mid = the ball where half
+	// the bend is turned, pushed out to the standoff and slid down to the body's height, then its fit. (The End waits for the
+	// turn to reach the corner: FindCornerTurnEnd.)
+	// bArmLimited: the corner must lie within the arm (CornerInnerArmDistance / CornerOuterArmDistance) along the surface; off
+	// on a side a blocked stride heads (CornerBlockedMaxReach caps how far the reading searched instead).
+	FClimbCornerProbeResult ProbeCorner(float Side, const FClimbRollingBallRow& Row, const FClimbBallCornerReading& Reading, bool bArmLimited) const;
+
+	// STRIKE 2's END, found as the turn reaches the corner (AdvanceCornerTurn, pushing past the corner rest): a fresh ball rolled
+	// along the new face from the probe's first rest on it, to where it's the end offset (CornerInner/OuterEndOffset) from the
+	// corner line - pushed out to the standoff along its normal there, at Mid's height - then the capsule fit and the new face's
+	// hand purchase (the grab's hand-row test). OutEnd = the pose. False if the new face ends first (it turns off by more than
+	// half the corner, or the ball stops), the pose doesn't fit, or there's no hold; OutCode / OutVerdict say which.
+	bool FindCornerTurnEnd(FTransform& OutEnd, uint8& OutCode, FString& OutVerdict) const;
 
 	// The least turn a corner may have (degrees): the lower of CornerMinTurnDegrees and the map's turn limit less
 	// CornerTurnMapMargin - so every crease the map stops at is one the corner can take.
@@ -1857,63 +1987,101 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown")
 	FGameplayTag MantleDownTiltBlendEventTag;
 
-	// --- Corner turns (probe) ---
-	// The MAP draws the line between a climb and a corner: the probe runs on a side only where the surface map's hand row
-	// ENDS within the arms (GetClimbHandRowRunLength) - a bend the map marches across (a cylinder) is climbed, one it stops at
-	// (a turn sharper than ClimbSurfaceMapMaxTurnPerCell, an edge) is a corner - and it probes FROM that end: face 1 at the
-	// corner, so the turn and the corner line are measured at the crease, not at the body (on a curved face the body's frame
-	// has turned away from it). Inner = side ray hits a wall beside you; outer = the face ends and a wrap ray finds the side
-	// face around the edge. Both resolve to the same corner frame.
+	// --- The rolling ball (RogueClimbRollingBall.h) ---
+	// A ball the size of the climb capsule (its radius = GetClimbCapsuleSize's) rolled along the hand row's height to each side
+	// with sphere sweeps: it follows the outer surface of whatever is there, bridges what it can't fit into and nestles in
+	// creases - the body's view of the wall. The corner probe reads it (ReadCornerFromBall). ADAPTIVE STEPS: the long step on a
+	// smooth stretch (cm of the ball centre's path; capped at 0.9 x the radius so the ball pivots round an edge instead of losing
+	// it), the short step right after one that turned ClimbBallSmoothDegrees or more, doubling back up while smooth.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|RollingBall", meta = (ForceUnits = "cm", ClampMin = "1.0"))
+	float ClimbBallStep = 20.0f;
 
-	// (No height knob: the probe runs at the surface map's HAND row - the same single authority as the climb itself. A valid
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|RollingBall", meta = (ForceUnits = "cm", ClampMin = "1.0"))
+	float ClimbBallMinStep = 8.0f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|RollingBall", meta = (ForceUnits = "degrees", ClampMin = "0.1", ClampMax = "90.0"))
+	float ClimbBallSmoothDegrees = 8.0f;
+
+	// --- Corner turns (probe) ---
+	// The ROLLING BALL draws the line between a climb and a corner (ReadCornerFromBall): each side's ball is read from the body
+	// outward, and the first stretch that turns at least the min turn within CornerBodyWindow is the event. It's a STEP (no turn -
+	// climbing over it is the stride's job) if the surface turns back before it's CornerLandingDepth off your face, or if the new face is
+	// back within half the bend of the face the body is on (a step whose first half is behind the ball, or under the min turn);
+	// otherwise a corner - inner
+	// where the ball turned concave (it ran into the new face), outer where it pivoted round an edge. The faces are where the
+	// ball rests just before and just past the bend, so the turn and the corner line are measured at the crease (on a curved
+	// face the body's frame has turned away from it), and clutter in a crease narrower than the ball is bridged. A gentle curve
+	// (turning less than the min within the window) is climbed.
+
+	// (No height knob: the ball rolls at the surface map's HAND row - the same single authority as the climb itself. A valid
 	// climb only needs the hand row, so the turn does too; lower probes would wrongly reject a corner while hanging, where the
 	// faces only exist up at the hands.)
 
-	// INNER arming: the hand row must end (at the inner corner) within (capsule radius + this) of the body, along the surface.
+	// INNER arming: the inner corner must lie within (capsule radius + this) of the body, along the surface.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float CornerInnerArmDistance = 20.0f;
 
 	// BLOCKED -> TURN: when the stride check blocks a stride toward this side (the next hold lies past an edge, the capsule
-	// would hit a side wall), the corner probe on that side looks for where the surface map's hand row ENDS - the edge or the
-	// corner, however far the stride check stopped the climb from it - up to this (cm), past the arms, and probes from there.
-	// The climb stops a stride short of a corner, beyond the arm distances, so without it a turnable corner was never offered.
-	// A side with nothing to turn onto (a thin wall, a narrow gap) still finds no valid corner and stays blocked. The farther,
-	// the more the corner clip's warp stretches its path. 0 = off.
+	// would hit a side wall), the corner probe on that side reads the ball for a corner up to this far (cm along the surface),
+	// past the arms - however far the stride check stopped the climb from it. The climb stops a stride short of a corner, beyond
+	// the arm distances, so without it a turnable corner was never offered. A side with nothing to turn onto (a thin wall, a
+	// narrow gap) still finds no valid corner and stays blocked. The farther, the more the corner clip's warp stretches its
+	// path. 0 = off.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float CornerBlockedMaxReach = 120.0f;
 
-	// OUTER arming: the hand row must end (at the outer edge) within this of the body, along the surface. (Without a map spot
-	// to probe from, the edge-test ray sits this far to the side of the body.)
+	// OUTER arming: the outer edge must lie within this of the body, along the surface.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float CornerOuterArmDistance = 30.0f;
 
-	// OUTER wrap ray origin: this far past the edge-test point (laterally; the edge test sits half a cell + 10 cm past the
-	// hand row's end) ...
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float CornerOuterWrapOut = 30.0f;
-
-	// ... and this far BEHIND the current face's plane, so the ray fired back toward the body strikes the side face.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "1.0"))
-	float CornerOuterWrapDepth = 25.0f;
-
 	// Accepted turn angle (between the two face normals); the clips are authored for ~90 and the warp absorbs the rest of this
-	// window. The effective min is the lower of this and (ClimbSurfaceMapMaxTurnPerCell - CornerTurnMapMargin): the probe only
-	// runs where the map stopped at a sharp turn, so any turn the map won't march across must be a turn the corner can take -
-	// no dead band (GetCornerMinTurnDegrees).
+	// window. The effective min is the lower of this and (ClimbSurfaceMapMaxTurnPerCell - CornerTurnMapMargin): any crease the
+	// map won't march across (the climb can't stride over it) must be a turn the corner can take - no dead band
+	// (GetCornerMinTurnDegrees).
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
 	float CornerMinTurnDegrees = 60.0f;
 
 	// THE MARGIN under the map's turn limit: the corner accepts turns down to (ClimbSurfaceMapMaxTurnPerCell - this). The map
-	// and the probe measure a crease in different places - the map's step from a cell just before it to a hit right at it, the
-	// probe from the hand row's end (up to half a cell before it) to its ray's hit (past it) - and on convex faces the normals
-	// turn away from the crease, so the probe reads a few degrees lower. Without a margin a crease just over the map's limit
-	// stopped the map and read just under it in the probe: neither climbed nor turned (two overlapping 3 m cylinders). Safe: the
-	// probe only runs where the map stopped, so a curve the map marches across never becomes a corner.
+	// and the ball read a crease in different places - the map's step from a cell just before it to a hit right at it, the ball
+	// from its last rest before it to its first past it - and on convex faces the normals turn away from the crease, so the ball
+	// reads a few degrees lower. Without a margin a crease just over the map's limit stopped the map and read just under it as a
+	// corner: neither climbed nor turned (two overlapping 3 m cylinders).
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "45.0"))
 	float CornerTurnMapMargin = 10.0f;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
 	float CornerMaxTurnDegrees = 120.0f;
+
+	// A BODY WIDTH along the ball's path (cm): a corner turns at least the min turn within this - a gentler curve is climbed.
+	// Wider = rounder corners count as corners.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "10.0"))
+	float CornerBodyWindow = 50.0f;
+
+	// THE ROOM A TURN NEEDS TO LAND (cm off the face you're on): the corner clips land the End pose about this far out along
+	// the new face (an inner 90 deg turn needs ~75 cm: CornerInnerEndOffset + the capsule radius + a margin). Past a bend the
+	// ball follows the new face until its contacts are this far off your face's plane - rolling past the corner if it must -
+	// and if the surface turns back by more than half the bend before that (a pivot round the far edge counts in full: the
+	// contacts stay on that edge while the ball turns), it's a STEP, not a corner: a block or a ledge sticking out less than
+	// this, or a recess shallower than this - nothing a turn could land on, so no turn is offered (it would stop at Mid with
+	// nowhere to go). Up to ClimbStepOverMaxDepth the stride climbs over it; deeper is the known dead band - blocked (verdict
+	// 14). A ball that stops short of this offers no turn (it can't tell a corner from a step: 13). Measured straight off
+	// your face, not along the surface, so a bevel counts by how far it sticks out.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float CornerLandingDepth = 75.0f;
+
+	// THE DEEPEST STEP CLIMBED OVER (cm off the face you're on): a block, ledge or recess no deeper than this is climbed over
+	// in stride. Between this and CornerLandingDepth a step is too deep to climb over and too shallow to turn round: blocked
+	// (the dead band, verdict 14). The stride's (Option 2) limit; the corner probe only reports which side of it a step is.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Steps", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float ClimbStepOverMaxDepth = 25.0f;
+
+	// HOW EARLY THE BODY MOVES OUT FOR A STEP (cm along the surface): a step sticking out of the wall pushes the body out by as
+	// much as it rises past the standoff's gap (GetClimbBodyStandoff) once under the capsule, and already as it nears - a
+	// ClimbStepOverMaxDepth step starts counting this far from the capsule's outline, less with distance (a shallower one,
+	// closer). Longer = an earlier, gentler move out; the move itself is capped at ClimbIntoWallSpeed. 0 = only once it's under
+	// the capsule.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Steps", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float ClimbStepClearanceLead = 30.0f;
 
 
 	// How far along the NEW face, away from the corner line, the End pose sits (capsule centre). Tune per type until the
@@ -2013,9 +2181,16 @@ protected:
 		bool bHandsOk = true;
 		// How far the stride takes the body (cm along the surface) - the corner probe's extra reach on a blocked side.
 		double BodyTravel = 0.0;
+		// The step clearance at the destination (cm): how much farther out than the standoff the ghost capsule sits.
+		double StepClearance = 0.0;
 		TArray<TPair<FVector, bool>, TInlineAllocator<2>> Holds; // each hand's predicted hold, and whether there's surface there
 	};
 	FClimbStrideCheckDebug ClimbStrideCheckDebug;
+	// The farthest a stride check has measured the body travelling (cm): with ClimbStrideFallbackDistance, how far the map's body
+	// band and its up / down lead reach toward the stick (MakeClimbMapShape).
+	double ClimbStrideMaxBodyTravel = 0.0;
+	// One warning per session when a stride check's destination strip reaches past the map's body band (ValidateClimbStride).
+	bool bWarnedStrideOutsideBand = false;
 	// BOTH feet lack a reachable foothold -> the whole lower body hangs (dead-hang upper body). Set from the foot probes.
 	bool bLowerBodyHanging = false;
 
@@ -2066,6 +2241,11 @@ protected:
 	// The (s, t) the move direction looks ahead from (GetClimbMoveBasis): the body's own spot on the map, blended toward the
 	// strip's covered middle as the surface under the body runs out (in a hang: up at the hands). RefreshClimbFrame.
 	FVector2D ClimbMoveReferenceUV = FVector2D::ZeroVector;
+	// THE STEP CLEARANCE this tick (cm): how much farther out than the standoff the body is held, to clear a step sticking out
+	// round it (ComputeClimbStepClearance at the body). RefreshClimbFrame; 0 off the wall and on the climb's first frame.
+	float ClimbStepClearance = 0.0f;
+	// The surface point of the cell that set it (debug).
+	FVector ClimbStepClearancePoint = FVector::ZeroVector;
 	// The basis the climb mode last moved along (GetClimbMoveBasis / GetLastClimbMoveBasis).
 	mutable FVector ClimbMoveBasisUp = FVector::ZeroVector;
 	mutable FVector ClimbMoveBasisRight = FVector::ZeroVector;
@@ -2125,6 +2305,24 @@ protected:
 	FQuat ShakeLastRotation = FQuat::Identity;
 	FVector ShakeLastFrameNormal = FVector::ZeroVector;
 	FVector ShakeLastFramePoint = FVector::ZeroVector;
+
+	// This tick's rolling balls (RefreshCornerProbes), [0] = left, [1] = right.
+	FClimbRollingBallRow ClimbBallRows[2];
+
+	// The rolling ball's cost window (DrawClimbRollingBallDebug), beside the map's: its last build's time and line traces (the
+	// map's trace counts every line trace it makes).
+	mutable int32 ClimbMapTraceCount = 0;
+	double LastClimbMapBuildMs = 0.0;
+	int32 LastClimbMapTraces = 0;
+	int32 RollingBallTicks = 0;
+	double RollingBallWindowStartMs = 0.0;
+	double RollingBallLastRunMs = 0.0;
+	double RollingBallMapMsSum = 0.0;
+	double RollingBallMapMsMax = 0.0;
+	double RollingBallMsSum = 0.0;
+	double RollingBallMsMax = 0.0;
+	int64 RollingBallMapTracesSum = 0;
+	int64 RollingBallSweepsSum = 0;
 
 	// Idle-retreat sequencer state. IdleRetreatArmSimTimeMs = the last tick we were NOT idle-climbing (moving, corner turning,
 	// off the wall), so committed idle = IdleRetreatDelaySeconds past it. The plan is built once per idle (bIdleRetreatPlanned)
@@ -2231,6 +2429,9 @@ protected:
 	FClimbCornerProbeResult LeftCorner;
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|Corner", meta = (AllowPrivateAccess = "true"))
 	FClimbCornerProbeResult RightCorner;
+
+	// The last corner verdict logged per side (0 = left, 1 = right; 255 = none yet) - a line is logged when it changes.
+	uint8 LastCornerVerdictCode[2] = { 255, 255 };
 
 	// The in-progress corner turn (meaningful while IsCornerTurning()).
 	FRogueCornerTurnState CornerTurn;

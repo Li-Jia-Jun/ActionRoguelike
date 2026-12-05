@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="900" viewBox="0 0 760 900" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif">
+<title>Climb on, climb over, or turn: the rolling ball's three checks seen from above, with the setting behind each line. 1, curve or bend: a gentle curve turning 14 degrees in 50 cm is climbed; a rounded corner turning 72 degrees in 50 cm and a square corner are bends. 2, step or corner: past the bend, a surface that turns back by more than half the bend before it is CornerLandingDepth, 75 cm, off your face is a step. How far it sticks out decides: up to ClimbStepOverMaxDepth, 25 cm, it is climbed over; from 25 to 75 cm it is blocked, the dead band; from 75 cm it is a corner to turn. A 20 cm block and a bevel under you are climbed over, a 50 cm block is blocked, an 80 cm block and a wall that ends are turned. 3, the turn is then offered if it is within reach, not too sharp, onto a climbable face, the stick pushes that way, the ball saw far enough, and the Mid pose fits.</title>
+<style>
+.t{font-size:13px;fill:#1f2328}
+.s{font-size:12px;fill:#57606a}
+.h{font-size:15px;font-weight:600;fill:#1f2328}
+.m{font-family:Consolas,Menlo,monospace;font-size:12px;fill:#0969da}
+.ok{font-size:13px;font-weight:600;fill:#0f9d8a}
+.tn{font-size:13px;font-weight:600;fill:#d9822b}
+.no{font-size:13px;font-weight:600;fill:#cf222e}
+.bd{font-size:13px;font-weight:600;fill:#1f2328}
+.wall{fill:#f0f3f6;stroke:none}
+.edge{fill:none;stroke:#57606a;stroke-width:1.5}
+.you{fill:#ffffff;stroke:#57606a;stroke-width:1.2}
+.win{fill:none;stroke:#d9822b;stroke-width:4;stroke-linecap:round}
+.go{stroke:#57606a;stroke-width:1.2}
+</style>
+<defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.6"/></marker></defs>
+<rect x="0.5" y="0.5" width="759" height="899" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+
+<text x="30" y="34" font-size="17" font-weight="600" fill="#1f2328">Climb on, climb over, or turn?</text>
+<text x="30" y="54" class="s">Top view: the wall is grey, you are the circle, the arrow is the stick. The rolling ball reads ahead of you on the stick's side.</text>
+
+<text x="30" y="88" class="h">① Curve or bend?</text>
+<text x="30" y="108" class="t">A bend turns at least the min turn (40°) within <tspan class="m">CornerBodyWindow</tspan> (50 cm of the ball's path). Anything gentler is climbed on.</text>
+<text x="30" y="126" class="m">min turn = min(CornerMinTurnDegrees, ClimbSurfaceMapMaxTurnPerCell − CornerTurnMapMargin)</text>
+
+<g transform="translate(0,28)">
+<path class="wall" d="M30,185.9 A300,300 0 0 1 250,185.9 L250,225 L30,225 Z"/>
+<path class="edge" d="M30,185.9 A300,300 0 0 1 250,185.9"/>
+<path class="win" d="M102,167.4 A300,300 0 0 1 178,167.4"/>
+<text x="140" y="154" class="s" text-anchor="middle" style="fill:#d9822b">14° in 50 cm</text>
+<circle class="you" cx="52" cy="168" r="7"/>
+<line class="go" x1="44" y1="150" x2="72" y2="150" marker-end="url(#arr)"/>
+<text x="140" y="250" class="ok" text-anchor="middle">Climb on</text>
+<text x="140" y="267" class="s" text-anchor="middle">gentle curve, radius 2 m</text>
+
+<path class="wall" d="M270,150 L370,150 A60,60 0 0 1 430,210 L430,225 L270,225 Z"/>
+<path class="edge" d="M270,150 L370,150 A60,60 0 0 1 430,210 L430,225"/>
+<path class="win" d="M370,150 A60,60 0 0 1 427.06,191.46"/>
+<text x="402" y="138" class="s" text-anchor="middle" style="fill:#d9822b">72° in 50 cm</text>
+<circle class="you" cx="292" cy="141" r="7"/>
+<line class="go" x1="284" y1="124" x2="312" y2="124" marker-end="url(#arr)"/>
+<text x="350" y="250" class="bd" text-anchor="middle">Bend → check ②</text>
+<text x="350" y="267" class="s" text-anchor="middle">rounded corner, radius 40 cm</text>
+
+<path class="wall" d="M510,150 L640,150 L640,225 L510,225 Z"/>
+<path class="edge" d="M510,150 L640,150 L640,225"/>
+<path class="win" d="M603,150 L640,150 L640,188"/>
+<text x="693" y="178" class="s" text-anchor="middle" style="fill:#d9822b">90° at once</text>
+<circle class="you" cx="532" cy="141" r="7"/>
+<line class="go" x1="524" y1="124" x2="552" y2="124" marker-end="url(#arr)"/>
+<text x="600" y="250" class="bd" text-anchor="middle">Bend → check ②</text>
+<text x="600" y="267" class="s" text-anchor="middle">square corner</text>
+
+<text x="30" y="296" class="s">Where the line falls (ball radius 20 cm): a round wall becomes a bend below about 50 cm radius (convex) or 90 cm (concave).</text>
+<text x="30" y="313" class="s">To turn round rounder walls, raise <tspan class="m">CornerBodyWindow</tspan> or lower the min turn; to climb on round sharper ones, do the opposite.</text>
+
+<line x1="30" y1="333" x2="730" y2="333" stroke="#d0d7de"/>
+
+<text x="30" y="362" class="h">② Step or corner?</text>
+<text x="30" y="382" class="t">Past the bend, if the surface turns back by more than half the bend before it's <tspan class="m">CornerLandingDepth</tspan> off your face,</text>
+<text x="30" y="399" class="t">it's a step (so is a new face nearly parallel to yours). How far a step sticks out, or in, decides what happens:</text>
+
+<rect x="30" y="414" width="175" height="26" fill="#e6f6f3" stroke="#0f9d8a"/>
+<text x="117.5" y="431" class="ok" text-anchor="middle">≤ 25 cm: climb over</text>
+<rect x="205" y="414" width="350" height="26" fill="#fdecec" stroke="#cf222e"/>
+<text x="380" y="431" class="no" text-anchor="middle">25–75 cm: blocked, the dead band</text>
+<rect x="555" y="414" width="175" height="26" fill="#fbf0e4" stroke="#d9822b"/>
+<text x="642.5" y="431" class="tn" text-anchor="middle">≥ 75 cm: turn</text>
+<text x="205" y="458" class="m" text-anchor="middle">ClimbStepOverMaxDepth</text>
+<text x="555" y="458" class="m" text-anchor="middle">CornerLandingDepth</text>
+
+<g transform="translate(0,62)">
+<path class="wall" d="M30,490 L75,490 L75,470 L125,470 L125,490 L162,490 L162,550 L30,550 Z"/>
+<path class="edge" d="M30,490 L75,490 L75,470 L125,470 L125,490 L162,490"/>
+<circle class="you" cx="44" cy="476" r="7"/>
+<line class="go" x1="38" y1="455" x2="64" y2="455" marker-end="url(#arr)"/>
+<text x="96" y="578" class="ok" text-anchor="middle">Step: climb over</text>
+<text x="96" y="595" class="s" text-anchor="middle">20 cm block (verdict 3)</text>
+
+<path class="wall" d="M172,490 L217,490 L217,440 L267,440 L267,490 L304,490 L304,550 L172,550 Z"/>
+<path class="edge" d="M172,490 L217,490 L217,440 L267,440 L267,490 L304,490"/>
+<circle class="you" cx="186" cy="476" r="7"/>
+<line class="go" x1="180" y1="455" x2="206" y2="455" marker-end="url(#arr)"/>
+<text x="238" y="578" class="no" text-anchor="middle">Blocked</text>
+<text x="238" y="595" class="s" text-anchor="middle">50 cm block (verdict 14)</text>
+
+<path class="wall" d="M314,490 L359,490 L359,410 L409,410 L409,490 L446,490 L446,550 L314,550 Z"/>
+<path class="edge" d="M314,490 L359,490 L359,410 L409,410 L409,490 L446,490"/>
+<circle class="you" cx="328" cy="476" r="7"/>
+<line class="go" x1="322" y1="455" x2="348" y2="455" marker-end="url(#arr)"/>
+<text x="380" y="578" class="tn" text-anchor="middle">Corners: turn</text>
+<text x="380" y="595" class="s" text-anchor="middle">80 cm block</text>
+
+<path class="wall" d="M456,490 L536,490 L536,550 L456,550 Z"/>
+<path class="edge" d="M456,490 L536,490 L536,550"/>
+<circle class="you" cx="470" cy="476" r="7"/>
+<line class="go" x1="464" y1="455" x2="490" y2="455" marker-end="url(#arr)"/>
+<text x="522" y="578" class="tn" text-anchor="middle">Corner: turn</text>
+<text x="522" y="595" class="s" text-anchor="middle">wall ends</text>
+
+<path class="wall" d="M598,490 L618,490 L658,530 L730,530 L730,550 L598,550 Z"/>
+<path class="edge" d="M598,490 L618,490 L658,530 L730,530"/>
+<circle class="you" cx="648" cy="500" r="7"/>
+<line class="go" x1="662" y1="480" x2="690" y2="480" marker-end="url(#arr)"/>
+<text x="664" y="578" class="ok" text-anchor="middle">Step: climb over</text>
+<text x="664" y="595" class="s" text-anchor="middle">bevel under you</text>
+
+<line x1="30" y1="618" x2="730" y2="618" stroke="#d0d7de"/>
+
+<text x="30" y="647" class="h">③ A corner's turn is then offered if…</text>
+<text x="50" y="672" class="t">it starts within reach: inner corner</text><text x="330" y="672" class="m">standoff + CornerInnerArmDistance</text>
+<text x="50" y="691" class="t">it starts within reach: outer corner</text><text x="330" y="691" class="m">CornerOuterArmDistance</text>
+<text x="50" y="710" class="t">…or on a blocked stride's side, up to</text><text x="330" y="710" class="m">CornerBlockedMaxReach</text>
+<text x="50" y="729" class="t">the turn isn't too sharp</text><text x="330" y="729" class="m">CornerMaxTurnDegrees</text>
+<text x="50" y="748" class="t">the new face doesn't overhang too far</text><text x="330" y="748" class="m">MaxWallTiltFromVerticalDegrees</text>
+<text x="50" y="767" class="t">the stick pushes that way</text><text x="330" y="767" class="m">CornerTurnIntentThreshold</text>
+<text x="50" y="786" class="t">the ball saw that far past the bend, and Mid fits</text><text x="330" y="786" class="m">CornerLandingDepth</text><text x="470" y="786" class="s">(else no turn: verdict 13 / 7)</text>
+</g>
+</g>
+</svg>

@@ -15,7 +15,7 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 | [Stopping well: the idle retreat](idle-retreat.md) | bad-segment skip, sequenced retreat, re-grip swing, weight shift, reach leash + cap, clip-switch blend |
 | [Climb locomotion](climb-locomotion.md) | the body follows the clip: the ClimbDistance curve, speed blending (the math), the 8-direction input settle, the ring-walk blendspace input, round → square, the move direction along the surface, the stride check, scalar vs full root motion |
 | [Mantle up & down](mantle.md) | the shared skeleton, the top-out probe + lip scan + steep tilts, the always-succeed mantle down, the retarget fix, the start- and end-pose seams |
-| [Corner turns](corner-turns.md) | the map-gated corner probe, blocked → turn, the input-driven turn, predicted pins (clip corner → real crease), the custom playhead warp |
+| [Corner turns](corner-turns.md) | climb on, climb over, or turn (the rolling ball's curve / step / corner checks and what to tweak; the **depth bands**: climb over ≤ 25 cm, blocked 25–75 cm, turn ≥ 75 cm), the corner probe, blocked → turn, the input-driven turn, predicted pins (clip corner → real crease), the custom playhead warp |
 
 ## Architecture
 

@@ -22,6 +22,8 @@ void FClimbSurfaceMap::Reset(const FVector& InOrigin, const FVector& InNormal, c
 	FeetRow = INDEX_NONE;
 	FeetSeedCell = INDEX_NONE;
 	HandRowDrop = 0.0f;
+	BandFirstColumn = 0;
+	BandLastColumn = Columns - 1;
 	bValid = !Up.IsNearlyZero() && !Right.IsNearlyZero() && Max.X - Min.X > UE_KINDA_SMALL_NUMBER && Max.Y - Min.Y > UE_KINDA_SMALL_NUMBER;
 }
 
@@ -140,6 +142,15 @@ void FClimbSurfaceMap::BuildFromSeedRows(const FVector& InOrigin, const FVector&
 		const int32 Feet = FMath::Clamp(FMath::RoundToInt32((Seeds.FeetHeight - Min.Y) / Step.Y), 0, Rows - 1);
 		FeetRow = (Feet < HandRow) ? Feet : INDEX_NONE; // the feet must sit below the hands
 	}
+	// The BODY BAND's columns (the grid is lined up now): every column whose s lies within [BandMinS, BandMaxS], plus the one
+	// just past each end (the grid's shift moves a column by up to half a cell). The default band covers every column.
+	{
+		const double MaxIndex = static_cast<double>(Columns - 1);
+		const double First = FMath::Clamp((Settings.BandMinS - Min.X) / Step.X, -1.0, MaxIndex + 1.0);
+		const double Last = FMath::Clamp((Settings.BandMaxS - Min.X) / Step.X, -1.0, MaxIndex + 1.0);
+		BandFirstColumn = FMath::Clamp(FMath::FloorToInt32(First), 0, Columns - 1);
+		BandLastColumn = FMath::Clamp(FMath::CeilToInt32(Last), BandFirstColumn, Columns - 1);
+	}
 	StartCell = HandSeed;
 	MarchLine(HandSeed % Columns, HandRow, 1, 0, Settings, Trace);
 	MarchLine(HandSeed % Columns, HandRow, -1, 0, Settings, Trace);
@@ -171,9 +182,9 @@ void FClimbSurfaceMap::BuildFromSeedRows(const FVector& InOrigin, const FVector&
 		}
 	}
 
-	// --- 3a) The HAND flood: every column up and down from the hand row - to the top, and down through the middle and the feet
-	// row to the bottom - then the sideways fill.
-	for (int32 Column = 0; Column < Columns; ++Column)
+	// --- 3a) The HAND flood: every column of the body band up and down from the hand row - to the top, and down through the
+	// middle and the feet row to the bottom - then the sideways fill (which carries the feet row on out of the band).
+	for (int32 Column = BandFirstColumn; Column <= BandLastColumn; ++Column)
 	{
 		if (Cell(Column, HandRow).bValid)
 		{
@@ -198,7 +209,7 @@ void FClimbSurfaceMap::BuildFromSeedRows(const FVector& InOrigin, const FVector&
 		}
 		if (bAnyRestored)
 		{
-			for (int32 Column = 0; Column < Columns; ++Column)
+			for (int32 Column = BandFirstColumn; Column <= BandLastColumn; ++Column)
 			{
 				const FClimbSurfaceMapCell& FeetCell = Cell(Column, FeetRow);
 				if (FeetCell.bValid && FeetCell.bFromFeetSeed)
@@ -208,6 +219,19 @@ void FClimbSurfaceMap::BuildFromSeedRows(const FVector& InOrigin, const FVector&
 				}
 			}
 			FillSideways(Settings, Trace, true);
+		}
+	}
+
+	// --- 4) What the band left out: unknown, not a hole (IsCellSupported reads it as surface next to a rail).
+	for (int32 Row = 0; Row < Rows; ++Row)
+	{
+		for (int32 Column = 0; Column < Columns; ++Column)
+		{
+			FClimbSurfaceMapCell& Left = Cell(Column, Row);
+			if (!Left.bValid && !IsMarchedCell(Column, Row))
+			{
+				Left.bSkipped = true;
+			}
 		}
 	}
 }
@@ -276,7 +300,7 @@ void FClimbSurfaceMap::FillSideways(const FClimbSurfaceMapBuildSettings& Setting
 				const int32 Column = (DC > 0) ? Offset : Columns - 1 - Offset;
 				const int32 FromColumn = Column - DC;
 				const FClimbSurfaceMapCell& From = Cell(FromColumn, Row);
-				if (Cell(Column, Row).bValid || !From.bValid || From.bFromFeetSeed != bFromFeetSeed)
+				if (Cell(Column, Row).bValid || !From.bValid || From.bFromFeetSeed != bFromFeetSeed || !IsMarchedCell(Column, Row))
 				{
 					continue;
 				}
@@ -342,7 +366,77 @@ bool FClimbSurfaceMap::StepFromCell(int32 Column, int32 Row, int32 DC, int32 DR,
 	return MarchStep(From, Direction, Length, Settings, Trace, OutCell);
 }
 
+double FClimbSurfaceMap::StepBetween(const FVector& PointA, const FVector& NormalA, const FVector& PointB, const FVector& NormalB)
+{
+	const FVector NA = NormalA.GetSafeNormal();
+	const FVector NB = NormalB.GetSafeNormal();
+	const FVector Mean = (NA + NB).GetSafeNormal();
+	if (Mean.IsZero())
+	{
+		return 0.0;
+	}
+	const FVector Delta = PointB - PointA;
+	const double Height = FVector::DotProduct(Delta, Mean);
+	// A bend between the two normals explains up to |Delta| sin(half the turn) off the mean (a crease's worst case: the two
+	// points at unequal distances from it); a curve's chord is square to the mean and adds nothing.
+	const double SinHalfTurn = FMath::Sqrt(FMath::Max(0.0, 0.5 * (1.0 - FMath::Clamp(FVector::DotProduct(NA, NB), -1.0, 1.0))));
+	const double Excess = FMath::Abs(Height) - Delta.Size() * SinHalfTurn;
+	return (Excess > 0.0) ? FMath::Sign(Height) * Excess : 0.0;
+}
+
 bool FClimbSurfaceMap::MarchStep(const FClimbSurfaceMapCell& From, const FVector& Direction, double Length,
+	const FClimbSurfaceMapBuildSettings& Settings, FClimbSurfaceMapTraceFn Trace, FClimbSurfaceMapCell& OutCell) const
+{
+	return MarchAlongSurface(From, Direction, Length, Settings, Trace, OutCell)
+		|| StepOver(From, Direction, Length, Settings, Trace, OutCell);
+}
+
+bool FClimbSurfaceMap::StepOver(const FClimbSurfaceMapCell& From, const FVector& Direction, double Length,
+	const FClimbSurfaceMapBuildSettings& Settings, FClimbSurfaceMapTraceFn Trace, FClimbSurfaceMapCell& OutCell) const
+{
+	const double Depth = Settings.StepMaxDepth;
+	const FVector FromNormal = From.Normal.GetSafeNormal();
+	if (Depth <= 0.0 || FromNormal.IsZero() || Length <= UE_KINDA_SMALL_NUMBER)
+	{
+		return false;
+	}
+	const FVector Tangent = FVector::VectorPlaneProject(Direction, FromNormal).GetSafeNormal();
+	if (Tangent.IsZero())
+	{
+		return false;
+	}
+	// Up off the cell (along its normal) to clear a riser of Depth by the march's own lift, across, then down to Depth below the
+	// cell's level - three line traces, only where the plain step failed.
+	const double Lift = FMath::Max(0.25 * Length, 2.0);
+	const double Height = Depth + Lift;
+	const FVector Low = From.Point + FromNormal * Lift;
+	const FVector High = From.Point + FromNormal * Height;
+	const FVector Across = High + Tangent * Length;
+	FClimbSurfaceMapHit Hit;
+	if (Trace(Low, High, Hit) || Trace(High, Across, Hit))
+	{
+		return false; // something overhead, or a riser taller than the depth: a corner (or the dead band), not a step
+	}
+	if (!Trace(Across, Across - FromNormal * (Height + Depth), Hit))
+	{
+		return false; // nothing within the depth below: an edge
+	}
+	const FVector HitNormal = Hit.Normal.GetSafeNormal();
+	const double MinTurnDot = FMath::Cos(FMath::DegreesToRadians(FMath::Clamp(Settings.MaxTurnPerCellDegrees, 0.0, 179.0)));
+	if (FVector::DotProduct(HitNormal, Normal) <= Settings.MinFacingDot || FVector::DotProduct(HitNormal, FromNormal) < MinTurnDot
+		|| FMath::Abs(FVector::DotProduct(Hit.Point - From.Point, FromNormal)) > Depth + 0.5)
+	{
+		return false;
+	}
+	OutCell.bValid = true;
+	OutCell.Point = Hit.Point;
+	OutCell.Normal = HitNormal;
+	OutCell.bTouchable = Hit.bTouchable;
+	OutCell.UpDot = Hit.UpDot;
+	return true;
+}
+
+bool FClimbSurfaceMap::MarchAlongSurface(const FClimbSurfaceMapCell& From, const FVector& Direction, double Length,
 	const FClimbSurfaceMapBuildSettings& Settings, FClimbSurfaceMapTraceFn Trace, FClimbSurfaceMapCell& OutCell) const
 {
 	// A landing counts on GEOMETRY alone - it faces out of the plane enough (the map stays a height field over its frame) and
@@ -406,6 +500,19 @@ bool FClimbSurfaceMap::MarchStep(const FClimbSurfaceMapCell& From, const FVector
 		FVector Landing = Hit.Point;
 		FVector LandingNormal = Hit.Normal.GetSafeNormal();
 		FClimbSurfaceMapHit LandingHit = Hit;
+
+		// A STEP DOWN (a recess, the far side of a block): the drop landed on a face parallel to this one but behind it - not a
+		// convex curve, so its chord isn't pulled back (that would land it short, on the riser's edge). Deeper than the climb
+		// can climb over (Settings.StepMaxDepth): the march stops here.
+		const double Step = StepBetween(Point, PointNormal, Landing, LandingNormal);
+		if (Settings.StepMaxDepth > 0.0 && FMath::Abs(Step) > Settings.StepMaxDepth)
+		{
+			return false;
+		}
+		if (FMath::Abs(Step) > FMath::Max(2.0, 0.15 * Length))
+		{
+			return Land(Landing, LandingNormal, LandingHit);
+		}
 
 		// Keep the step's length ON THE SURFACE: past a convex turn the landing is farther than the step (the drop adds to the
 		// chord) - pull it back along the chord and drop onto the surface again.
@@ -560,6 +667,12 @@ bool FClimbSurfaceMap::IsCellSupported(int32 Column, int32 Row) const
 		return true;
 	}
 	auto IsValid = [this](int32 C, int32 R) { return C >= 0 && C < Columns && R >= 0 && R < Rows && Cell(C, R).bValid; };
+	if (Cell(Column, Row).bSkipped)
+	{
+		// Outside the body band: unknown, so taken as the surface carrying on from a rail right next to it (Sample extends it
+		// from the valid corners along their tangents); farther off the rails it counts for nothing.
+		return IsValid(Column, Row - 1) || IsValid(Column, Row + 1);
+	}
 	return (IsValid(Column - 1, Row) && IsValid(Column + 1, Row)) || (IsValid(Column, Row - 1) && IsValid(Column, Row + 1));
 }
 
@@ -583,13 +696,24 @@ bool FClimbSurfaceMap::SampleShapeNormal(const FVector2D& UV, FVector& OutNormal
 	// The points one cell either way across and up (Sample carries on along the edge's tangent past the last cell, so a point
 	// near an edge still has its neighbours). Right = Normal x Up, so Up x Right points out of the wall.
 	const FVector2D Step = Spacing();
-	FVector ToLeft, ToRight, ToBelow, ToAbove, PointNormal;
-	if (!Sample(UV - FVector2D(Step.X, 0.0), ToLeft, PointNormal) || !Sample(UV + FVector2D(Step.X, 0.0), ToRight, PointNormal)
-		|| !Sample(UV - FVector2D(0.0, Step.Y), ToBelow, PointNormal) || !Sample(UV + FVector2D(0.0, Step.Y), ToAbove, PointNormal))
+	FVector ToLeft, ToRight, ToBelow, ToAbove;
+	FVector LeftNormal, RightNormal, BelowNormal, AboveNormal;
+	if (!Sample(UV - FVector2D(Step.X, 0.0), ToLeft, LeftNormal) || !Sample(UV + FVector2D(Step.X, 0.0), ToRight, RightNormal)
+		|| !Sample(UV - FVector2D(0.0, Step.Y), ToBelow, BelowNormal) || !Sample(UV + FVector2D(0.0, Step.Y), ToAbove, AboveNormal))
 	{
 		return false;
 	}
-	FVector Shape = FVector::CrossProduct(ToAbove - ToBelow, ToRight - ToLeft).GetSafeNormal();
+	// A STEP between the two points (a riser, a ledge, a recess the march stepped over) is no turn of the surface: two parallel
+	// faces at different depths. Take its height out of that axis's chord (StepBetween: what the bend between their normals
+	// doesn't explain), so the body keeps facing the faces instead of tilting toward each riser. Curves, creases and facet
+	// edges are untouched.
+	auto WithoutStep = [](const FVector& From, const FVector& FromNormal, const FVector& To, const FVector& ToNormal)
+	{
+		const double StepHeight = StepBetween(From, FromNormal, To, ToNormal);
+		return (To - From) - (FromNormal + ToNormal).GetSafeNormal() * StepHeight;
+	};
+	FVector Shape = FVector::CrossProduct(WithoutStep(ToBelow, BelowNormal, ToAbove, AboveNormal),
+		WithoutStep(ToLeft, LeftNormal, ToRight, RightNormal)).GetSafeNormal();
 	if (Shape.IsZero())
 	{
 		return false;

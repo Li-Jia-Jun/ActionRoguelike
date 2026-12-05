@@ -141,9 +141,11 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 	// capsule INTO the surface (pushing the detection rays inside it -> rows miss -> gradual fall) and slid the body
 	// down. Measuring to the dominant PLANE (infinite) keeps it valid even when the wall only exists up at the hands.
 	// NOT surged (contact shouldn't pulse with the anim cadence). The standoff is the component's (GetClimbStandoff): the one
-	// distance every climb system places the body at - not the capsule radius, which shrinks while climbing.
+	// distance every climb system places the body at - not the capsule radius, which shrinks while climbing - plus the step
+	// clearance (GetClimbBodyStandoff): over a step the map climbs over, the body is held out far enough to clear it, moving out
+	// (and back in) at ClimbIntoWallSpeed like any standoff change.
 	{
-		const float Standoff = MoverComp->GetClimbStandoff();
+		const float Standoff = MoverComp->GetClimbBodyStandoff();
 
 		const FVector PlaneLoc = MoverComp->GetClimbDominantSurfaceLocation();
 		const FVector CapsuleLoc = StartingSyncState->GetLocation_WorldSpace();

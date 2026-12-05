@@ -11,6 +11,7 @@
 #include "RogueCornerTurnMode.h"
 #include "RogueCornerTurnTransition.h"
 #include "RogueSharedGameplayTags.h"
+#include "RogueClimbRollingBall.h"
 #include "ActionSystem/RogueActionSystemComponent.h"
 #include "GameFramework/Character.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -57,6 +58,13 @@ TAutoConsoleVariable<float> CVarClimbingDebugSurfaceMapLift(TEXT("game.climbing.
 	TEXT("Draw the climb surface map this many cm off the surface: each cell along its own normal, the flat-wall draws (empty ")
 	TEXT("cells, the outline) along the plane normal. A line between two cells is a chord, so on a convex curve or over a bump ")
 	TEXT("it passes inside the wall; the lift keeps it visible. Draw only - the map itself is unchanged. (0 = on the surface)"),
+	ECVF_Cheat);
+
+TAutoConsoleVariable<bool> CVarClimbingDebugRollingBall(TEXT("game.climbing.DebugRollingBall"), false,
+	TEXT("Draw the rolling balls the corner probe reads (both sides, every climbing tick) and every 2 s log their cost next to the ")
+	TEXT("surface map's build, plus each side's bends. Draws: cyan = the ball's centre path and the balls after long steps, blue = ")
+	TEXT("balls after short steps (refined near a bend), purple = contacts, orange = a concave bend, magenta = a convex bend. ")
+	TEXT("(0 = off, 1 = on)"),
 	ECVF_Cheat);
 
 
@@ -165,6 +173,13 @@ bool URogueCharacterMoverComponent::IsMantlingDown() const
 bool URogueCharacterMoverComponent::IsCornerTurning() const
 {
 	return HasGameplayTag(RogueSharedGameplayTags::Mover_Climb_CornerTurn, true);
+}
+
+namespace RogueClimbHeading
+{
+	// An axis of the stick's heading LEADS when the heading's part along it is at least sin 22.5 deg: the four straight
+	// directions lead on one axis, the four diagonals on both (the map's reach, the corner ball's side).
+	constexpr double LeadPart = 0.38268343236509;
 }
 
 namespace
@@ -473,7 +488,7 @@ void URogueCharacterMoverComponent::HandlePreSimulationTick(const FMoverTimeStep
 	RefreshClimbDistanceSpeed(); // along-wall speed from the clips' ClimbDistance (speed blending)
 	RefreshFootProbes();   // per-foot foothold probes + the both-feet gross-hang flag (self-gates on IsClimbing)
 	RefreshLimbPins();     // per-limb world-locked plant/grip pins for the Control Rig (predictive climb, reactive corner)
-	RefreshCornerProbes(); // left/right inner/outer corner detection + turn transforms (self-gates on IsClimbing)
+	RefreshCornerProbes(InputCmd); // inner/outer corner detection on the side the stick heads + Mid (self-gates on IsClimbing)
 	if (CVarClimbingDebugShake.GetValueOnGameThread())
 	{
 		LogClimbShake(InputCmd); // the body's per-tick motion in the climb frame (game.climbing.DebugShake)
@@ -558,7 +573,7 @@ void URogueCharacterMoverComponent::LogClimbShake(const FMoverInputCmdContext& I
 		const FVector Turn = Axis * FMath::RadiansToDegrees(Angle);
 		const double FrameTurn = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(N, ShakeLastFrameNormal), -1.0, 1.0)));
 		const double PointMoved = FVector::Dist(ClimbFrameLocation, ShakeLastFramePoint);
-		const double Gap = FVector::DotProduct(Location - ClimbFrameLocation, N) - GetClimbStandoff();
+		const double Gap = FVector::DotProduct(Location - ClimbFrameLocation, N) - GetClimbBodyStandoff();
 		float Along = 0.0f;
 		const bool bAlong = GetClimbAlongWallSpeed(Along);
 		const FCharacterDefaultInputs* Inputs = InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
@@ -1657,7 +1672,13 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 		int32 Holds = 0;
 		if (!N.IsNearlyZero())
 		{
-			BuildClimbSurfaceMap(ClimbSurfaceMap, Center, N, PlanePoint, /*bHandRowOnly*/ false, -1.0, -1.0, &bSeedRowsFromIdleClip);
+			// Its shape: reaching farther where the stick heads, the middle rows only round the body (MakeClimbMapShape).
+			const FClimbMapShape Shape = MakeClimbMapShape(InputCmd, Center, N);
+			const uint64 MapStartCycles = FPlatformTime::Cycles64();
+			ClimbMapTraceCount = 0;
+			BuildClimbSurfaceMap(ClimbSurfaceMap, Center, N, PlanePoint, /*bHandRowOnly*/ false, -1.0, -1.0, &bSeedRowsFromIdleClip, &Shape);
+			LastClimbMapBuildMs = FPlatformTime::ToMilliseconds64(FPlatformTime::Cycles64() - MapStartCycles); // the ball's cost log
+			LastClimbMapTraces = ClimbMapTraceCount;
 			bBuiltMap = true;
 			if (RefreshClimbFrame())
 			{
@@ -1681,6 +1702,7 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 		// --- OFF THE WALL: no frame, no caches - unless the entry probe grabs and hands its frame to the climb.
 		bClimbFrameValid = false;
 		bClimbMoveBasisValid = false;
+		ClimbStepClearance = 0.0f;
 		ClimbDominantSurfaceNormalCache = FVector::ZeroVector;
 		ClimbDominantSurfaceLocationCache = FVector::ZeroVector;
 
@@ -1722,7 +1744,8 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 					float CapR = 0.0f;
 					float CapHH = 0.0f;
 					GetClimbCapsuleSize(CapR, CapHH);
-					const FVector Pose = Center - ClimbFrameNormal * (FVector::DotProduct(Center - ClimbFrameLocation, ClimbFrameNormal) - GetClimbStandoff());
+					// At the body's standoff: the standoff, plus the step clearance if a step sticks out round the grab.
+					const FVector Pose = Center - ClimbFrameNormal * (FVector::DotProduct(Center - ClimbFrameLocation, ClimbFrameNormal) - GetClimbBodyStandoff());
 					bCanClimb = DoesClimbCapsuleFit(Pose, ClimbFrameNormal);
 #if ENABLE_DRAW_DEBUG
 					if (CVarClimbingDebugDrawing.GetValueOnGameThread())
@@ -1742,6 +1765,7 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 				{
 					// No grab: nothing to hand over.
 					bClimbFrameValid = false;
+					ClimbStepClearance = 0.0f;
 					ClimbDominantSurfaceNormalCache = FVector::ZeroVector;
 					ClimbDominantSurfaceLocationCache = FVector::ZeroVector;
 				}
@@ -1755,6 +1779,7 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 		// with the face they validated).
 		bClimbFrameValid = false;
 		bClimbMoveBasisValid = false;
+		ClimbStepClearance = 0.0f;
 		// The gate stays OPEN: a traversal only hands back to the climb onto a face it validated (the always-succeed contract),
 		// and the climb's exit check may run on the hand-off tick itself - before the climb's own pass here can judge the face.
 		// Read as "can't hold", it dropped the body the instant the mantle down handed over. (The entry branch of the climb
@@ -1781,8 +1806,101 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 	}
 }
 
+double URogueCharacterMoverComponent::GetCornerArmReach() const
+{
+	return FMath::Max(static_cast<double>(CornerOuterArmDistance), static_cast<double>(GetClimbStandoff() + CornerInnerArmDistance));
+}
+
+FVector2D URogueCharacterMoverComponent::GetClimbStickHeading(const FMoverInputCmdContext& InputCmd) const
+{
+	// None in the entry's brace (the stick is ignored there) or below the idle dead zone.
+	if (IsClimbEntryActive())
+	{
+		return FVector2D::ZeroVector;
+	}
+	const FCharacterDefaultInputs* Inputs = InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
+	const FVector Stick = Inputs ? Inputs->GetMoveInput() : FVector::ZeroVector;
+	return (FVector2D(Stick.X, Stick.Y).Size() > FootPlantIdleInputDeadzone) ? FVector2D(Stick.Y, Stick.X).GetSafeNormal() : FVector2D::ZeroVector;
+}
+
+URogueCharacterMoverComponent::FClimbMapShape URogueCharacterMoverComponent::MakeClimbMapShape(const FMoverInputCmdContext& InputCmd,
+	const FVector& Center, const FVector& PlaneNormal) const
+{
+	FClimbMapShape Shape; // the fixed, symmetric map, every row across the whole width (only with a degenerate grid)
+	const double HalfWidth = FMath::Max(0.0f, ClimbSurfaceMapHalfWidth);
+	Shape.Left = HalfWidth;
+	Shape.Right = HalfWidth;
+	const double SpacingX = (2.0 * HalfWidth) / FMath::Max(ClimbSurfaceMapColumns - 1, 1);
+	const double SpacingY = (ClimbSurfaceMapTop - ClimbSurfaceMapBottom) / FMath::Max(ClimbSurfaceMapRows - 1, 1);
+	if (SpacingX <= UE_KINDA_SMALL_NUMBER || SpacingY <= UE_KINDA_SMALL_NUMBER)
+	{
+		return Shape;
+	}
+
+	// The HEADING in (s, t) = (right, up): the settled stick, as the stride check reads it right after this.
+	const FVector2D Heading = GetClimbStickHeading(InputCmd);
+	// A stride's travel along the surface: the farthest a stride check has measured, at least the fallback.
+	const double Travel = FMath::Max(static_cast<double>(ClimbStrideFallbackDistance), ClimbStrideMaxBodyTravel);
+	// An axis LEADS when the push's part along it is at least sin 22.5 deg: the four straight directions lead on one axis, the
+	// four diagonals on both.
+	const double LeadPart = RogueClimbHeading::LeadPart;
+
+	{
+		// SIDEWAYS. The side heading out reaches past the blocked -> turn search (CornerBlockedMaxReach - past the map's edge the
+		// hand row would only "run on"); the other side(s) reach the corner arming, the hand window and the planted limbs (s in
+		// the frame the map is built in), plus a cell - every corner the probe publishes each tick stays measured.
+		const FVector N = PlaneNormal.GetSafeNormal();
+		const FVector WallUp = FVector::VectorPlaneProject(GetUpDirection(), N).GetSafeNormal();
+		const FVector Right = FVector::CrossProduct(N, WallUp).GetSafeNormal();
+		double PinReach[2] = { 0.0, 0.0 }; // left, right
+		if (!Right.IsZero())
+		{
+			for (const FClimbLimbPin* Pin : { &LeftFootPin, &RightFootPin, &LeftHandPin, &RightHandPin })
+			{
+				if (Pin->bPinned)
+				{
+					const double S = FVector::DotProduct(Pin->Location - Center, Right);
+					double& Reach = PinReach[(S > 0.0) ? 1 : 0];
+					Reach = FMath::Max(Reach, FMath::Abs(S));
+				}
+			}
+		}
+		const double LeadReach = FMath::Max(HalfWidth, (CornerBlockedMaxReach > 0.0f) ? CornerBlockedMaxReach + SpacingX : 0.0);
+		const double HomeReach = FMath::Max(GetCornerArmReach(), static_cast<double>(ClimbHandWindowHalfWidth));
+		for (int32 SideIndex = 0; SideIndex < 2; ++SideIndex)
+		{
+			const double Side = (SideIndex == 0) ? -1.0 : 1.0;
+			const bool bLeads = Heading.X * Side >= LeadPart;
+			const double Reach = bLeads ? LeadReach : FMath::Min(FMath::Max(HomeReach, PinReach[SideIndex]) + SpacingX, LeadReach);
+			(SideIndex == 0 ? Shape.Left : Shape.Right) = Reach;
+		}
+
+		// UP / DOWN: the edge the stick heads moves out by the stride's travel up or down, plus a cell - the destination body
+		// (the stride check's strip) and the next holds get the coverage the body has now.
+		if (Heading.Y >= LeadPart)
+		{
+			Shape.ExtraAbove = Heading.Y * Travel + SpacingY;
+		}
+		else if (Heading.Y <= -LeadPart)
+		{
+			Shape.ExtraBelow = -Heading.Y * Travel + SpacingY;
+		}
+	}
+
+	{
+		// THE BODY BAND: the body's column to the stride's destination along s, +- the strip's half width and the cell the shape
+		// normal reads on either side. Straight up or down it's the body's own columns.
+		const double Lead = Heading.X * Travel;
+		const double Margin = FMath::Max(0.0f, ClimbFrameStripHalfWidth) + SpacingX;
+		Shape.BandMinS = FMath::Min(0.0, Lead) - Margin;
+		Shape.BandMaxS = FMath::Max(0.0, Lead) + Margin;
+	}
+	return Shape;
+}
+
 void URogueCharacterMoverComponent::BuildClimbSurfaceMap(FClimbSurfaceMap& OutMap, const FVector& Center, const FVector& PlaneNormal,
-	const FVector& PlanePoint, bool bHandRowOnly, double FrontReach, double BackReach, bool* bOutSeedRowsFromIdleClip) const
+	const FVector& PlanePoint, bool bHandRowOnly, double FrontReach, double BackReach, bool* bOutSeedRowsFromIdleClip,
+	const FClimbMapShape* Shape) const
 {
 	const UWorld* World = GetWorld();
 	const FVector N = PlaneNormal.GetSafeNormal();
@@ -1807,11 +1925,33 @@ void URogueCharacterMoverComponent::BuildClimbSurfaceMap(FClimbSurfaceMap& OutMa
 	Settings.FrontReach = (FrontReach >= 0.0) ? FrontReach : ClimbSurfaceMapFrontReach;
 	Settings.BackReach = (BackReach >= 0.0) ? BackReach : ClimbSurfaceMapBackReach;
 	Settings.MaxTurnPerCellDegrees = ClimbSurfaceMapMaxTurnPerCell;
+	// Steps the climb climbs over are stepped over by the march too: a riser, a ledge or a recess up to this deep.
+	Settings.StepMaxDepth = FMath::Max(0.0f, ClimbStepOverMaxDepth);
+	// The cell spacing - the same whatever the shape (the shape only adds or drops whole cells).
+	const double SpacingX = (2.0 * ClimbSurfaceMapHalfWidth) / FMath::Max(ClimbSurfaceMapColumns - 1, 1);
+	const double SpacingY = (ClimbSurfaceMapTop - ClimbSurfaceMapBottom) / FMath::Max(ClimbSurfaceMapRows - 1, 1);
+	// The snap radius in cm: ClimbSurfaceMapSnapCells x the mean cell spacing (across and up).
+	Settings.SnapRadius = ClimbSurfaceMapSnapCells * 0.5 * (FMath::Abs(SpacingX) + FMath::Abs(SpacingY));
+	if (Shape && SpacingX > UE_KINDA_SMALL_NUMBER && SpacingY > UE_KINDA_SMALL_NUMBER)
 	{
-		// The snap radius in cm: ClimbSurfaceMapSnapCells x the mean cell spacing (across and up).
-		const double SpacingX = (2.0 * ClimbSurfaceMapHalfWidth) / FMath::Max(ClimbSurfaceMapColumns - 1, 1);
-		const double SpacingY = (ClimbSurfaceMapTop - ClimbSurfaceMapBottom) / FMath::Max(ClimbSurfaceMapRows - 1, 1);
-		Settings.SnapRadius = ClimbSurfaceMapSnapCells * 0.5 * (FMath::Abs(SpacingX) + FMath::Abs(SpacingY));
+		// The climbing tick's shape: each reach rounded up to whole cells (at least one each side of the body's column, at most
+		// four half-widths), the extra rows likewise - the body's column stays on s = 0 and the spacing stays put.
+		auto Cells = [](double Reach, double Spacing, int32 MinCells, int32 MaxCells)
+		{
+			return FMath::Clamp(FMath::CeilToInt32(Reach / Spacing - 1.0e-3), MinCells, MaxCells);
+		};
+		const int32 MaxSideCells = FMath::Max(1, FMath::CeilToInt32(4.0 * ClimbSurfaceMapHalfWidth / SpacingX));
+		const int32 MaxExtraRows = FMath::Max(0, ClimbSurfaceMapRows - 1);
+		const int32 LeftCells = Cells(Shape->Left, SpacingX, 1, MaxSideCells);
+		const int32 RightCells = Cells(Shape->Right, SpacingX, 1, MaxSideCells);
+		const int32 RowsBelow = Cells(Shape->ExtraBelow, SpacingY, 0, MaxExtraRows);
+		const int32 RowsAbove = Cells(Shape->ExtraAbove, SpacingY, 0, MaxExtraRows);
+		Settings.Columns = LeftCells + RightCells + 1;
+		Settings.Rows = FMath::Max(ClimbSurfaceMapRows, 2) + RowsBelow + RowsAbove;
+		Settings.Min = FVector2D(-LeftCells * SpacingX, ClimbSurfaceMapBottom - RowsBelow * SpacingY);
+		Settings.Max = FVector2D(RightCells * SpacingX, ClimbSurfaceMapTop + RowsAbove * SpacingY);
+		Settings.BandMinS = Shape->BandMinS;
+		Settings.BandMaxS = Shape->BandMaxS;
 	}
 
 	// TWO SEED ROWS: the hands (traced first; they own every cell they can reach), then the feet (fill what the hands can't
@@ -1837,6 +1977,7 @@ void URogueCharacterMoverComponent::BuildClimbSurfaceMap(FClimbSurfaceMap& OutMa
 	// carries on over anything, stopping only on geometry.
 	auto TraceWall = [this, World, &Up](const FVector& Start, const FVector& End, FClimbSurfaceMapHit& OutHit)
 	{
+		++ClimbMapTraceCount; // the rolling ball's cost log compares against it (game.climbing.DebugRollingBall)
 		FHitResult Hit;
 		if (!World->LineTraceSingleByChannel(Hit, Start, End, ECC_WorldStatic, ClimbQueryParams) || Hit.bStartPenetrating)
 		{
@@ -1849,6 +1990,162 @@ void URogueCharacterMoverComponent::BuildClimbSurfaceMap(FClimbSurfaceMap& OutMa
 		return true;
 	};
 	OutMap.BuildFromSeedRows(Origin, N, Up, Settings, Seeds, TraceWall);
+}
+
+void URogueCharacterMoverComponent::DrawClimbRollingBallDebug(double BallMs, int32 Sweeps)
+{
+	// game.climbing.DebugRollingBall: this tick's balls (RefreshCornerProbes rolled each just as far as its corner reading
+	// needed), drawn, and their cost logged every 2 s next to the surface map's build.
+	UWorld* World = GetWorld();
+	const FClimbSurfaceMap& Map = ClimbSurfaceMap;
+	if (!World || !Map.bValid)
+	{
+		return;
+	}
+	const FClimbRollingBallRow (&Rows)[2] = ClimbBallRows; // [0] = left, [1] = right
+	const double Radius = FMath::Max(Rows[0].GetRadius(), Rows[1].GetRadius());
+	const double LongStep = FMath::Min(static_cast<double>(ClimbBallStep), 0.9 * Radius);
+	const double ShortStep = FMath::Clamp(static_cast<double>(ClimbBallMinStep), 1.0, LongStep);
+
+	// A step that turns at least this much is part of a bend; bends are runs of such steps turning the same way.
+	static constexpr double BendStepDegrees = 8.0;
+	// The net turn is also measured over every stretch a body width long (cm of the centre's path) - the corner's window.
+	const double BodyWindow = CornerBodyWindow;
+
+#if ENABLE_DRAW_DEBUG
+	{
+		const FColor PathColor(0, 220, 255);    // cyan: the ball's centre path, the balls after a long step
+		const FColor ShortStepColor(40, 110, 255); // blue: the balls after a short step (refined near a bend)
+		const FColor ContactColor(160, 120, 255); // purple: where it touches
+		const FColor ConcaveColor(255, 140, 0);   // orange: a concave bend (an inner crease)
+		const FColor ConvexColor(255, 60, 200);   // magenta: a convex bend (over an edge)
+		for (const FClimbRollingBallRow& Row : Rows)
+		{
+			for (int32 Index = 0; Index < Row.Samples.Num(); ++Index)
+			{
+				const FClimbRollingBallSample& Sample = Row.Samples[Index];
+				if (Index > 0)
+				{
+					DrawDebugLine(World, Row.Samples[Index - 1].Center, Sample.Center, PathColor, false, -1.0f, 0, 1.0f);
+				}
+				const bool bBend = FMath::Abs(Sample.StepTurn) >= BendStepDegrees;
+				const FColor Color = !bBend ? ContactColor : (Sample.StepTurn > 0.0 ? ConcaveColor : ConvexColor);
+				DrawDebugPoint(World, Sample.Contact, bBend ? 10.0f : 6.0f, Color, false, -1.0f, 0);
+				DrawDebugLine(World, Sample.Contact, Sample.Center, Color, false, -1.0f, 0, 0.0f);
+				// Every ball (the start once): the spacing shows the adaptive steps.
+				if (Index > 0 || &Row == &Rows[0])
+				{
+					const bool bShortStep = Index > 0 && Sample.StepLength < LongStep - 0.01;
+					const FVector Tangent = FVector::CrossProduct(Sample.BallNormal, Map.Up).GetSafeNormal();
+					DrawDebugCircle(World, Sample.Center, static_cast<float>(Radius), 24, bShortStep ? ShortStepColor : PathColor,
+						false, -1.0f, 0, 0.0f, Tangent, Sample.BallNormal, false);
+				}
+			}
+		}
+	}
+#endif
+
+	// The cost, accumulated and logged every 2 s of climbing (a gap of more than half a second starts a fresh window).
+	const double NowMs = LastPreSimTimeMs;
+	if (RollingBallTicks == 0 || NowMs - RollingBallLastRunMs > 500.0 || NowMs < RollingBallWindowStartMs)
+	{
+		RollingBallTicks = 0;
+		RollingBallMapMsSum = RollingBallMapMsMax = 0.0;
+		RollingBallMsSum = RollingBallMsMax = 0.0;
+		RollingBallMapTracesSum = RollingBallSweepsSum = 0;
+		RollingBallWindowStartMs = NowMs;
+	}
+	RollingBallLastRunMs = NowMs;
+	++RollingBallTicks;
+	RollingBallMapMsSum += LastClimbMapBuildMs;
+	RollingBallMapMsMax = FMath::Max(RollingBallMapMsMax, LastClimbMapBuildMs);
+	RollingBallMsSum += BallMs;
+	RollingBallMsMax = FMath::Max(RollingBallMsMax, BallMs);
+	RollingBallMapTracesSum += LastClimbMapTraces;
+	RollingBallSweepsSum += Sweeps;
+	if (NowMs - RollingBallWindowStartMs < 2000.0)
+	{
+		return;
+	}
+
+	// One side, from this tick: how far it rolled and why it stopped, its net turn, the largest net turn within a body width,
+	// and its bends (runs of steps turning the same way, at the centre's path distance where each starts).
+	auto DescribeRow = [BodyWindow](const FClimbRollingBallRow& Row)
+	{
+		if (Row.Samples.Num() == 0)
+		{
+			return FString(TEXT("not rolled this tick (the stick isn't heading this way, or no hand seed)"));
+		}
+		FString Bends;
+		double RunTurn = 0.0;
+		double RunStart = 0.0;
+		int32 RunSteps = 0;
+		auto Flush = [&Bends, &RunTurn, &RunStart, &RunSteps]()
+		{
+			if (RunSteps > 0 && FMath::Abs(RunTurn) >= 15.0)
+			{
+				Bends += FString::Printf(TEXT(" %s %+.0f deg at %.0f cm (%d step%s);"), RunTurn > 0.0 ? TEXT("concave") : TEXT("convex"),
+					RunTurn, RunStart, RunSteps, RunSteps == 1 ? TEXT("") : TEXT("s"));
+			}
+			RunTurn = 0.0;
+			RunSteps = 0;
+		};
+		for (int32 Index = 1; Index < Row.Samples.Num(); ++Index)
+		{
+			const double StepTurn = Row.Samples[Index].StepTurn;
+			const bool bBend = FMath::Abs(StepTurn) >= BendStepDegrees;
+			if (bBend && RunSteps > 0 && (StepTurn > 0.0) == (RunTurn > 0.0))
+			{
+				RunTurn += StepTurn;
+				++RunSteps;
+				continue;
+			}
+			Flush();
+			if (bBend)
+			{
+				RunStart = Row.Samples[Index - 1].Distance;
+				RunTurn = StepTurn;
+				RunSteps = 1;
+			}
+		}
+		Flush();
+
+		double WindowTurn = 0.0;
+		for (int32 First = 0; First < Row.Samples.Num(); ++First)
+		{
+			for (int32 Last = First + 1; Last < Row.Samples.Num() && Row.Samples[Last].Distance - Row.Samples[First].Distance <= BodyWindow; ++Last)
+			{
+				WindowTurn = FMath::Max(WindowTurn, FMath::Abs(Row.Samples[Last].Turn - Row.Samples[First].Turn));
+			}
+		}
+		int32 RoughSteps = 0; // steps that turned past the smooth limit (each makes the next step short)
+		for (int32 Index = 1; Index < Row.Samples.Num(); ++Index)
+		{
+			RoughSteps += Row.Samples[Index].bSmooth ? 0 : 1;
+		}
+		const FClimbRollingBallSample& End = Row.Samples.Last();
+		return FString::Printf(TEXT("%.0f cm (%s), %d steps (%d not smooth), %d sweeps, net turn %+.0f deg, most within %.0f cm %.0f deg; bends:%s"),
+			End.Distance, FClimbRollingBallRow::StopName(Row.Stop), Row.Samples.Num() - 1, RoughSteps, Row.Sweeps, End.Turn,
+			BodyWindow, WindowTurn, Bends.IsEmpty() ? TEXT(" none") : *Bends);
+	};
+
+	const double Ticks = static_cast<double>(RollingBallTicks);
+	// The map's shape this tick (MakeClimbMapShape): its grid, its reach either side and up / down, and how much the band skipped.
+	int32 SkippedCells = 0;
+	for (const FClimbSurfaceMapCell& Cell : Map.Cells)
+	{
+		SkippedCells += Cell.bSkipped ? 1 : 0;
+	}
+	UE_LOG(LogTemp, Log, TEXT("[RollingBall] %.1f s, %d ticks: surface map build %.3f ms avg, %.3f max (%.0f line traces) | rolling ball, both sides %.3f ms avg, %.3f max (%.0f sweeps) - radius %.0f, step %.0f (%.0f after a bend of %.0f deg+), %.0f / %.0f cm rolled left / right (as far as the corner reading needed)"),
+		(NowMs - RollingBallWindowStartMs) / 1000.0, RollingBallTicks, RollingBallMapMsSum / Ticks, RollingBallMapMsMax,
+		RollingBallMapTracesSum / Ticks, RollingBallMsSum / Ticks, RollingBallMsMax, RollingBallSweepsSum / Ticks,
+		Radius, LongStep, ShortStep, ClimbBallSmoothDegrees, Rows[0].GetLength(), Rows[1].GetLength());
+	UE_LOG(LogTemp, Log, TEXT("[RollingBall]   map (this tick): %d x %d cells, s %.0f .. %.0f, t %.0f .. %.0f cm; %d marched, %d skipped (band columns %d .. %d)"),
+		Map.Columns, Map.Rows, Map.Min.X, Map.Max.X, Map.Min.Y, Map.Max.Y, Map.Cells.Num() - SkippedCells, SkippedCells,
+		Map.BandFirstColumn, Map.BandLastColumn);
+	UE_LOG(LogTemp, Log, TEXT("[RollingBall]   left: %s"), *DescribeRow(Rows[0]));
+	UE_LOG(LogTemp, Log, TEXT("[RollingBall]   right: %s"), *DescribeRow(Rows[1]));
+	RollingBallTicks = 0; // the next tick starts a fresh window
 }
 
 void URogueCharacterMoverComponent::DrawClimbSurfaceMapDebug(bool bSeedRowsFromIdleClip) const
@@ -1889,7 +2186,9 @@ void URogueCharacterMoverComponent::DrawClimbSurfaceMapDebug(bool bSeedRowsFromI
 			const FVector OnPlane = ClimbSurfaceMap.PlanePoint(ClimbSurfaceMap.CellUV(Column, Row));
 			if (!Cell.bValid)
 			{
-				DrawDebugPoint(World, OnPlane + PlaneLift, 6.0f, FColor::Red, false, -1.0f, 0);
+				// Red = a hole (marched, nothing there); small grey = skipped (outside the body band - unknown, not a hole).
+				DrawDebugPoint(World, OnPlane + PlaneLift, Cell.bSkipped ? 3.0f : 6.0f, Cell.bSkipped ? FColor(110, 110, 110) : FColor::Red,
+					false, -1.0f, 0);
 				continue;
 			}
 			++NumValid;
@@ -1907,15 +2206,33 @@ void URogueCharacterMoverComponent::DrawClimbSurfaceMapDebug(bool bSeedRowsFromI
 			{
 				DrawDebugLine(World, OnPlane + PlaneLift, Surface, Gap > 0.0 ? BehindColor : InFrontColor, false, -1.0f, 0, 1.0f);
 			}
-			// The seed rows' own segments are drawn thicker.
+			// The seed rows' own segments are drawn thicker. A STEP between two cells (a riser the march stepped over, or a step
+			// down it landed on: FClimbSurfaceMap::StepBetween) is amber, with its height at the middle.
 			const bool bSeedRow = bSeedRows && (Row == ClimbSurfaceMap.HandRow || Row == ClimbSurfaceMap.FeetRow);
+			auto DrawLink = [&](int32 OtherColumn, int32 OtherRow, float Thickness)
+			{
+				const FClimbSurfaceMapCell& Other = ClimbSurfaceMap.Cell(OtherColumn, OtherRow);
+				const FVector OtherSurface = LiftedCellPoint(OtherColumn, OtherRow);
+				const double Step = FClimbSurfaceMap::StepBetween(Cell.Point, Cell.Normal, Other.Point, Other.Normal);
+				if (FMath::Abs(Step) > 2.0)
+				{
+					const FColor StepColor(255, 190, 40);
+					DrawDebugLine(World, Surface, OtherSurface, StepColor, false, -1.0f, 0, 2.0f);
+					DrawDebugString(World, 0.5 * (Surface + OtherSurface), FString::Printf(TEXT("step %.0f"), FMath::Abs(Step)),
+						nullptr, StepColor, -1.0f, false, 0.9f);
+				}
+				else
+				{
+					DrawDebugLine(World, Surface, OtherSurface, CellColor, false, -1.0f, 0, Thickness);
+				}
+			};
 			if (Column + 1 < ClimbSurfaceMap.Columns && ClimbSurfaceMap.Cell(Column + 1, Row).bValid)
 			{
-				DrawDebugLine(World, Surface, LiftedCellPoint(Column + 1, Row), CellColor, false, -1.0f, 0, bSeedRow ? 2.0f : 0.5f);
+				DrawLink(Column + 1, Row, bSeedRow ? 2.0f : 0.5f);
 			}
 			if (Row + 1 < ClimbSurfaceMap.Rows && ClimbSurfaceMap.Cell(Column, Row + 1).bValid)
 			{
-				DrawDebugLine(World, Surface, LiftedCellPoint(Column, Row + 1), CellColor, false, -1.0f, 0, 0.5f);
+				DrawLink(Column, Row + 1, 0.5f);
 			}
 		}
 	}
@@ -2080,6 +2397,70 @@ bool URogueCharacterMoverComponent::SampleClimbStrip(const FVector2D& Offset, FV
 	return true;
 }
 
+double URogueCharacterMoverComponent::ComputeClimbStepClearance(const FVector2D& BodyUV, const FVector& PlanePoint, const FVector& PlaneNormal,
+	FVector* OutWorstPoint) const
+{
+	// THE STEP CLEARANCE: what sticks out of the map round the capsule, off the plane the body is held to. The climb capsule
+	// lies along the surface's up, so its footprint on the map is a stadium: within its radius of its axis, which runs
+	// (half-height - radius) each way of the body along t. Its wall side sits (standoff - radius) off the plane: a cell rising
+	// past that, less the fit skin, pushes the body out by the excess. Outside the footprint a cell counts less with its
+	// distance from it (a ClimbStepOverMaxDepth step counts nothing ClimbStepClearanceLead away), so the body moves out as a
+	// step nears, not as it hits. Conservative: the whole footprint counts as the capsule's nearest side (a concave curve can
+	// push it out a few cm early). The cells themselves, not bilinear samples: a step's top is exact at its cells.
+	const FClimbSurfaceMap& Map = ClimbSurfaceMap;
+	if (OutWorstPoint)
+	{
+		*OutWorstPoint = PlanePoint;
+	}
+	const FVector N = PlaneNormal.GetSafeNormal();
+	if (!Map.bValid || Map.Cells.Num() != Map.Columns * Map.Rows || N.IsZero() || ClimbStepOverMaxDepth <= 0.0f)
+	{
+		return 0.0;
+	}
+	float CapR = 0.0f;
+	float CapHH = 0.0f;
+	GetClimbCapsuleSize(CapR, CapHH);
+	const double Radius = CapR;
+	const double AxisHalf = FMath::Max(0.0, static_cast<double>(CapHH) - Radius);
+	const double Lead = FMath::Max(0.0f, ClimbStepClearanceLead);
+	const double MaxDepth = ClimbStepOverMaxDepth;
+	// The gap the standoff leaves between the capsule's wall side and the plane, less the skin - never below 0, so a flat wall
+	// (or one with a standoff no wider than the capsule) never pushes the body out.
+	const double Gap = FMath::Max(0.0, static_cast<double>(GetClimbStandoff()) - Radius - ClimbFitSkin);
+	constexpr double MinFacingDot = 0.5; // a step's face faces the way the wall does (within 60 deg)
+
+	double Worst = 0.0;
+	for (int32 Row = 0; Row < Map.Rows; ++Row)
+	{
+		for (int32 Column = 0; Column < Map.Columns; ++Column)
+		{
+			const FClimbSurfaceMapCell& Cell = Map.Cell(Column, Row);
+			if (!Cell.bValid || FVector::DotProduct(Cell.Normal, N) < MinFacingDot)
+			{
+				continue;
+			}
+			const FVector2D Delta = Map.CellUV(Column, Row) - BodyUV;
+			const double AlongAxis = FMath::Max(0.0, FMath::Abs(Delta.Y) - AxisHalf);
+			const double Outside = FMath::Max(0.0, FMath::Sqrt(FMath::Square(Delta.X) + FMath::Square(AlongAxis)) - Radius);
+			if (Outside > 0.0 && (Lead <= UE_KINDA_SMALL_NUMBER || Outside >= Lead))
+			{
+				continue; // past the lead: even the deepest step climbed over counts nothing there
+			}
+			const double Discount = (Outside > 0.0) ? MaxDepth * Outside / Lead : 0.0;
+			const double Push = FVector::DotProduct(Cell.Point - PlanePoint, N) - Discount - Gap;
+			if (Push > Worst)
+			{
+				Worst = Push;
+				if (OutWorstPoint)
+				{
+					*OutWorstPoint = Cell.Point;
+				}
+			}
+		}
+	}
+	return FMath::Min(Worst, MaxDepth);
+}
+
 bool URogueCharacterMoverComponent::RefreshClimbFrame()
 {
 	const USceneComponent* Updated = GetUpdatedComponent();
@@ -2114,12 +2495,13 @@ bool URogueCharacterMoverComponent::RefreshClimbFrame()
 	// The move direction looks ahead from the same spot (GetClimbMoveBasis): the body's (s, t), or the strip's covered middle.
 	FVector FramePoint = StripPoint;
 	ClimbMoveReferenceUV = StripUV;
+	FVector2D BodyUV;
+	const bool bBodyOnMap = Map.Locate(Center, BodyUV);
 	{
-		FVector2D BodyUV;
 		FVector UnderPoint;
 		FVector UnderNormal;
 		double UnderCoverage = 0.0;
-		if (Map.Locate(Center, BodyUV) && Map.Sample(BodyUV, UnderPoint, UnderNormal, &UnderCoverage))
+		if (bBodyOnMap && Map.Sample(BodyUV, UnderPoint, UnderNormal, &UnderCoverage))
 		{
 			const double UnderWeight = FMath::SmoothStep(0.25, 0.75, UnderCoverage);
 			FramePoint = FMath::Lerp(FramePoint, UnderPoint, UnderWeight);
@@ -2128,14 +2510,21 @@ bool URogueCharacterMoverComponent::RefreshClimbFrame()
 		}
 	}
 
+	// THE STEP CLEARANCE (Option 2): a step sticking out round the body - one the map stepped over - holds it that much farther
+	// out than the standoff (GetClimbBodyStandoff), eased in as the step nears. Off the plane the body is held to: over a step's
+	// top the frame point is on it already, so only what still rises past it counts.
+	ClimbStepClearance = bBodyOnMap ? static_cast<float>(ComputeClimbStepClearance(BodyUV, FramePoint, FrameNormal, &ClimbStepClearancePoint)) : 0.0f;
+
 	ClimbFrameNormal = FrameNormal;
 	ClimbFrameLocation = FramePoint;
 	bClimbFrameValid = true;
 	// Every climb consumer (the climb mode's standoff and tilt, the probes, the pins, the weight shift, ...) reads the caches.
 	ClimbDominantSurfaceNormalCache = FrameNormal;
 	ClimbDominantSurfaceLocationCache = FramePoint;
-	// The map's flat frame becomes this frame: the plane the capsule turns to this tick, so the one the clip's pose is read in.
-	ClimbSurfaceMap.Rebase(Center - FrameNormal * FVector::DotProduct(Center - FramePoint, FrameNormal), FrameNormal, GetUpDirection());
+	// The map's flat frame becomes this frame: the plane the capsule turns to this tick, so the one the clip's pose is read in -
+	// moved out by the step clearance, so the clip's wall (the standoff in front of the body) still lands on the surface.
+	ClimbSurfaceMap.Rebase(Center - FrameNormal * (FVector::DotProduct(Center - FramePoint, FrameNormal) - ClimbStepClearance), FrameNormal,
+		GetUpDirection());
 
 #if ENABLE_DRAW_DEBUG
 	if (CVarClimbingDebugSurfaceMap.GetValueOnGameThread() && GetWorld())
@@ -2154,6 +2543,16 @@ bool URogueCharacterMoverComponent::RefreshClimbFrame()
 		DrawDebugString(World, ArrowStart + FrameNormal * 42.0f, FString::Printf(TEXT("climb frame (%s), lean %+.0f deg"),
 			bClimbFramePointUnderBody ? TEXT("surface under the body") : TEXT("strip, nothing under the body"), LeanDegrees),
 			nullptr, FrameColor, -1.0f, false, 1.0f);
+		if (ClimbStepClearance > 0.5f)
+		{
+			// The step clearance: yellow = from the frame point out by the clearance, and the cell that set it.
+			const FVector ClearanceEnd = ArrowStart + FrameNormal * ClimbStepClearance;
+			DrawDebugLine(World, ArrowStart, ClearanceEnd, FColor::Yellow, false, -1.0f, 0, 3.0f);
+			DrawDebugSphere(World, ClimbStepClearancePoint + FrameNormal * Lift, 4.0f, 8, FColor::Yellow, false, -1.0f, 0, 1.0f);
+			DrawDebugLine(World, ClimbStepClearancePoint + FrameNormal * Lift, ClearanceEnd, FColor::Yellow, false, -1.0f, 0, 0.5f);
+			DrawDebugString(World, ClearanceEnd - FrameNormal * 6.0f, FString::Printf(TEXT("step clearance %.0f cm"), ClimbStepClearance),
+				nullptr, FColor::Yellow, -1.0f, false, 1.0f);
+		}
 	}
 #endif
 	return true;
@@ -2266,12 +2665,12 @@ void URogueCharacterMoverComponent::RefreshClimbEntry()
 	const USceneComponent* Updated = GetUpdatedComponent();
 	const double Elapsed = FMath::Max(0.0, (LastPreSimTimeMs - ClimbEntryStartMs) * 0.001);
 
-	// ARRIVED: the capsule is at its standoff off the climb frame (the climb mode's auto standoff, the capsule radius).
+	// ARRIVED: the capsule is at its standoff off the climb frame (the body's standoff: plus the step clearance, if any).
 	double ToGo = 0.0;
 	if (Updated && !ClimbDominantSurfaceNormalCache.IsNearlyZero())
 	{
 		const FVector N = ClimbDominantSurfaceNormalCache.GetSafeNormal();
-		ToGo = FVector::DotProduct(Updated->GetComponentLocation() - ClimbDominantSurfaceLocationCache, N) - GetClimbStandoff();
+		ToGo = FVector::DotProduct(Updated->GetComponentLocation() - ClimbDominantSurfaceLocationCache, N) - GetClimbBodyStandoff();
 		bClimbEntryArrived |= ToGo <= ClimbEntryArriveTolerance;
 	}
 
@@ -2395,13 +2794,14 @@ void URogueCharacterMoverComponent::RefreshClimbStrideCheck(const FMoverInputCmd
 		if (CVarClimbingDebugDrawing.GetValueOnGameThread() && bClimbMoveBlocked != bWasBlocked)
 		{
 			const FClimbStrideCheckDebug& Verdict = ClimbStrideCheckDebug;
-			UE_LOG(LogTemp, Log, TEXT("[ClimbStride] direction %d%s %s%s%s%s%s"), Direction,
+			UE_LOG(LogTemp, Log, TEXT("[ClimbStride] direction %d%s %s%s%s%s%s%s"), Direction,
 				bLiftOff ? *FString::Printf(TEXT(" (%s lifts off)"), *LiftingHand.ToString()) : TEXT(""),
 				bClimbMoveBlocked ? TEXT("BLOCKED:") : TEXT("clear"),
 				!Verdict.bHandsOk ? TEXT(" no hold to swing to") : TEXT(""),
 				!Verdict.bFits ? TEXT(" the capsule doesn't fit") : TEXT(""),
 				!Verdict.bLeanOk ? TEXT(" overhangs past MaxWallTiltFromVerticalDegrees") : TEXT(""),
-				!Verdict.bTurnOk ? TEXT(" turns past ClimbStrideMaxTurnDegrees") : TEXT(""));
+				!Verdict.bTurnOk ? TEXT(" turns past ClimbStrideMaxTurnDegrees") : TEXT(""),
+				(Verdict.StepClearance > 0.5) ? *FString::Printf(TEXT(" (over a step: the body %.0f cm farther out there)"), Verdict.StepClearance) : TEXT(""));
 		}
 	}
 
@@ -2425,6 +2825,11 @@ void URogueCharacterMoverComponent::RefreshClimbStrideCheck(const FMoverInputCmd
 		GetClimbCapsuleSize(CapR, CapHH);
 		const FColor GhostColor = !bClimbMoveBlocked ? FColor::Green : (!Verdict.bFits ? FColor::Red : FColor::Orange);
 		DrawDebugCapsule(GetWorld(), Verdict.CapsuleCenter, CapHH, CapR, Verdict.CapsuleRotation, GhostColor, false, -1.0f, 0, 0.6f);
+		if (Verdict.StepClearance > 0.5)
+		{
+			DrawDebugString(GetWorld(), Verdict.CapsuleCenter, FString::Printf(TEXT("+%.0f cm step clearance"), Verdict.StepClearance),
+				nullptr, FColor::Yellow, -1.0f, false, 1.0f);
+		}
 		for (const TPair<FVector, bool>& Hold : Verdict.Holds)
 		{
 			DrawDebugSphere(GetWorld(), Hold.Key, 4.0f, 8, Hold.Value ? FColor::Green : FColor::Red, false, -1.0f, 0, 0.8f);
@@ -2547,6 +2952,7 @@ bool URogueCharacterMoverComponent::ValidateClimbStride(const FVector& StickUpRi
 		BodyTravel = ClimbStrideFallbackDistance; // the clip can't say (no holds / no ClimbDistance): a nominal stride
 	}
 	Verdict.BodyTravel = BodyTravel;
+	ClimbStrideMaxBodyTravel = FMath::Max(ClimbStrideMaxBodyTravel, BodyTravel); // the map's band and up / down lead reach this far
 	// HANDS DECIDE: the lifting hand's next hold - or, from idle / a turn, at least one hand's - on the surface (no baked holds
 	// to check = no verdict from them).
 	Verdict.bHandsOk = HandsChecked == 0 || HandsOnSurface > 0;
@@ -2554,6 +2960,21 @@ bool URogueCharacterMoverComponent::ValidateClimbStride(const FVector& StickUpRi
 	// --- THE BODY AT THE DESTINATION: the strip's frame there (shifted along the surface by the stride), its point the surface
 	// under the destination body where there is some.
 	const FVector2D Offset = Heading * BodyTravel;
+	if (!bWarnedStrideOutsideBand && Map.Columns > 1)
+	{
+		// The strip there (+- its half width and the shape normal's cell) should lie inside the map's body band, where the rows
+		// between the rails are measured. A stride longer than any before (the band follows ClimbStrideMaxBodyTravel from now on)
+		// or a narrow band reaches past it - said once.
+		const double Reach = FMath::Max(0.0f, ClimbFrameStripHalfWidth) + Map.Spacing().X;
+		const double BandMin = Map.CellUV(Map.BandFirstColumn, 0).X;
+		const double BandMax = Map.CellUV(Map.BandLastColumn, 0).X;
+		if ((Map.BandFirstColumn > 0 && Offset.X - Reach < BandMin - 1.0) || (Map.BandLastColumn < Map.Columns - 1 && Offset.X + Reach > BandMax + 1.0))
+		{
+			bWarnedStrideOutsideBand = true;
+			UE_LOG(LogTemp, Log, TEXT("[ClimbMap] the stride check's destination strip (s %.0f .. %.0f cm, a %.0f cm stride) reaches past the map's body band (s %.0f .. %.0f cm) - its rows there are extended from the rails, not measured. The band follows the longest stride from now on (said once)."),
+				Offset.X - Reach, Offset.X + Reach, BodyTravel, BandMin, BandMax);
+		}
+	}
 	FVector DestNormal;
 	FVector DestPoint;
 	FVector2D DestMeanUV;
@@ -2578,9 +2999,20 @@ bool URogueCharacterMoverComponent::ValidateClimbStride(const FVector& StickUpRi
 	Verdict.bTurnOk = ClimbStrideMaxTurnDegrees <= 0.0f
 		|| FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(DestNormal, ClimbFrameNormal), -1.0, 1.0))) <= ClimbStrideMaxTurnDegrees;
 
-	// The CAPSULE there: the body's displacement along the frame, then to the standoff off the destination's surface, facing it.
+	// The CAPSULE there: the body's displacement along the frame, then to the standoff off the destination's surface, facing it
+	// - plus the step clearance there (a step the map climbs over holds the body out there, as RefreshClimbFrame will). A step
+	// too deep to climb over isn't on the map, so it gives no clearance: the capsule runs into it and the stride is blocked.
 	const FVector Moved = Updated->GetComponentLocation() + Map.Right * Offset.X + Map.Up * Offset.Y;
-	const FVector DestCenter = Moved - DestNormal * (FVector::DotProduct(Moved - DestPoint, DestNormal) - GetClimbStandoff());
+	double DestClearance = 0.0;
+	{
+		FVector2D BodyUV;
+		if (Map.Locate(Updated->GetComponentLocation(), BodyUV))
+		{
+			DestClearance = ComputeClimbStepClearance(BodyUV + Offset, DestPoint, DestNormal);
+		}
+	}
+	Verdict.StepClearance = DestClearance;
+	const FVector DestCenter = Moved - DestNormal * (FVector::DotProduct(Moved - DestPoint, DestNormal) - GetClimbStandoff() - DestClearance);
 	Verdict.bFits = DoesClimbCapsuleFit(DestCenter, DestNormal);
 	Verdict.bHasPose = true;
 	Verdict.CapsuleCenter = DestCenter;
@@ -4430,76 +4862,512 @@ bool URogueCharacterMoverComponent::FindHandFallbackGrip(const FVector& VoidTarg
 	return true; // nothing between hit -> grace-hold LastGrip (already set)
 }
 
-void URogueCharacterMoverComponent::RefreshCornerProbes()
+namespace
+{
+	// The climb mode's orientation rule: up follows the face's up-slope, forward faces into it.
+	FQuat CornerFacingQuat(const FVector& Up, const FVector& FaceNormal)
+	{
+		FVector FaceUp = (Up - Up.ProjectOnToNormal(FaceNormal)).GetSafeNormal();
+		if (FaceUp.IsNearlyZero()) { FaceUp = Up; }
+		return FRotationMatrix::MakeFromZX(FaceUp, -FaceNormal).ToQuat();
+	}
+
+	// The ball rolls at the hand row's height; a pose is the body's: along the face's up-slope to Reference's height.
+	FVector CornerPoseAtHeight(const FVector& Up, const FVector& Reference, const FVector& Point, const FVector& FaceNormal)
+	{
+		FVector FaceUp = (Up - Up.ProjectOnToNormal(FaceNormal)).GetSafeNormal();
+		if (FaceUp.IsNearlyZero()) { FaceUp = Up; }
+		const double Rise = FVector::DotProduct(Point - Reference, Up);
+		return Point - FaceUp * (Rise / FMath::Max(FVector::DotProduct(FaceUp, Up), 0.3));
+	}
+
+	// The rolling ball's sweep (a sphere of Ball's radius), as FClimbRollingBallSweepFn reports it.
+	bool SweepClimbBall(const UWorld& World, const FCollisionShape& Ball, const FCollisionQueryParams& Params, const FVector& Start,
+		const FVector& End, FClimbRollingBallHit& OutHit)
+	{
+		FHitResult Hit;
+		if (!World.SweepSingleByChannel(Hit, Start, End, FQuat::Identity, ECC_WorldStatic, Ball, Params))
+		{
+			return false;
+		}
+		OutHit.Location = Hit.Location;
+		OutHit.ImpactPoint = Hit.ImpactPoint;
+		OutHit.Normal = Hit.Normal;
+		OutHit.ImpactNormal = Hit.ImpactNormal;
+		OutHit.bStartPenetrating = Hit.bStartPenetrating;
+		OutHit.PenetrationDepth = Hit.PenetrationDepth;
+		return true;
+	}
+}
+
+FClimbRollingBallSettings URogueCharacterMoverComponent::MakeClimbBallSettings() const
+{
+	float CapR = 0.0f;
+	float CapHH = 0.0f;
+	GetClimbCapsuleSize(CapR, CapHH);
+	FClimbRollingBallSettings Settings;
+	Settings.Radius = FMath::Max(1.0f, CapR); // the climb capsule's: where the ball can't go, the body can't either
+	Settings.Step = FMath::Max(1.0f, ClimbBallStep);
+	Settings.MinStep = FMath::Max(1.0f, ClimbBallMinStep);
+	Settings.SmoothStepDegrees = FMath::Max(0.1f, ClimbBallSmoothDegrees);
+	return Settings;
+}
+
+bool URogueCharacterMoverComponent::FitClimbCapsulePushedOut(FVector& Location, const FQuat& Rotation, const FVector& OutDirection) const
+{
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+	float CapR = 0.0f;
+	float CapHH = 0.0f;
+	GetClimbCapsuleSize(CapR, CapHH);
+	const FCollisionShape FitCapsule = FCollisionShape::MakeCapsule(CapR, FMath::Max(CapHH, CapR));
+	constexpr float MaxPushOut = 10.0f;
+	constexpr float PushStep = 2.0f;
+	for (float Push = 0.0f; Push <= MaxPushOut + KINDA_SMALL_NUMBER; Push += PushStep)
+	{
+		const FVector Candidate = Location + OutDirection * Push;
+		if (!World->OverlapAnyTestByChannel(Candidate, Rotation, ECC_WorldStatic, FitCapsule, ClimbQueryParams))
+		{
+			Location = Candidate;
+			return true;
+		}
+	}
+	return false;
+}
+
+void URogueCharacterMoverComponent::RefreshCornerProbes(const FMoverInputCmdContext& InputCmd)
 {
 	LeftCorner = FClimbCornerProbeResult();
 	RightCorner = FClimbCornerProbeResult();
 
-	if (!IsClimbing() || ClimbDominantSurfaceNormalCache.IsNearlyZero() || !GetUpdatedComponent())
+	UWorld* World = GetWorld();
+	if (!IsClimbing() || ClimbDominantSurfaceNormalCache.IsNearlyZero() || !GetUpdatedComponent() || !World)
 	{
+		LastCornerVerdictCode[0] = LastCornerVerdictCode[1] = 255; // the next climb logs both sides afresh
+		ClimbBallRows[0].Samples.Reset();
+		ClimbBallRows[1].Samples.Reset();
 		return;
 	}
 
-	// Both sides every tick, independent of the stick: availability is published like the mantle-down affordance, and
-	// whichever design consumes it (montage traversal or input-driven strikes) just reads the side it needs.
-	// THE MAP DRAWS THE LINE between a climb and a corner: a side whose hand row runs on, unbroken, past the arms is a surface
-	// the climb follows (a cylinder's curve) - no corner there. Only where the hand row ENDS - an edge, or a turn sharper than
-	// ClimbSurfaceMapMaxTurnPerCell - does the probe look for the corner, and it looks FROM THERE (ProbeCorner): that spot is
-	// face 1 at the corner.
-	const double ArmReach = FMath::Max(static_cast<double>(CornerOuterArmDistance), static_cast<double>(GetClimbStandoff() + CornerInnerArmDistance));
+	// ONLY THE SIDE THE STICK HEADS: a turn starts only from a sideways stick (URogueCornerTurnTransition), so the other side
+	// needs no ball. A side counts when the map's heading leads that way (GetClimbStickHeading - the map reaches farther there
+	// too) or the transition's own test passes on the raw stick (sideways past CornerTurnIntentThreshold and over the up/down
+	// part) - so the transition never asks for a side that wasn't probed.
+	float HeadingSide = 0.0f;
+	{
+		const FVector2D Heading = GetClimbStickHeading(InputCmd);
+		if (FMath::Abs(Heading.X) >= RogueClimbHeading::LeadPart)
+		{
+			HeadingSide = (Heading.X > 0.0) ? 1.0f : -1.0f;
+		}
+		const FCharacterDefaultInputs* Inputs = InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
+		const FVector Stick = Inputs ? Inputs->GetMoveInput() : FVector::ZeroVector;
+		if (HeadingSide == 0.0f && FMath::Abs(Stick.Y) >= CornerTurnIntentThreshold && FMath::Abs(Stick.Y) > FMath::Abs(Stick.X))
+		{
+			HeadingSide = (Stick.Y > 0.0) ? 1.0f : -1.0f;
+		}
+	}
+
+	// THE BALL DRAWS THE LINE between a climb and a corner (ReadCornerFromBall): the ball - the climb capsule's size - rolls
+	// from the hand seed along the hand row's height just as far as its reading asks: past the reach (and a quarter turn round
+	// an edge) to find the first bend, then a body width past it to tell a corner from a step. The new face beyond that is the
+	// turn's to read, as it reaches the corner (FindCornerTurnEnd).
+	const FClimbSurfaceMap& Map = ClimbSurfaceMap;
+	const bool bHasSeed = Map.bValid && Map.Cells.IsValidIndex(Map.StartCell) && Map.Cells[Map.StartCell].bValid;
+	const FClimbRollingBallSettings BallSettings = MakeClimbBallSettings();
+	const FCollisionShape Ball = FCollisionShape::MakeSphere(static_cast<float>(BallSettings.Radius));
+	auto SweepBall = [this, World, &Ball](const FVector& Start, const FVector& End, FClimbRollingBallHit& OutHit)
+	{
+		return SweepClimbBall(*World, Ball, ClimbQueryParams, Start, End, OutHit);
+	};
+
+	double BallMs = 0.0;
+	const double ArmReach = GetCornerArmReach();
 	for (const float Side : { -1.0f, 1.0f })
 	{
-		// BLOCKED -> TURN: on the side a blocked stride heads, the hand row's end counts up to CornerBlockedMaxReach, past the
+		const int32 SideIndex = (Side > 0.0f) ? 1 : 0;
+		FClimbRollingBallRow& Row = ClimbBallRows[SideIndex];
+		if (Side != HeadingSide)
+		{
+			// Not probed (VerdictCode 0, not logged); the next probe of this side logs its verdict afresh. The row is emptied
+			// whole - its sweep count too, or the cost log would keep counting the last roll's sweeps every tick.
+			Row.Samples.Reset();
+			Row.Sweeps = 0;
+			Row.Stop = EClimbRollingBallStop::None;
+			FClimbCornerProbeResult& NotProbed = (Side > 0.0f) ? RightCorner : LeftCorner;
+			NotProbed.Verdict = TEXT("not probed (the stick isn't heading this way)");
+			LastCornerVerdictCode[SideIndex] = 0;
+			continue;
+		}
+
+		// BLOCKED -> TURN: on the side a blocked stride heads, the corner is searched for up to CornerBlockedMaxReach, past the
 		// arms. The stride check stops the climb a stride short of a corner, at a distance that depends on where the clip plants
-		// its hands, not on a fixed extra: only the map says where the corner is.
+		// its hands, not on a fixed extra: only the surface says where the corner is.
 		const bool bBlockedThisSide = ClimbStrideBlockedSide == Side && IsClimbMoveBlocked() && CornerBlockedMaxReach > 0.0f;
 		const double SearchTo = bBlockedThisSide ? FMath::Max(ArmReach, static_cast<double>(CornerBlockedMaxReach)) : ArmReach;
-		const double RunLength = GetClimbHandRowRunLength(Side, SearchTo);
-		const bool bRowEnds = RunLength < SearchTo - UE_KINDA_SMALL_NUMBER;
-		if (bRowEnds)
+
+		FClimbBallCornerReading Reading;
+		const uint64 BallStartCycles = FPlatformTime::Cycles64();
+		if (bHasSeed && Row.Begin(Map.Cells[Map.StartCell].Point, Map.Cells[Map.StartCell].Normal, Map.Up, Side, BallSettings, SweepBall))
 		{
-			(Side > 0.0f ? RightCorner : LeftCorner) = ProbeCorner(Side, RunLength, /*bArmLimited*/ !bBlockedThisSide);
+			Reading = ReadCornerFromBall(Row, Side, SearchTo);
+			for (int32 Roll = 0; Roll < 6 && Reading.NeedLength > 0.0 && Row.CanExtend(); ++Roll)
+			{
+				Row.Extend(Reading.NeedLength, SweepBall);
+				Reading = ReadCornerFromBall(Row, Side, SearchTo);
+			}
+			if (Reading.NeedLength > 0.0 && !Reading.bCorner && Reading.VerdictCode == 0)
+			{
+				// Still asking for more after the last roll: nothing seen far enough to offer.
+				Reading.VerdictCode = 13;
+				Reading.Verdict = FString::Printf(TEXT("can't tell a corner from a step: the ball still needs to roll to %.0f cm (rolled %.0f)"),
+					Reading.NeedLength, Row.GetLength());
+			}
 		}
-#if ENABLE_DRAW_DEBUG
-		if (bBlockedThisSide && CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
+		else
 		{
-			const FClimbCornerProbeResult& Probed = (Side > 0.0f) ? RightCorner : LeftCorner;
+			Row.Samples.Reset();
+			Reading.VerdictCode = 12;
+			Reading.Verdict = bHasSeed ? TEXT("no ball (it couldn't be dropped onto the hand seed)") : TEXT("no ball (the surface map has no hand seed)");
+		}
+		BallMs += FPlatformTime::ToMilliseconds64(FPlatformTime::Cycles64() - BallStartCycles);
+
+		FClimbCornerProbeResult& Corner = (Side > 0.0f) ? RightCorner : LeftCorner;
+		Corner = ProbeCorner(Side, Row, Reading, /*bArmLimited*/ !bBlockedThisSide);
+
+		// The verdict, logged when it changes (game.climbing.DebugDraw): why this side's corner is or isn't offered.
+		if (Corner.VerdictCode != LastCornerVerdictCode[SideIndex] && CVarClimbingDebugDrawing.GetValueOnGameThread())
+		{
+			const FString What = (Corner.Type != ERogueClimbCornerType::None)
+				? FString::Printf(TEXT("%s %.0f deg, the bend starts %.0f cm away%s - "), Corner.Type == ERogueClimbCornerType::Inner ? TEXT("INNER") : TEXT("OUTER"),
+					Corner.TurnDegrees, Reading.StartDistance, bBlockedThisSide ? TEXT(" (stride blocked)") : TEXT(""))
+				: FString();
+			UE_LOG(LogTemp, Log, TEXT("[CornerTurn] %s side: %s%s"), Side > 0.0f ? TEXT("right") : TEXT("left"), *What, *Corner.Verdict);
+		}
+		LastCornerVerdictCode[SideIndex] = Corner.VerdictCode;
+#if ENABLE_DRAW_DEBUG
+		if (bBlockedThisSide && CVarClimbingDebugDrawing.GetValueOnGameThread())
+		{
 			const FVector N = ClimbDominantSurfaceNormalCache.GetSafeNormal();
 			const FVector WallRight = FVector::CrossProduct(N, FVector::VectorPlaneProject(GetUpDirection(), N).GetSafeNormal());
-			const FString What = !bRowEnds
-				? FString::Printf(TEXT("the hand row runs on past %.0f cm - no corner in reach"), SearchTo)
-				: FString::Printf(TEXT("the hand row ends %.0f cm away -> %s"), RunLength, Probed.bAvailable ? TEXT("turn offered") : TEXT("no corner to turn"));
-			DrawDebugString(GetWorld(), GetUpdatedComponent()->GetComponentLocation() + WallRight * Side * 60.0f + GetUpDirection() * 40.0f,
-				FString::Printf(TEXT("stride blocked: %s"), *What), nullptr, Probed.bAvailable ? FColor::Green : FColor::Silver, 0.0f);
+			const FString What = Corner.bAvailable ? FString::Printf(TEXT("turn offered (the bend starts %.0f cm away)"), Reading.StartDistance) : Corner.Verdict;
+			DrawDebugString(World, GetUpdatedComponent()->GetComponentLocation() + WallRight * Side * 60.0f + GetUpDirection() * 40.0f,
+				FString::Printf(TEXT("stride blocked: %s"), *What), nullptr, Corner.bAvailable ? FColor::Green : FColor::Silver, 0.0f);
 		}
 #endif
 	}
+
+	if (CVarClimbingDebugRollingBall.GetValueOnGameThread())
+	{
+		DrawClimbRollingBallDebug(BallMs, ClimbBallRows[0].Sweeps + ClimbBallRows[1].Sweeps);
+	}
 }
 
-double URogueCharacterMoverComponent::GetClimbHandRowRunLength(float Side, double MaxDistance) const
+FClimbBallCornerReading URogueCharacterMoverComponent::ReadCornerFromBall(const FClimbRollingBallRow& Row, float Side, double SearchTo) const
 {
-	// Along the hand row from the body's column, to this side, every quarter cell: on the surface (coverage >= 0.5 - a one-cell
-	// hole counts as surface, as everywhere on the map) - the last spot that still is, up to MaxDistance.
-	const FClimbSurfaceMap& Map = ClimbSurfaceMap;
-	if (!Map.bValid || Map.StartCell == INDEX_NONE || Map.HandRow == INDEX_NONE)
+	FClimbBallCornerReading Reading;
+	const TArray<FClimbRollingBallSample>& Samples = Row.Samples;
+	const int32 Count = Samples.Num();
+	if (Count == 0)
 	{
-		return 0.0;
+		Reading.VerdictCode = 12;
+		Reading.Verdict = TEXT("no ball");
+		return Reading;
 	}
-	const double T = Map.CellUV(0, Map.HandRow).Y;
-	const double Step = FMath::Max(0.25 * Map.Spacing().X, 1.0);
-	double Last = 0.0;
-	for (double S = 0.0; S <= MaxDistance + UE_KINDA_SMALL_NUMBER; S += Step)
+	const double Window = FMath::Max(10.0, static_cast<double>(CornerBodyWindow));
+	const double MinTurn = FMath::Max(1.0, static_cast<double>(GetCornerMinTurnDegrees()));
+	// A step of a bend turns sharper than the corner's own rate - its min turn per body window (degrees per cm of the centre's
+	// path). A curve gentler than that all the way never turns the min within a window: it's climbed, not turned.
+	const double SharpPerCm = MinTurn / Window;
+	const double Radius = Row.GetRadius();
+	const double StepMargin = FMath::Max(static_cast<double>(ClimbBallStep), 1.0);
+	// Roll on first when the ball is short of Length and could go farther.
+	auto NeedMore = [&Row, &Reading](double Length)
 	{
-		if (!Map.IsOnSurface(FVector2D(Side * S, T)))
+		if (Row.CanExtend() && Row.GetLength() < Length - 1.0)
 		{
-			return Last;
+			Reading.NeedLength = Length;
+			return true;
 		}
-		Last = S;
+		return false;
+	};
+
+	// Along the surface: the contacts' path from the body to each sample (the arms and the reach are measured on the surface,
+	// not on the ball centre's path - longer round a convex face, shorter across a crease).
+	TArray<double, TInlineAllocator<64>> SurfaceDistance;
+	SurfaceDistance.SetNumUninitialized(Count);
+	SurfaceDistance[0] = 0.0;
+	for (int32 Index = 1; Index < Count; ++Index)
+	{
+		SurfaceDistance[Index] = SurfaceDistance[Index - 1] + FVector::Dist(Samples[Index - 1].Contact, Samples[Index].Contact);
 	}
-	return MaxDistance;
+	// The step into Index turns Sign's way (+1 concave, -1 convex) at least at the corner's rate.
+	auto IsSharpStep = [&Samples, SharpPerCm](int32 Index, double Sign)
+	{
+		const FClimbRollingBallSample& Sample = Samples[Index];
+		const double Length = FMath::Max(Sample.Distance - Samples[Index - 1].Distance, 1.0);
+		return Sample.StepTurn * Sign > 0.0 && FMath::Abs(Sample.StepTurn) >= FMath::Max(SharpPerCm * Length, 2.0);
+	};
+
+	// From the body outward: the first window (starting within the reach) that turns the min is THE EVENT. Nothing past it is
+	// read - a corner beyond a step is the stride's to reach first.
+	double MostInWindow = 0.0; // the most any window starting within reach turned (the "no corner" verdict's number)
+	for (int32 First = 0; First < Count && SurfaceDistance[First] <= SearchTo; ++First)
+	{
+		double Peak = 0.0;
+		for (int32 Last = First + 1; Last < Count && Samples[Last].Distance - Samples[First].Distance <= Window; ++Last)
+		{
+			const double Net = Samples[Last].Turn - Samples[First].Turn;
+			if (FMath::Abs(Net) > FMath::Abs(Peak))
+			{
+				Peak = Net;
+			}
+		}
+		MostInWindow = FMath::Max(MostInWindow, FMath::Abs(Peak));
+		if (FMath::Abs(Peak) < MinTurn)
+		{
+			continue;
+		}
+
+		// THE BEND: b0 = the last sample before its first sharp step (still on face 1); b1 = the most it has turned within a
+		// window of b0, carried on while it keeps turning sharply (the rest of a pivot round an edge).
+		const double Sign = (Peak > 0.0) ? 1.0 : -1.0;
+		int32 B0 = First;
+		while (B0 + 1 < Count && !IsSharpStep(B0 + 1, Sign))
+		{
+			++B0;
+		}
+		if (B0 + 1 >= Count)
+		{
+			break; // no step sharp enough (a long run of tiny turns): not a corner
+		}
+		int32 B1 = B0 + 1;
+		double Best = 0.0;
+		for (int32 Last = B0 + 1; Last < Count && Samples[Last].Distance - Samples[B0].Distance <= Window; ++Last)
+		{
+			const double Net = (Samples[Last].Turn - Samples[B0].Turn) * Sign;
+			if (Net > Best)
+			{
+				Best = Net;
+				B1 = Last;
+			}
+		}
+		while (B1 + 1 < Count && IsSharpStep(B1 + 1, Sign))
+		{
+			++B1;
+		}
+
+		const double BendTurn = Samples[B1].Turn - Samples[B0].Turn;
+		const double HalfBend = 0.5 * FMath::Abs(BendTurn);
+		Reading.StartDistance = SurfaceDistance[B0];
+
+		// THE FACES. Face 1 = b0, face 2 = the first rest past the bend (b1 may still touch the edge it pivoted round) - unless
+		// that one already turns back sharply. But a sample whose contact sits ON the edge touches both faces, and its sweep
+		// reports just one of them: b0 lands there when the long step before the bend ends just past the edge (the ball tilts
+		// less than a sharp step's turn). A sample counts only if it RESTS on the face it reports - that normal within half the
+		// bend of the ball's own (an edge sample naming the near face is off by its small tilt, and still fine: the edge lies on
+		// both planes; one naming the far face is off by nearly the whole bend). Otherwise the nearest one that rests, within a
+		// body window: back toward the body for face 1, on past the bend for face 2; none -> the ball's own normal.
+		const FVector PlaneUp = GetUpDirection();
+		const double RestCos = FMath::Cos(FMath::DegreesToRadians(0.5 * FMath::Abs(BendTurn)));
+		auto RestsOnItsFace = [&Samples, &PlaneUp, RestCos](int32 Index)
+		{
+			const FClimbRollingBallSample& Sample = Samples[Index];
+			const FVector Reported = FVector::VectorPlaneProject(Sample.SurfaceNormal, PlaneUp).GetSafeNormal();
+			return !Reported.IsZero() && FVector::DotProduct(Reported, Sample.BallNormal) > RestCos;
+		};
+		Reading.Face1 = B0;
+		Reading.bFace1FromBall = true;
+		for (int32 Index = B0; Index >= 0 && Samples[B0].Distance - Samples[Index].Distance <= Window; --Index)
+		{
+			if (RestsOnItsFace(Index))
+			{
+				Reading.Face1 = Index;
+				Reading.bFace1FromBall = false;
+				break;
+			}
+		}
+
+		// A STEP, NOT A CORNER (1) - IT TURNS BACK before it's CornerLandingDepth off face 1's plane: by more than half the bend
+		// within a body window - a riser and its top (a block or a ledge sticking out, a recess, a bump) - nothing a turn could
+		// land on (the clips land the End about that far out along the new face). Measured straight off face 1, so a bevel counts
+		// by how far it sticks out, not by its slope's length; and within a body window, so a new face that only curves gently
+		// back (a big cylinder past a crease) never adds up to a step's far edge. Round the far edge of a riser the contacts stay
+		// on that edge while the ball pivots, so the whole pivot counts at the riser's depth. The ball rolls far enough to see it
+		// - past the corner if it must: to the depth along a new face leaving face 1 at the bend's angle, plus the centre's arc
+		// round that edge, plus a step. (The new face beyond is the turn's to read, as it reaches the corner - FindCornerTurnEnd.)
+		const FClimbRollingBallSample& Face1Sample = Samples[Reading.Face1];
+		FVector Face1Dir = Reading.bFace1FromBall ? Face1Sample.BallNormal
+			: FVector::VectorPlaneProject(Face1Sample.SurfaceNormal, PlaneUp).GetSafeNormal();
+		if (Face1Dir.IsZero())
+		{
+			Face1Dir = Face1Sample.BallNormal;
+		}
+		const double LandingDepth = FMath::Max(static_cast<double>(CornerLandingDepth), 0.0);
+		const double StepOverDepth = FMath::Clamp(static_cast<double>(ClimbStepOverMaxDepth), 0.0, LandingDepth);
+		// The new face leaves face 1's plane at sin(bend) per cm along it - never slower than at the min turn's.
+		const double OffRate = FMath::Max(FMath::Abs(FMath::Sin(FMath::DegreesToRadians(BendTurn))),
+			FMath::Sin(FMath::DegreesToRadians(FMath::Min(MinTurn, 90.0))));
+		const double LookTo = Samples[B1].Distance + LandingDepth / FMath::Max(OffRate, 0.2)
+			+ FMath::DegreesToRadians(FMath::Abs(BendTurn)) * Radius + StepMargin;
+		if (NeedMore(LookTo))
+		{
+			return Reading;
+		}
+		double Back = 0.0;
+		bool bPastDepth = false;
+		bool bTurnsBack = false;
+		for (int32 Index = B1 + 1; Index < Count; ++Index)
+		{
+			const double Off = FMath::Abs(FVector::DotProduct(Samples[Index].Contact - Face1Sample.Contact, Face1Dir));
+			if (Off > LandingDepth)
+			{
+				bPastDepth = true;
+				break;
+			}
+			Reading.LookedPast = FMath::Max(Reading.LookedPast, Off);
+			for (int32 From = Index - 1; From >= B1; --From)
+			{
+				if (From < Index - 1 && Samples[Index].Distance - Samples[From].Distance > Window)
+				{
+					break;
+				}
+				Back = FMath::Max(Back, -(Samples[Index].Turn - Samples[From].Turn) * Sign);
+			}
+			if (Back > HalfBend)
+			{
+				bTurnsBack = true;
+				break;
+			}
+		}
+		Reading.MostBack = Back;
+		if (bTurnsBack)
+		{
+			// Up to ClimbStepOverMaxDepth the stride climbs over it; deeper is the dead band - blocked, no turn either way.
+			if (Reading.LookedPast <= StepOverDepth)
+			{
+				Reading.VerdictCode = 3;
+				Reading.Verdict = FString::Printf(TEXT("a step to climb over, not a corner: the ball turns %+.0f deg %.0f cm away, then back %.0f - %.0f cm deep (climbed over up to %.0f: ClimbStepOverMaxDepth)"),
+					BendTurn, SurfaceDistance[B0], Back, Reading.LookedPast, StepOverDepth);
+			}
+			else
+			{
+				Reading.VerdictCode = 14;
+				Reading.Verdict = FString::Printf(TEXT("blocked: a step too deep to climb over, too shallow to turn round - the ball turns %+.0f deg %.0f cm away, then back %.0f, %.0f cm deep (climbed over up to %.0f, a turn needs %.0f to land: the dead band)"),
+					BendTurn, SurfaceDistance[B0], Back, Reading.LookedPast, StepOverDepth, LandingDepth);
+			}
+			return Reading;
+		}
+
+		Reading.BendStart = B0;
+		Reading.BendEnd = B1;
+		Reading.BendTurn = BendTurn;
+		const int32 FirstPast = (B1 + 1 < Count && !IsSharpStep(B1 + 1, -Sign)) ? B1 + 1 : B1;
+		Reading.Face2 = FirstPast;
+		Reading.bFace2FromBall = true;
+		for (int32 Index = FirstPast; Index < Count && Samples[Index].Distance - Samples[B1].Distance <= Window; ++Index)
+		{
+			if (Index > FirstPast && IsSharpStep(Index, -Sign))
+			{
+				break; // turning back: past here isn't face 2
+			}
+			if (RestsOnItsFace(Index))
+			{
+				Reading.Face2 = Index;
+				Reading.bFace2FromBall = false;
+				break;
+			}
+		}
+		// A STEP, NOT A CORNER (2) - BACK TO THE BODY'S FACE: the new face has turned less than half the bend from the face the
+		// BODY is on (the climb frame's), the bend's way - the second half of a step whose first half is behind the ball (the
+		// body already on its bevel: the bend starts at the ball's first sample), or turned less than the min turn (a shallow
+		// bevel the scan skipped). Measured in the ball's cut plane, signed as the ball's turns (+ concave).
+		const FVector BodyNormal = FVector::VectorPlaneProject(ClimbDominantSurfaceNormalCache, PlaneUp).GetSafeNormal();
+		if (!BodyNormal.IsZero())
+		{
+			const FClimbRollingBallSample& Face2Sample = Samples[Reading.Face2];
+			const FVector Face2Dir = Reading.bFace2FromBall ? Face2Sample.BallNormal
+				: FVector::VectorPlaneProject(Face2Sample.SurfaceNormal, PlaneUp).GetSafeNormal();
+			const FVector BodyTangent = FVector::CrossProduct(BodyNormal, PlaneUp).GetSafeNormal() * Side; // the way the ball rolls
+			const double Angle = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(BodyNormal, Face2Dir), -1.0, 1.0)));
+			const double Signed = (FVector::DotProduct(Face2Dir, BodyTangent) < 0.0) ? Angle : -Angle;
+			Reading.TurnFromBody = Signed * Sign;
+			if (Reading.TurnFromBody < HalfBend)
+			{
+				Reading.VerdictCode = 3;
+				Reading.Verdict = FString::Printf(TEXT("a step, not a corner: the ball turns %+.0f deg %.0f cm away, but the new face is only %.0f deg (the bend's way) from the face you're on"),
+					BendTurn, SurfaceDistance[B0], Reading.TurnFromBody);
+				return Reading;
+			}
+		}
+
+		// NO PROOF, NO CORNER: the ball stopped before it could follow the new face CornerLandingDepth off face 1 (or roll the
+		// length that takes) - it can't tell a corner from a step.
+		if (!bPastDepth && Row.GetLength() < LookTo - 1.0)
+		{
+			Reading.VerdictCode = 13;
+			Reading.Verdict = FString::Printf(TEXT("can't tell a corner from a step: the ball %s %.0f cm off your face past the bend, short of CornerLandingDepth (%.0f)"),
+				FClimbRollingBallRow::StopName(Row.Stop), Reading.LookedPast, LandingDepth);
+			return Reading;
+		}
+
+		Reading.bCorner = true;
+		Reading.Type = (Sign > 0.0) ? ERogueClimbCornerType::Inner : ERogueClimbCornerType::Outer;
+		// The arms measure from face 1's sample (its contact + its distance to the corner line).
+		Reading.StartDistance = SurfaceDistance[Reading.Face1];
+		// Mid: where half the bend is turned (in a clean crease, the ball nestled in it).
+		Reading.Mid = B1;
+		for (int32 Index = B0 + 1; Index <= B1; ++Index)
+		{
+			if ((Samples[Index].Turn - Samples[B0].Turn) * Sign >= 0.5 * FMath::Abs(BendTurn))
+			{
+				Reading.Mid = Index;
+				break;
+			}
+		}
+		return Reading;
+	}
+
+	// No bend within reach - once the ball has rolled past the reach (along the surface: round a convex face the ball's
+	// centre travels farther than its contacts) and a quarter turn more: a crease shows the step the ball runs into it, an edge
+	// within a quarter turn of the ball round it. (A rounded bend that only starts at the reach shows as the body nears it.)
+	{
+		double CentreAtReach = -1.0;
+		for (int32 Index = 0; Index < Count; ++Index)
+		{
+			if (SurfaceDistance[Index] >= SearchTo)
+			{
+				CentreAtReach = Samples[Index].Distance;
+				break;
+			}
+		}
+		if (CentreAtReach < 0.0)
+		{
+			CentreAtReach = Row.GetLength() + (SearchTo - SurfaceDistance.Last());
+		}
+		if (NeedMore(CentreAtReach + UE_HALF_PI * Radius))
+		{
+			return Reading;
+		}
+	}
+	if (Row.Stop != EClimbRollingBallStop::Length && Row.Stop != EClimbRollingBallStop::None && SurfaceDistance.Last() < SearchTo)
+	{
+		Reading.VerdictCode = 4;
+		Reading.Verdict = FString::Printf(TEXT("the ball %s %.0f cm away, before any corner"), FClimbRollingBallRow::StopName(Row.Stop),
+			SurfaceDistance.Last());
+		return Reading;
+	}
+	Reading.VerdictCode = 10;
+	Reading.Verdict = FString::Printf(TEXT("no corner within %.0f cm: the ball turns at most %.0f deg within any %.0f cm (a surface to climb)"),
+		SearchTo, MostInWindow, Window);
+	return Reading;
 }
 
-FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, double EndDistance, bool bArmLimited) const
+FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, const FClimbRollingBallRow& Row,
+	const FClimbBallCornerReading& Reading, bool bArmLimited) const
 {
 	FClimbCornerProbeResult Result;
 
@@ -4507,6 +5375,20 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, d
 	const UWorld* World = GetWorld();
 	if (!Updated || !World)
 	{
+		return Result;
+	}
+	const TArray<FClimbRollingBallSample>& Samples = Row.Samples;
+	if (!Reading.bCorner)
+	{
+		Result.VerdictCode = Reading.VerdictCode;
+		Result.Verdict = Reading.Verdict;
+		return Result;
+	}
+	if (!Samples.IsValidIndex(Reading.BendStart) || !Samples.IsValidIndex(Reading.BendEnd) || !Samples.IsValidIndex(Reading.Face1)
+		|| !Samples.IsValidIndex(Reading.Face2) || !Samples.IsValidIndex(Reading.Mid))
+	{
+		Result.VerdictCode = 12;
+		Result.Verdict = TEXT("no ball (the reading points past it)");
 		return Result;
 	}
 
@@ -4518,178 +5400,58 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, d
 	float CapHH = 0.0f;
 	GetClimbCapsuleSize(CapR, CapHH);
 	const float Standoff = GetClimbStandoff(); // the body off each face; CapR / CapHH = the climb capsule the poses must fit
+	// The ball's centre rests a ball radius off the surface; the body rests the standoff off it - this much farther out.
+	const double Gap = static_cast<double>(Standoff) - Row.GetRadius();
 	const FVector Up = GetUpDirection();
 	const FVector Center = Updated->GetComponentLocation();
-	const float SameFaceDot = FMath::Cos(FMath::DegreesToRadians(MaxClimbNormalDeviationDegrees));
-	const FClimbSurfaceMap& Map = ClimbSurfaceMap;
-	const bool bHasHandRow = Map.bValid && Map.StartCell != INDEX_NONE && Map.HandRow != INDEX_NONE;
-
-	// --- Stage 1: face 1 AT THE CORNER ---
-	// Where the surface map's hand row ends on this side (EndDistance along it from the body) IS face 1 at the corner: N1 and
-	// P1 come from the map there, and the rays start there, a capsule radius off it, at the hand row's height - the one
-	// height a valid climb needs (while hanging, both faces may exist only up at the hands). The body's frame would do on a
-	// flat face, but on a curved one it has turned away from the corner by (distance to it) / R, and rays along the body's
-	// tangent plane drift off the surface: a ~70 deg crease between two 3 m cylinders read under 50 (no turn offered), and the
-	// corner line sat off the real crease. Without a map spot there (no hand row): the body's frame and hand row, as before.
-	FVector N1 = ClimbDominantSurfaceNormalCache.GetSafeNormal();
-	FVector P1 = ClimbDominantSurfaceLocationCache;
-	bool bFromRowEnd = false;
-	double HalfCell = 0.0;
-	if (bHasHandRow)
+	const ERogueClimbCornerType Type = Reading.Type;
+	const bool bInner = (Type == ERogueClimbCornerType::Inner);
+	// A sample's face: the touched surface's own normal (3D - it keeps the wall's lean), the ball's normal if there's none or
+	// the reading found no sample resting on that face (ReadCornerFromBall: an edge sample may report the other face).
+	auto FaceNormalOf = [](const FClimbRollingBallSample& Sample, bool bFromBall)
 	{
-		HalfCell = 0.5 * Map.Spacing().X;
-		FVector EndPoint;
-		FVector EndNormal;
-		double EndCoverage = 0.0;
-		const FVector2D EndUV(Side * EndDistance, Map.CellUV(0, Map.HandRow).Y);
-		if (Map.Sample(EndUV, EndPoint, EndNormal, &EndCoverage) && EndCoverage >= 0.5 && !EndNormal.IsNearlyZero())
-		{
-			N1 = EndNormal.GetSafeNormal();
-			P1 = EndPoint;
-			bFromRowEnd = true;
-		}
-	}
+		const FVector Normal = Sample.SurfaceNormal.GetSafeNormal();
+		return (bFromBall || Normal.IsNearlyZero()) ? Sample.BallNormal : Normal;
+	};
 
-	// Face 1's wall basis there - the climb mode's convention, so "right" is the stick's +Y.
+	// --- Stage 1: the two faces, from the ball ---
+	// Face 1 = where the ball last rests on it before the bend, face 2 = where it first rests past it: both at the crease, at
+	// the hand row's height, on the real surfaces either side of whatever fills the crease (clutter the ball bridged).
+	const FClimbRollingBallSample& Face1Sample = Samples[Reading.Face1];
+	const FClimbRollingBallSample& Face2Sample = Samples[Reading.Face2];
+	const FVector N1 = FaceNormalOf(Face1Sample, Reading.bFace1FromBall);
+	const FVector P1 = Face1Sample.Contact;
+	const FVector N2 = FaceNormalOf(Face2Sample, Reading.bFace2FromBall);
+	const FVector P2 = Face2Sample.Contact;
 	FVector WallUp = (Up - Up.ProjectOnToNormal(N1)).GetSafeNormal();
 	if (WallUp.IsNearlyZero()) { WallUp = Up; }
-	const FVector WallRight = FVector::CrossProduct(N1, WallUp).GetSafeNormal();
-	const FVector SideDir = WallRight * Side;
-
-	// The rays: Origin = the probe's spot one standoff off face 1 (where the body is held), and how far each ray looks.
-	//  - From the hand row's end, the INNER ray starts one standoff BACK (an acute corner's face 2 leans over face 1, so
-	//    right at the end it may already be behind the start) and reaches past the end far enough to meet face 2 a capsule
-	//    radius off face 1 for any turn down to the min: half a cell (the end lies within about half a cell of the crease)
-	//    + Standoff / tan(min turn) + 10 cm. The EDGE test sits half a cell + 10 cm past the end - beyond the edge - and the wrap
-	//    ray comes back to half a cell short of the end.
-	//  - From the body (fallback): the arms, as before.
-	FVector Origin;
-	FVector InnerStart;
-	float InnerReach = 0.0f;  // from InnerStart
-	float EdgeReach = 0.0f;   // from Origin
-	float WrapBack = 0.0f;    // how far the wrap ray comes back short of Origin
-	if (bFromRowEnd)
-	{
-		const float MinTurnForRay = FMath::Clamp(GetCornerMinTurnDegrees(), 20.0f, 89.0f);
-		Origin = P1 + N1 * Standoff;
-		InnerStart = Origin - SideDir * Standoff;
-		InnerReach = Standoff + static_cast<float>(HalfCell) + Standoff / FMath::Tan(FMath::DegreesToRadians(MinTurnForRay)) + 10.0f;
-		EdgeReach = static_cast<float>(HalfCell) + 10.0f;
-		WrapBack = static_cast<float>(HalfCell);
-	}
-	else
-	{
-		const double HandHeight = bHasHandRow ? Map.CellUV(0, Map.HandRow).Y : static_cast<double>(ClimbHandRowFallbackHeight);
-		Origin = Center + WallUp * HandHeight;
-		InnerStart = Origin;
-		InnerReach = Standoff + CornerInnerArmDistance;
-		EdgeReach = CornerOuterArmDistance;
-	}
-	const float Gap = FVector::DotProduct(Origin - P1, N1); // perpendicular distance to face 1 at the probe's spot
+	const FVector SideDir = FVector::CrossProduct(N1, WallUp).GetSafeNormal() * Side; // the climb mode's "right" is the stick's +Y
 #if ENABLE_DRAW_DEBUG
-	if (bDebug && bFromRowEnd)
+	if (bDebug)
 	{
-		// Where the hand row ends - the probe's spot on face 1.
+		// The ball's last rest on face 1 (white) and first on face 2 (yellow).
 		DrawDebugPoint(World, P1 + N1 * 2.0f, 10.0f, FColor::White, false, -1.0f, 0);
+		DrawDebugPoint(World, P2 + N2 * 2.0f, 10.0f, FColor::Yellow, false, -1.0f, 0);
 	}
 #endif
 
-	ERogueClimbCornerType Type = ERogueClimbCornerType::None;
-	FHitResult FaceHit;
-
-	// (a) INNER: a side ray, in front of face 1. Anything it hits is either the concave corner's wall (it must face back at
-	// us, at a lean the body can climb) or an obstruction - and an obstruction rules out an outer corner on this side too.
-	const FVector InnerEnd = InnerStart + SideDir * InnerReach;
-	FHitResult InnerHit;
-	if (World->LineTraceSingleByChannel(InnerHit, InnerStart, InnerEnd, ECC_WorldStatic, ClimbQueryParams))
+	// The new face must be one the body can climb at, facing back at us (inner) or out the way we were going (outer).
+	const double FaceSide = FVector::DotProduct(N2, SideDir);
+	if (!IsClimbableLean(N2) || (bInner ? FaceSide >= 0.0 : FaceSide <= 0.0))
 	{
-		const bool bValid = IsClimbableLean(InnerHit.ImpactNormal) // a face the body can climb at
-			&& FVector::DotProduct(InnerHit.ImpactNormal, SideDir) < 0.0f;
-#if ENABLE_DRAW_DEBUG
-		if (bDebug)
-		{
-			DrawDebugLine(World, InnerStart, InnerHit.ImpactPoint, bValid ? FColor::Yellow : FColor::Red, false, -1.0f, 0, 1.0f);
-		}
-#endif
-		if (!bValid)
-		{
-			return Result;
-		}
-		Type = ERogueClimbCornerType::Inner;
-		FaceHit = InnerHit;
+		// Which way it faces, and where the faces were read (samples; b0 / b1 = the bend; "ball" = the ball's own normal).
+		const TCHAR* Facing = (FMath::Abs(FaceSide) < 0.01)
+			? (FVector::DotProduct(N1, N2) > 0.0 ? TEXT("the same way as the old face") : TEXT("opposite the old face"))
+			: (FaceSide < 0.0 ? TEXT("back at us") : TEXT("away"));
+		Result.VerdictCode = 2;
+		Result.Verdict = FString::Printf(TEXT("the new face can't be climbed (%s corner %.0f cm away; it faces %s, %.0f deg off the old face, lean %+.0f deg; faces read at samples %d%s / %d%s, bend %d..%d)"),
+			bInner ? TEXT("inner") : TEXT("outer"), Reading.StartDistance, Facing,
+			FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(N1, N2), -1.0, 1.0))),
+			FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(FVector::DotProduct(N2, Up), -1.0, 1.0))),
+			Reading.Face1, Reading.bFace1FromBall ? TEXT(" (ball)") : TEXT(""), Reading.Face2, Reading.bFace2FromBall ? TEXT(" (ball)") : TEXT(""),
+			Reading.BendStart, Reading.BendEnd);
+		return Result;
 	}
-	else
-	{
-#if ENABLE_DRAW_DEBUG
-		if (bDebug)
-		{
-			DrawDebugLine(World, InnerStart, InnerEnd, FColor::Silver, false, -1.0f, 0, 0.5f);
-		}
-#endif
-		// (b) OUTER edge test: a ray into face 1 past where it should have ended. If the SAME face is still there, the wall
-		// continues on this side (the hand row ended at a hole) - no corner. (Cheap gate: the wrap ray below only fires at an
-		// actual edge.) We're climbing, so face 1 exists at the hands - a miss here really is the face ending beside us.
-		const FVector EdgeOrigin = Origin + SideDir * EdgeReach;
-		const FVector EdgeEnd = EdgeOrigin - N1 * (Gap + CornerOuterWrapDepth);
-		FHitResult EdgeHit;
-		const bool bEdgeHit = World->LineTraceSingleByChannel(EdgeHit, EdgeOrigin, EdgeEnd, ECC_WorldStatic, ClimbQueryParams);
-		const bool bFaceContinues = bEdgeHit && FVector::DotProduct(EdgeHit.ImpactNormal, N1) >= SameFaceDot;
-#if ENABLE_DRAW_DEBUG
-		if (bDebug)
-		{
-			DrawDebugLine(World, EdgeOrigin, bEdgeHit ? EdgeHit.ImpactPoint : EdgeEnd, bFaceContinues ? FColor::Silver : FColor::Orange, false, -1.0f, 0, 0.5f);
-		}
-#endif
-		if (bFaceContinues)
-		{
-			return Result;
-		}
-
-		// (c) OUTER wrap ray - the mantle-down backward-ray trick turned 90deg: start PAST the edge and BEHIND face 1's plane,
-		// fire back toward the body. The first climbable hit is the side face; its normal points the way we were moving
-		// (+SideDir), which is what makes it convex.
-		const FVector WrapStart = EdgeEnd + SideDir * CornerOuterWrapOut;
-		const FVector WrapEnd = WrapStart - SideDir * (EdgeReach + CornerOuterWrapOut + WrapBack);
-		FHitResult WrapHit;
-		const bool bWrapHit = World->LineTraceSingleByChannel(WrapHit, WrapStart, WrapEnd, ECC_WorldStatic, ClimbQueryParams);
-		const bool bValid = bWrapHit && !WrapHit.bStartPenetrating
-			&& IsClimbableLean(WrapHit.ImpactNormal) // a face the body can climb at
-			&& FVector::DotProduct(WrapHit.ImpactNormal, SideDir) > 0.0f;
-#if ENABLE_DRAW_DEBUG
-		if (bDebug)
-		{
-			DrawDebugLine(World, WrapStart, bWrapHit ? WrapHit.ImpactPoint : WrapEnd, bValid ? FColor::Yellow : FColor::Red, false, -1.0f, 0, 1.0f);
-		}
-#endif
-		if (!bValid)
-		{
-			return Result;
-		}
-		Type = ERogueClimbCornerType::Outer;
-		FaceHit = WrapHit;
-	}
-
-	// THE ARMS (not on a blocked stride's side): the face must end within its arm of the body, measured ALONG THE HAND ROW -
-	// inner: a capsule radius + CornerInnerArmDistance, outer: CornerOuterArmDistance - so a curve doesn't stretch it.
-	if (bArmLimited && bFromRowEnd)
-	{
-		const double Arm = (Type == ERogueClimbCornerType::Inner) ? static_cast<double>(Standoff + CornerInnerArmDistance)
-			: static_cast<double>(CornerOuterArmDistance);
-		if (EndDistance > Arm)
-		{
-#if ENABLE_DRAW_DEBUG
-			if (bDebug)
-			{
-				DrawDebugString(World, FaceHit.ImpactPoint, FString::Printf(TEXT("%s corner %.0f cm away (arm %.0f)"),
-					Type == ERogueClimbCornerType::Inner ? TEXT("inner") : TEXT("outer"), EndDistance, Arm), nullptr, FColor::Silver, 0.0f);
-			}
-#endif
-			return Result;
-		}
-	}
-
-	const FVector N2 = FaceHit.ImpactNormal;
-	const FVector P2 = FaceHit.ImpactPoint;
 	Result.Type = Type;
 	Result.NewWallNormal = N2;
 	Result.NewWallLocation = P2;
@@ -4698,10 +5460,10 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, d
 	Result.TurnDegrees = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(N1, N2), -1.0f, 1.0f)));
 
 	// --- Stage 2: the corner frame ---
-	// The corner is the exact intersection line of the two planes (no edge scan needed). Orient it upward and slide it to
-	// the character's height, so the turn happens where we are.
-	// The min sits under the map's turn limit (GetCornerMinTurnDegrees): this only runs where the map stopped at a sharp turn,
-	// so a turn the map won't march across must be one the corner can take - no band where neither does.
+	// The corner is the exact intersection line of the two planes (no edge scan needed) - behind clutter or a rounding, the
+	// crease the two faces make. Orient it upward and slide it to the character's height, so the turn happens where we are.
+	// The min sits under the map's turn limit (GetCornerMinTurnDegrees): a crease the map won't march across is one the corner
+	// can take - no band where neither does.
 	const float MinTurnDegrees = GetCornerMinTurnDegrees();
 	FVector LinePoint, LineDir;
 	if (Result.TurnDegrees < MinTurnDegrees || Result.TurnDegrees > CornerMaxTurnDegrees
@@ -4713,6 +5475,8 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, d
 			DrawDebugString(World, P2, FString::Printf(TEXT("corner %.0f deg (out of range)"), Result.TurnDegrees), nullptr, FColor::Red, 0.0f);
 		}
 #endif
+		Result.VerdictCode = 6;
+		Result.Verdict = FString::Printf(TEXT("turn %.0f deg is outside %.0f..%.0f (CornerMin/MaxTurnDegrees)"), Result.TurnDegrees, MinTurnDegrees, CornerMaxTurnDegrees);
 		return Result;
 	}
 	if (FVector::DotProduct(LineDir, Up) < 0.0f)
@@ -4723,108 +5487,245 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, d
 	Result.CornerPoint = Corner;
 	Result.CornerDirection = LineDir;
 
-	// Same orientation rule as the climb mode: up follows the face's up-slope, forward faces into it.
-	auto MakeFacingQuat = [&Up](const FVector& FaceNormal)
+	// THE ARMS (not on a blocked stride's side): the corner must lie within its arm of the body, along the surface - the
+	// ball's contacts out to its last rest on face 1, then on to the corner line. Inner: a capsule radius +
+	// CornerInnerArmDistance, outer: CornerOuterArmDistance - so a curve doesn't stretch it.
+	const FVector LineAtP1 = LinePoint + LineDir * FVector::DotProduct(P1 - LinePoint, LineDir);
+	const double CornerDistance = Reading.StartDistance + FVector::Dist(P1, LineAtP1);
+	if (bArmLimited)
 	{
-		FVector FaceUp = (Up - Up.ProjectOnToNormal(FaceNormal)).GetSafeNormal();
-		if (FaceUp.IsNearlyZero()) { FaceUp = Up; }
-		return FRotationMatrix::MakeFromZX(FaceUp, -FaceNormal).ToQuat();
-	};
-
-	// End (strike 2): on the new face, Standoff off it, and EndOffset along it AWAY from the corner. Face 2 extends out in
-	// front of the old face for an inner corner (+N1) and behind it for an outer one (-N1); the in-plane direction is
-	// built from the line (not N1 directly) so it stays on the face for non-90deg corners and tilted walls.
-	FVector Away2 = FVector::CrossProduct(LineDir, N2).GetSafeNormal();
-	const FVector Extent2 = (Type == ERogueClimbCornerType::Inner) ? N1 : -N1;
-	if (FVector::DotProduct(Away2, Extent2) < 0.0f)
-	{
-		Away2 = -Away2;
+		const double Arm = bInner ? static_cast<double>(Standoff + CornerInnerArmDistance) : static_cast<double>(CornerOuterArmDistance);
+		if (CornerDistance > Arm)
+		{
+#if ENABLE_DRAW_DEBUG
+			if (bDebug)
+			{
+				DrawDebugString(World, P2, FString::Printf(TEXT("%s corner %.0f cm away (arm %.0f)"),
+					bInner ? TEXT("inner") : TEXT("outer"), CornerDistance, Arm), nullptr, FColor::Silver, 0.0f);
+			}
+#endif
+			Result.VerdictCode = 5;
+			Result.Verdict = FString::Printf(TEXT("%s corner %.0f cm away along the surface, beyond its arm (%.0f)"), bInner ? TEXT("inner") : TEXT("outer"), CornerDistance, Arm);
+			return Result;
+		}
 	}
-	const float EndOffset = (Type == ERogueClimbCornerType::Inner) ? CornerInnerEndOffset : CornerOuterEndOffset;
-	const FQuat EndQuat = MakeFacingQuat(N2);
-	FVector EndLoc = Corner + N2 * Standoff + Away2 * EndOffset;
-	Result.EndTransform = FTransform(EndQuat, EndLoc);
 
-	// Mid (strike 1): rounding the corner, facing into the bisector. Inner: Standoff off BOTH faces (nestled in the
-	// corner) -> distance Standoff / cos(theta/2) along the bisector. Outer: orbiting the edge line at radius Standoff.
+	// Mid (strike 1): rounding the corner, facing into the bisector - the ball where half the bend is turned, pushed out to the
+	// standoff and slid down to the body's height. Inner: the standoff off BOTH faces (nestled) -> Gap / cos(theta/2) along the
+	// bisector; outer: orbiting the edge at the standoff. In a clean crease that's the corner frame's own Mid; with clutter or a
+	// rounding, it's where the ball fit.
 	const FVector Bisector = (N1 + N2).GetSafeNormal();
 	const float HalfCos = FMath::Cos(FMath::DegreesToRadians(Result.TurnDegrees * 0.5f));
-	const float MidDistance = (Type == ERogueClimbCornerType::Inner) ? Standoff / FMath::Max(HalfCos, 0.1f) : Standoff;
-	const FQuat MidQuat = MakeFacingQuat(Bisector);
-	FVector MidLoc = Corner + Bisector * MidDistance;
-	Result.MidTransform = FTransform(MidQuat, MidLoc);
+	const double MidPush = bInner ? Gap / FMath::Max(static_cast<double>(HalfCos), 0.1) : Gap;
+	const FQuat MidQuat = CornerFacingQuat(Up, Bisector);
+	FVector MidLoc = CornerPoseAtHeight(Up, Center, Samples[Reading.Mid].Center + Bisector * MidPush, Bisector);
 
-	// --- Stage 3: validation (the always-succeed contract) ---
-	// (a) Both poses fit the REAL climb capsule - no skin: the turn moves with collision relaxed, so a pose left overlapping
-	// handed the climb a capsule already inside the wall, and its first sweep stuck. Where something pokes in (a curved or
-	// uneven face - the poses are placed against tangent planes), the pose is pushed out along its face normal (End: the new
-	// face's; Mid: the bisector, away from both faces) by up to 10 cm; beyond that the turn isn't offered.
-	const FCollisionShape FitCapsule = FCollisionShape::MakeCapsule(CapR, FMath::Max(CapHH, CapR));
-	auto FitsPushedOut = [this, World, &FitCapsule](FVector& Location, const FQuat& Rotation, const FVector& OutDirection)
-	{
-		constexpr float MaxPushOut = 10.0f;
-		constexpr float PushStep = 2.0f;
-		for (float Push = 0.0f; Push <= MaxPushOut + KINDA_SMALL_NUMBER; Push += PushStep)
-		{
-			const FVector Candidate = Location + OutDirection * Push;
-			if (!World->OverlapAnyTestByChannel(Candidate, Rotation, ECC_WorldStatic, FitCapsule, ClimbQueryParams))
-			{
-				Location = Candidate;
-				return true;
-			}
-		}
-		return false;
-	};
-	const bool bMidFits = FitsPushedOut(MidLoc, MidQuat, Bisector);
-	const bool bEndFits = FitsPushedOut(EndLoc, EndQuat, N2);
+	// --- Stage 3: Mid fits the REAL climb capsule (the turn moves with collision relaxed: a pose left overlapping hands the
+	// climb a capsule inside the wall), pushed out along the bisector by up to 10 cm where something pokes in (the ball only
+	// felt the hand row's height). The new face's End - its room, fit and hand purchase - is the turn's to find as it reaches
+	// the corner (FindCornerTurnEnd): until then the turn can't go past the corner rest.
+	const bool bMidFits = FitClimbCapsulePushedOut(MidLoc, MidQuat, Bisector);
 	Result.MidTransform = FTransform(MidQuat, MidLoc);
-	Result.EndTransform = FTransform(EndQuat, EndLoc);
-
-	// (b) Hand purchase on the new face: the surface map's HAND ROW probe (the grab's own test), built from the End pose
-	// against face 2 - so the climb is guaranteed to hold the face at hand-off - and requiring the MOVE threshold, so a turn
-	// never strands you in a cling.
-	FClimbSurfaceMap EndMap;
-	BuildClimbSurfaceMap(EndMap, EndLoc, N2, P2, /*bHandRowOnly*/ true);
-	const int32 HandHolds = EndMap.CountHandRowCells(ClimbHandWindowHalfWidth);
-	const bool bHandPurchase = HandHolds >= FMath::Max(ClimbHandRowMinCellsToMove, ClimbHandRowMinCells);
-#if ENABLE_DRAW_DEBUG
-	if (bDebug && EndMap.HandRow != INDEX_NONE)
+	Result.bAvailable = bMidFits;
+	if (bMidFits)
 	{
-		// The new face's hand row from the End pose: green = a hold, red = none.
-		for (int32 Column = 0; Column < EndMap.Columns; ++Column)
-		{
-			if (FMath::Abs(EndMap.CellUV(Column, EndMap.HandRow).X) > ClimbHandWindowHalfWidth)
-			{
-				continue;
-			}
-			const FClimbSurfaceMapCell& HandCell = EndMap.Cell(Column, EndMap.HandRow);
-			const bool bHold = HandCell.bValid && HandCell.bTouchable;
-			const FVector Spot = HandCell.bValid ? HandCell.Point : EndMap.PlanePoint(EndMap.CellUV(Column, EndMap.HandRow));
-			DrawDebugPoint(World, Spot, 8.0f, bHold ? FColor::Green : FColor::Red, false, -1.0f, 0);
-		}
+		Result.VerdictCode = 1;
+		Result.Verdict = FString::Printf(TEXT("available (the new face's end pose is found at the corner; past the bend it turns back at most %.0f deg within a body window, followed %.0f cm off your face; the new face is %.0f deg from yours)"),
+			Reading.MostBack, Reading.LookedPast, Reading.TurnFromBody);
 	}
-#endif
-
-	Result.bAvailable = bMidFits && bEndFits && bHandPurchase;
+	else
+	{
+		Result.VerdictCode = 7;
+		Result.Verdict = TEXT("the middle pose doesn't fit the climb capsule (even pushed out 10 cm along the bisector)");
+	}
 
 #if ENABLE_DRAW_DEBUG
 	if (bDebug)
 	{
-		// Corner line (white), Mid ghost (cyan / red if blocked), End ghost (green = available, orange = fits but the new
-		// face lacks hand purchase, red = blocked), facing arrows, and a type/angle label above the corner.
+		// Corner line (white), the Mid ghost (green = the turn's offered, red = it doesn't fit) facing into the bisector, and a
+		// type/angle label above the corner.
 		DrawDebugLine(World, Corner - LineDir * 100.0f, Corner + LineDir * 100.0f, FColor::White, false, -1.0f, 0, 2.0f);
-		DrawDebugCapsule(World, MidLoc, CapHH, CapR, MidQuat, bMidFits ? FColor::Cyan : FColor::Red, false, -1.0f, 0, 1.0f);
-		DrawDebugDirectionalArrow(World, MidLoc, MidLoc - Bisector * 40.0f, 8.0f, FColor::Cyan, false, -1.0f, 0, 1.5f);
-		const FColor EndColor = Result.bAvailable ? FColor::Green : (bEndFits ? FColor::Orange : FColor::Red);
-		DrawDebugCapsule(World, EndLoc, CapHH, CapR, EndQuat, EndColor, false, -1.0f, 0, 1.0f);
-		DrawDebugDirectionalArrow(World, EndLoc, EndLoc - N2 * 40.0f, 8.0f, EndColor, false, -1.0f, 0, 1.5f);
+		const FColor MidColor = bMidFits ? FColor::Green : FColor::Red;
+		DrawDebugCapsule(World, MidLoc, CapHH, CapR, MidQuat, MidColor, false, -1.0f, 0, 1.0f);
+		DrawDebugDirectionalArrow(World, MidLoc, MidLoc - Bisector * 40.0f, 8.0f, MidColor, false, -1.0f, 0, 1.5f);
 		const FString Label = FString::Printf(TEXT("%s %s %.0f deg"), Side > 0.0f ? TEXT("R") : TEXT("L"),
-			Type == ERogueClimbCornerType::Inner ? TEXT("INNER") : TEXT("OUTER"), Result.TurnDegrees);
-		DrawDebugString(World, Corner + LineDir * 110.0f, Label, nullptr, EndColor, 0.0f);
+			bInner ? TEXT("INNER") : TEXT("OUTER"), Result.TurnDegrees);
+		DrawDebugString(World, Corner + LineDir * 110.0f, Label, nullptr, MidColor, 0.0f);
 	}
 #endif
 
 	return Result;
+}
+
+bool URogueCharacterMoverComponent::FindCornerTurnEnd(FTransform& OutEnd, uint8& OutCode, FString& OutVerdict) const
+{
+	const FRogueCornerTurnState& State = CornerTurn;
+	const UWorld* World = GetWorld();
+	const FVector N1 = State.OldFaceNormalAtCorner.GetSafeNormal();
+	const FVector N2 = State.NewWallNormal.GetSafeNormal();
+	const FVector LineDir = State.CornerDirection.GetSafeNormal();
+	if (!World || N1.IsNearlyZero() || N2.IsNearlyZero() || LineDir.IsNearlyZero())
+	{
+		OutCode = 12;
+		OutVerdict = TEXT("no corner to find the end pose from");
+		return false;
+	}
+#if ENABLE_DRAW_DEBUG
+	const bool bDebug = CVarClimbingDebugDrawing.GetValueOnGameThread();
+#endif
+	const bool bInner = (State.Type == ERogueClimbCornerType::Inner);
+	const FVector Up = GetUpDirection();
+	const FClimbRollingBallSettings BallSettings = MakeClimbBallSettings();
+	// The ball's centre rests a ball radius off the surface; the body rests the standoff off it - this much farther out.
+	const double Gap = static_cast<double>(GetClimbStandoff()) - BallSettings.Radius;
+	const double EndOffset = bInner ? CornerInnerEndOffset : CornerOuterEndOffset;
+
+	// Along the new face, away from the corner line: it runs out in front of the old face for an inner corner (+N1), round
+	// behind it for an outer one (-N1).
+	FVector Away2 = FVector::CrossProduct(LineDir, N2).GetSafeNormal();
+	if (FVector::DotProduct(Away2, bInner ? N1 : -N1) < 0.0)
+	{
+		Away2 = -Away2;
+	}
+
+	// A fresh ball on the new face from the probe's first rest on it, rolled the same way round (the climber's side stays the
+	// climber's side round the corner) - to the end offset, with a radius and a step to spare.
+	const FCollisionShape Ball = FCollisionShape::MakeSphere(static_cast<float>(BallSettings.Radius));
+	auto SweepBall = [this, World, &Ball](const FVector& Start, const FVector& End, FClimbRollingBallHit& OutHit)
+	{
+		return SweepClimbBall(*World, Ball, ClimbQueryParams, Start, End, OutHit);
+	};
+	FClimbRollingBallRow Row;
+	if (!Row.Begin(State.NewWallLocation, N2, Up, State.Side, BallSettings, SweepBall))
+	{
+		OutCode = 11;
+		OutVerdict = TEXT("no room on the new face: the ball can't be dropped onto it");
+		return false;
+	}
+	const double StartAlong = FVector::DotProduct(Row.Samples[0].Center - State.CornerPoint, Away2);
+	Row.Extend(FMath::Max(EndOffset - StartAlong, 0.0) + BallSettings.Radius + FMath::Max(static_cast<double>(ClimbBallStep), 1.0), SweepBall);
+	const TArray<FClimbRollingBallSample>& Samples = Row.Samples;
+#if ENABLE_DRAW_DEBUG
+	if (CVarClimbingDebugRollingBall.GetValueOnGameThread())
+	{
+		for (int32 Index = 1; Index < Samples.Num(); ++Index)
+		{
+			DrawDebugLine(World, Samples[Index - 1].Center, Samples[Index].Center, FColor(0, 220, 255), false, 1.0f, 0, 1.0f);
+		}
+	}
+#endif
+
+	// Where the ball is the end offset from the corner line - interpolated between its rests, so on a curved new face the
+	// pose stays on the real surface. The face is followed only while the ball hasn't turned off it by more than half the
+	// corner: a face that ends sooner (a thin wall's end, a doorway's jamb) has no room for the turn.
+	const double TurnOffLimit = 0.5 * State.TurnDegrees;
+	int32 EndIndex = INDEX_NONE;
+	double EndAlpha = 1.0;
+	double Reached = StartAlong;
+	bool bTurnedOff = false;
+	for (int32 Index = 0; Index < Samples.Num(); ++Index)
+	{
+		if (FMath::Abs(Samples[Index].Turn) > TurnOffLimit)
+		{
+			bTurnedOff = true;
+			break;
+		}
+		const double Along = FVector::DotProduct(Samples[Index].Center - State.CornerPoint, Away2);
+		if (Along >= EndOffset)
+		{
+			EndIndex = Index;
+			if (Index > 0)
+			{
+				const double Before = FVector::DotProduct(Samples[Index - 1].Center - State.CornerPoint, Away2);
+				EndAlpha = (Along - Before > UE_KINDA_SMALL_NUMBER) ? FMath::Clamp((EndOffset - Before) / (Along - Before), 0.0, 1.0) : 1.0;
+			}
+			break;
+		}
+		Reached = FMath::Max(Reached, Along);
+	}
+	if (EndIndex == INDEX_NONE)
+	{
+		OutCode = 11;
+		OutVerdict = FString::Printf(TEXT("the new face ends %.0f cm past the corner line, short of the end pose (%.0f) - the ball %s"),
+			Reached, EndOffset, bTurnedOff ? TEXT("turns off it") : FClimbRollingBallRow::StopName(Row.Stop));
+		return false;
+	}
+	// A sample's face normal - unless its contact sits on an edge and the sweep reported the other face (more than half the
+	// corner off the ball's own normal, as ReadCornerFromBall tests): then the ball's normal.
+	const double RestCos = FMath::Cos(FMath::DegreesToRadians(FMath::Max(TurnOffLimit, 1.0)));
+	auto FaceNormalOf = [&Up, RestCos](const FClimbRollingBallSample& Sample)
+	{
+		const FVector Normal = Sample.SurfaceNormal.GetSafeNormal();
+		const FVector Reported = FVector::VectorPlaneProject(Normal, Up).GetSafeNormal();
+		return (Reported.IsZero() || FVector::DotProduct(Reported, Sample.BallNormal) <= RestCos) ? Sample.BallNormal : Normal;
+	};
+	const FClimbRollingBallSample& EndA = Samples[FMath::Max(EndIndex - 1, 0)];
+	const FClimbRollingBallSample& EndB = Samples[EndIndex];
+	FVector EndNormal = FMath::Lerp(FaceNormalOf(EndA), FaceNormalOf(EndB), EndAlpha).GetSafeNormal();
+	if (EndNormal.IsNearlyZero())
+	{
+		EndNormal = N2;
+	}
+	const FVector EndContact = FMath::Lerp(EndA.Contact, EndB.Contact, EndAlpha);
+	const FQuat EndQuat = CornerFacingQuat(Up, EndNormal);
+	// Pushed out to the standoff along the new face's normal there, at Mid's height (the turn happens where we are).
+	FVector EndLoc = CornerPoseAtHeight(Up, State.StrikeTarget[0].GetLocation(), FMath::Lerp(EndA.Center, EndB.Center, EndAlpha) + EndNormal * Gap, EndNormal);
+
+	// The End fits the REAL climb capsule (pushed out up to 10 cm along the new face's normal), and the new face has hand
+	// purchase there: the surface map's HAND ROW probe (the grab's own test) built from the End against the new face, at the
+	// MOVE threshold - so the climb holds the face at hand-off and the turn never strands you in a cling.
+	const bool bEndFits = FitClimbCapsulePushedOut(EndLoc, EndQuat, EndNormal);
+	FClimbSurfaceMap EndMap;
+	BuildClimbSurfaceMap(EndMap, EndLoc, EndNormal, EndContact, /*bHandRowOnly*/ true);
+	const int32 HandHolds = EndMap.CountHandRowCells(ClimbHandWindowHalfWidth);
+	const int32 HoldsNeeded = FMath::Max(ClimbHandRowMinCellsToMove, ClimbHandRowMinCells);
+	const bool bHandPurchase = HandHolds >= HoldsNeeded;
+	OutEnd = FTransform(EndQuat, EndLoc);
+
+#if ENABLE_DRAW_DEBUG
+	if (bDebug)
+	{
+		// The End ghost for a second (green = the turn goes on, orange = it fits but the new face lacks hand purchase, red = it
+		// doesn't fit) and the new face's hand row from it (green = a hold, red = none).
+		float CapR = 0.0f;
+		float CapHH = 0.0f;
+		GetClimbCapsuleSize(CapR, CapHH);
+		const FColor EndColor = (bEndFits && bHandPurchase) ? FColor::Green : (bEndFits ? FColor::Orange : FColor::Red);
+		DrawDebugCapsule(World, EndLoc, CapHH, CapR, EndQuat, EndColor, false, 1.0f, 0, 1.0f);
+		DrawDebugDirectionalArrow(World, EndLoc, EndLoc - EndNormal * 40.0f, 8.0f, EndColor, false, 1.0f, 0, 1.5f);
+		if (EndMap.HandRow != INDEX_NONE)
+		{
+			for (int32 Column = 0; Column < EndMap.Columns; ++Column)
+			{
+				if (FMath::Abs(EndMap.CellUV(Column, EndMap.HandRow).X) > ClimbHandWindowHalfWidth)
+				{
+					continue;
+				}
+				const FClimbSurfaceMapCell& HandCell = EndMap.Cell(Column, EndMap.HandRow);
+				const bool bHold = HandCell.bValid && HandCell.bTouchable;
+				const FVector Spot = HandCell.bValid ? HandCell.Point : EndMap.PlanePoint(EndMap.CellUV(Column, EndMap.HandRow));
+				DrawDebugPoint(World, Spot, 8.0f, bHold ? FColor::Green : FColor::Red, false, 1.0f, 0);
+			}
+		}
+	}
+#endif
+
+	if (!bEndFits)
+	{
+		OutCode = 8;
+		OutVerdict = FString::Printf(TEXT("the end pose doesn't fit the climb capsule (even pushed out 10 cm along the new face's normal; %.0f cm off the start face's plane)"),
+			FVector::DotProduct(EndLoc - State.CornerPoint, N1));
+		return false;
+	}
+	if (!bHandPurchase)
+	{
+		OutCode = 9;
+		OutVerdict = FString::Printf(TEXT("the new face has %d hand hold(s) at the end pose (needs %d)"), HandHolds, HoldsNeeded);
+		return false;
+	}
+	OutCode = 1;
+	OutVerdict = TEXT("the new face takes the turn");
+	return true;
 }
 
 float URogueCharacterMoverComponent::GetCornerMinTurnDegrees() const
@@ -4897,13 +5798,20 @@ bool URogueCharacterMoverComponent::BeginCornerTurn(bool bRight)
 	CornerTurn.OldWallLocation = ClimbDominantSurfaceLocationCache;
 	CornerTurn.NewWallNormal = Corner.NewWallNormal;
 	CornerTurn.NewWallLocation = Corner.NewWallLocation;
+	CornerTurn.CornerPoint = Corner.CornerPoint;
+	CornerTurn.CornerDirection = Corner.CornerDirection;
+	CornerTurn.OldFaceNormalAtCorner = Corner.OldWallNormalAtCorner;
+	CornerTurn.TurnDegrees = Corner.TurnDegrees;
 
 	// Per-strike warp, fixed for the whole turn: strike 1 = here -> Mid, strike 2 = Mid -> End. Cache where the UNWARPED
-	// clip would end each strike (and how far it rotates) - the warp maps that onto the target.
+	// clip would end each strike (and how far it rotates) - the warp maps that onto the target. Strike 2's End isn't known
+	// yet: it's found as the turn reaches the corner (AdvanceCornerTurn -> FindCornerTurnEnd); Mid holds its place till then.
 	CornerTurn.StrikeStart[0] = FTransform(Updated->GetComponentQuat(), Updated->GetComponentLocation());
 	CornerTurn.StrikeTarget[0] = Corner.MidTransform;
 	CornerTurn.StrikeStart[1] = Corner.MidTransform;
-	CornerTurn.StrikeTarget[1] = Corner.EndTransform;
+	CornerTurn.StrikeTarget[1] = Corner.MidTransform;
+	CornerTurn.bEndReady = false;
+	CornerTurn.EndVerdictCode = 0;
 	for (int32 Strike = 0; Strike < 2; ++Strike)
 	{
 		CornerTurn.StrikeClipEnd[Strike] = ComputeCornerClipCapsule(Strike, CornerTurn.RestTimes[Strike + 1]);
@@ -5033,9 +5941,8 @@ void URogueCharacterMoverComponent::SetupCornerTurnContactFrame(const FClimbCorn
 		};
 		UE_LOG(LogTemp, Log, TEXT("[CornerTurn]   clip corner: start capsule %s | middle %s | end %s"),
 			*CornerReport(ClipFrame, ClipStart.GetLocation()), *CornerReport(ClipFrame, ClipMid.GetLocation()), *CornerReport(ClipFrame, ClipEnd.GetLocation()));
-		UE_LOG(LogTemp, Log, TEXT("[CornerTurn]   real corner: start capsule %s | middle target %s | end target %s"),
-			*CornerReport(LiveFrame, State.StrikeStart[0].GetLocation()), *CornerReport(LiveFrame, Corner.MidTransform.GetLocation()),
-			*CornerReport(LiveFrame, Corner.EndTransform.GetLocation()));
+		UE_LOG(LogTemp, Log, TEXT("[CornerTurn]   real corner: start capsule %s | middle target %s | end target found at the corner"),
+			*CornerReport(LiveFrame, State.StrikeStart[0].GetLocation()), *CornerReport(LiveFrame, Corner.MidTransform.GetLocation()));
 		for (const FRogueCornerTurnState::FCornerFrame* Frame : { &ClipFrame, &LiveFrame })
 		{
 			const FColor Color = (Frame == &ClipFrame) ? FColor::Orange : FColor::White;
@@ -5139,8 +6046,34 @@ ERogueCornerTurnStep URogueCharacterMoverComponent::AdvanceCornerTurn(float Stic
 	}
 	Time = FMath::Clamp(Time, Rest0, Rest2);
 
+	// STRIKE 2 NEEDS ITS END, found as the turn passes the corner rest (FindCornerTurnEnd): the turn was offered on the corner
+	// and its Mid alone. Until the new face takes it - room for the end pose, its fit, hand purchase - the turn holds at the
+	// corner rest; pulling back returns to the old face, pushing on looks again every tick.
+	bool bEndBlocked = false;
+	if (Time > Rest1 + RestTolerance && !State.bEndReady)
+	{
+		FTransform End;
+		uint8 Code = 0;
+		FString Verdict;
+		if (FindCornerTurnEnd(End, Code, Verdict))
+		{
+			State.StrikeTarget[1] = End;
+			State.bEndReady = true;
+		}
+		else
+		{
+			Time = Rest1;
+			bEndBlocked = true;
+		}
+		if (Code != State.EndVerdictCode && CVarClimbingDebugDrawing.GetValueOnGameThread())
+		{
+			UE_LOG(LogTemp, Log, TEXT("[CornerTurn] at the corner: %s%s"), *Verdict, bEndBlocked ? TEXT(" - holding at the corner (pull back to return)") : TEXT(""));
+		}
+		State.EndVerdictCode = Code;
+	}
+
 	State.Playhead = Time;
-	State.bHolding = !bDriving && FMath::Abs(Time - Rest1) <= RestTolerance;
+	State.bHolding = FMath::Abs(Time - Rest1) <= RestTolerance && (!bDriving || bEndBlocked);
 
 	// Strike 1 covers [Rest0, Rest1], strike 2 [Rest1, Rest2]; both evaluate to the Mid target exactly at Rest1.
 	const int32 Strike = (Time <= Rest1) ? 0 : 1;
@@ -5154,7 +6087,7 @@ ERogueCornerTurnStep URogueCharacterMoverComponent::AdvanceCornerTurn(float Stic
 		GetClimbCapsuleSize(CapR, CapHH);
 		// Warp targets (cyan Mid, green End) vs where the UNWARPED clip would end each strike (silver): the gap between a
 		// target and its silver ghost is how much the warp is correcting - tune the probe offsets to shrink it.
-		for (int32 Index = 0; Index < 2; ++Index)
+		for (int32 Index = 0; Index < (State.bEndReady ? 2 : 1); ++Index)
 		{
 			const FTransform& StrikeTarget = State.StrikeTarget[Index];
 			const FTransform& ClipEnd = State.StrikeClipEnd[Index];

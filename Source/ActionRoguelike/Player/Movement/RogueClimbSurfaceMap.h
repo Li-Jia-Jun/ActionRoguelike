@@ -23,7 +23,9 @@
  * tangent, then down onto the surface along its normal) - so the grid wraps round a curve instead of missing it, and
  * neighbouring cells stay one spacing apart on the surface. Each cell stores its world surface point and normal. A march
  * stops only on GEOMETRY: a miss (a hole, past an edge), a turn sharper than MaxTurnPerCellDegrees (a corner - the corner
- * turn's ground), or a cell turned past side-on to the plane (the map is a height field over its frame).
+ * turn's ground), or a cell turned past side-on to the plane (the map is a height field over its frame). A STEP up to
+ * StepMaxDepth (a riser, a ledge, a recess) is stepped over - up, across, down - and (s, t) carries on across it as the
+ * distance on the faces either side (the riser itself isn't part of the surface); a deeper one stops the march.
  *
  * The warp reads the clip's flat (u, v) as (s, t): a hand 60 cm right of the body on the flat wall lands 60 cm round the
  * curve, at the clip's own clearance above the surface there. Directions carry over by the minimal rotation from the plane
@@ -58,12 +60,23 @@ struct FClimbSurfaceMapBuildSettings
 	double BackReach = 80.0;
 	// A step whose surface normal turns more than this from the cell it left is an edge or a corner: the march stops there.
 	double MaxTurnPerCellDegrees = 50.0;
+	// STEPS (cm off the surface; 0 = off): a riser, a ledge or a recess up to this deep is stepped over - when a step along the
+	// surface fails (a riser in the way, or an edge with nothing under it), the march goes up this far (plus its lift), across
+	// one step and down, and lands on a face up to this far in front of or behind the cell it left. A landing deeper than this
+	// stops the march (the climb can't climb over it), even one the plain step reached.
+	double StepMaxDepth = 0.0;
 	// Every cell must face out of the wall at least this much (dot with the plane normal; 0 = up to side-on - the map is a
 	// height field over its frame). A seed must face the climber (StartFacingDot), like every climb probe.
 	double MinFacingDot = 0.0;
 	double StartFacingDot = 0.3;
 	// Published as FClimbSurfaceMap::SnapRadius (cm along the surface): see there.
 	double SnapRadius = 24.0;
+	// THE BODY BAND (cm along s from the capsule centre): the two seed rows - the RAILS, the hand row and the feet row - are
+	// marched across the whole width; every other row only in the columns inside [BandMinS, BandMaxS] (where the body, its
+	// strip and the stride's destination read between the rails). The rest of those rows is left unmarched (bSkipped).
+	// The defaults = no band: every row across the whole width.
+	double BandMinS = TNumericLimits<double>::Lowest();
+	double BandMaxS = TNumericLimits<double>::Max();
 };
 
 /**
@@ -142,6 +155,12 @@ struct FClimbSurfaceMapCell
 	// dot(normal, world up) here: +1 a floor, 0 a vertical wall, -1 a ceiling - the lean, for the owner to judge.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|SurfaceMap")
 	float UpDot = 0.0f;
+
+	// Never marched (bValid false): a row off the rails, outside the body band (FClimbSurfaceMapBuildSettings::BandMinS / MaxS)
+	// - unknown, not a hole. Coverage counts it as surface next to a valid cell above or below it (IsCellSupported), so a hold
+	// or a foot just off a rail keeps its full warp anywhere along the rail.
+	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|SurfaceMap")
+	bool bSkipped = false;
 };
 
 /** The map itself: a Columns x Rows grid over [Min, Max] in surface coordinates (s, t) (cm along the surface), world space. */
@@ -214,6 +233,14 @@ struct FClimbSurfaceMap
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|SurfaceMap")
 	float HandRowDrop = 0.0f;
 
+	// The body band's columns (BuildFromSeedRows, from FClimbSurfaceMapBuildSettings::BandMinS / MaxS): the rows off the rails
+	// (HandRow, FeetRow) are marched only in [BandFirstColumn, BandLastColumn]. Every column without a band.
+	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|SurfaceMap")
+	int32 BandFirstColumn = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|SurfaceMap")
+	int32 BandLastColumn = -1;
+
 	/** Set up the frame and an empty (all-invalid) grid. Right = Normal x Up (the climber's right). */
 	void Reset(const FVector& InOrigin, const FVector& InNormal, const FVector& InUp, int32 InColumns, int32 InRows,
 		const FVector2D& InMin, const FVector2D& InMax);
@@ -236,6 +263,9 @@ struct FClimbSurfaceMap
 	 *  3) The hand row floods the grid: every column up and down from it (through the middle and the feet row, to the bottom),
 	 *     then the sideways fill. The feet row's cells come back only where the flood didn't reach, and flood into cells still
 	 *     empty from there (never into the hands' cells), then their own sideways fill.
+	 * THE BODY BAND (Settings.BandMinS / MaxS): the floods' columns run only inside it, and the sideways fill fills the rows off
+	 * the rails only inside it - the hand and feet rows (the rails) still span the whole width (the sideways fill carries the
+	 * feet row out from the band's hand-owned cells). The cells left out are marked bSkipped.
 	 * A march steps over one empty cell (a small hole) and stops at the second, at an edge, at a turn sharper than
 	 * MaxTurnPerCellDegrees, or at a cell turned side-on. Cost: ~2 traces per cell, plus the feet row again where the hands reach it.
 	 */
@@ -296,7 +326,9 @@ struct FClimbSurfaceMap
 	 * to either side - not the normal of the triangle the trace hit. A faceted mesh (a 32-sided cylinder) reports one flat
 	 * face's normal per trace, so a normal read under a point stays put across a facet and jumps at its edge; the points slide
 	 * continuously over the facets, so this turns smoothly (on a circle the chord's perpendicular is the true radial direction),
-	 * and on a flat wall it is the face's normal. Averages the surface over about a cell. False without the neighbours' points.
+	 * and on a flat wall it is the face's normal. Averages the surface over about a cell. A STEP between the neighbours (a riser
+	 * the march stepped over: StepBetween) is taken out of the chords - two parallel faces, no turn. False without the
+	 * neighbours' points.
 	 */
 	bool SampleShapeNormal(const FVector2D& UV, FVector& OutNormal) const;
 
@@ -347,14 +379,39 @@ struct FClimbSurfaceMap
 	/** A copy with the frame, points and normals moved by Transform (e.g. world -> a rig's component space). Uniform scale assumed. */
 	FClimbSurfaceMap Transformed(const FTransform& Transform) const;
 
+	/**
+	 * THE STEP between two surface points (cm, signed: + B stands out in front of A, - it sits back): how far B lies off A's
+	 * surface beyond what a bend between their normals explains. Measured along the mean of the two normals: a curve's chord is
+	 * square to it (0 on a circle, however tight), a crease or a facet edge between them is allowed |B - A| sin(half the turn),
+	 * and two parallel faces at different depths - a riser between them - give the riser's height. 0 = no step.
+	 */
+	static double StepBetween(const FVector& PointA, const FVector& NormalA, const FVector& PointB, const FVector& NormalB);
+
 private:
 	/**
-	 * One march step: from a cell, Length along the surface in Direction (turned onto its tangent plane). Steps along the
-	 * tangent at a small lift; if the surface rises into the way (a concave curve, a bump) it climbs onto it and carries on
-	 * with what's left; then traces down onto the surface, and pulls a convex step's chord back to Length. Fails at a hole or
-	 * an edge, on a non-wall, or past the turn limit.
+	 * One march step: from a cell, Length along the surface in Direction - along it (MarchAlongSurface), else over a step
+	 * (StepOver, Settings.StepMaxDepth).
 	 */
 	bool MarchStep(const FClimbSurfaceMapCell& From, const FVector& Direction, double Length,
+		const FClimbSurfaceMapBuildSettings& Settings, FClimbSurfaceMapTraceFn Trace, FClimbSurfaceMapCell& OutCell) const;
+
+	/**
+	 * Length along the surface in Direction (turned onto its tangent plane). Steps along the tangent at a small lift; if the
+	 * surface rises into the way (a concave curve, a bump) it climbs onto it and carries on with what's left; then traces down
+	 * onto the surface, and pulls a convex step's chord back to Length - unless the landing is a step down (a recess, the far
+	 * side of a block: StepBetween), which keeps its spot; one deeper than Settings.StepMaxDepth fails. Fails at a hole or an
+	 * edge, on a non-wall, or past the turn limit.
+	 */
+	bool MarchAlongSurface(const FClimbSurfaceMapCell& From, const FVector& Direction, double Length,
+		const FClimbSurfaceMapBuildSettings& Settings, FClimbSurfaceMapTraceFn Trace, FClimbSurfaceMapCell& OutCell) const;
+
+	/**
+	 * Over a STEP (Settings.StepMaxDepth > 0): up off the cell to StepMaxDepth + the lift (clear overhead), across Length
+	 * (clear: a riser no taller than StepMaxDepth passes under), then down to StepMaxDepth below the cell's level. Lands on a
+	 * face that faces out like any cell and turns no more than the turn limit from the cell it left. A riser taller than the
+	 * depth blocks the way across (a corner, or the dead band), nothing within the depth below misses (an edge).
+	 */
+	bool StepOver(const FClimbSurfaceMapCell& From, const FVector& Direction, double Length,
 		const FClimbSurfaceMapBuildSettings& Settings, FClimbSurfaceMapTraceFn Trace, FClimbSurfaceMapCell& OutCell) const;
 
 	/** One step from cell (Column, Row) toward (Column + DC * Span, Row + DR * Span), DC / DR = -1, 0 or 1. */
@@ -379,9 +436,16 @@ private:
 
 	/**
 	 * A cell counts as surface for coverage: valid, or a ONE-cell hole - empty with valid cells on both sides along its row or
-	 * its column (the march steps over exactly these) - so a hand crossing a small gap isn't faded.
+	 * its column (the march steps over exactly these) - so a hand crossing a small gap isn't faded; or a SKIPPED cell (outside
+	 * the body band) with a valid cell directly above or below it - a point just off a rail keeps its coverage.
 	 */
 	bool IsCellSupported(int32 Column, int32 Row) const;
+
+	/** The build marches this cell: on a rail (HandRow / FeetRow), or inside the body band's columns. */
+	bool IsMarchedCell(int32 Column, int32 Row) const
+	{
+		return Row == HandRow || Row == FeetRow || (Column >= BandFirstColumn && Column <= BandLastColumn);
+	}
 
 	/** The snap + fade + (optional) reach rule behind WarpPoint / WarpPointWithinReach. Root null = no reach rule. */
 	bool WarpSnapped(const FVector& Flat, const FVector* Root, double MaxReach, FVector& OutWarped, FQuat& OutRotation,

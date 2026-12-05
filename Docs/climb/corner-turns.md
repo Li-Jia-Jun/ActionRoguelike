@@ -2,6 +2,59 @@
 
 Turning around inner (concave) and outer (convex) corners: the probe that finds the corner and the two turn poses, the input-driven turn that scrubs the clip with the stick, and why it uses its own warp instead of Motion Warping. Part of the [Climbing docs](README.md).
 
+## Climb on, climb over, or turn?
+
+**Motive.** On the side the stick heads, the climb must tell apart a **curve** it climbs on, a **step** it climbs over (a block, a ledge, a recess, a bevel) and a **corner** it turns round. The **rolling ball** reads the surface ahead: a sphere the size of the climb capsule, swept along the [surface map](surface-warp.md)'s hand row from your hands toward the stick. It bridges anything narrower than itself and follows the outer surface of whatever is there. A corner turns away from you and stays turned; a step turns and comes back. Three checks, in order, on the first bend it finds:
+
+```
+bend   = the first stretch, starting within reach, that turns ≥ min turn within CornerBodyWindow (of the ball's path)
+         min turn = min(CornerMinTurnDegrees, ClimbSurfaceMapMaxTurnPerCell − CornerTurnMapMargin)      40° by default
+step   = past the bend, the surface turns back by more than ½·bend within CornerBodyWindow
+         before its contacts are CornerLandingDepth (75 cm) off the face you're on
+      or the new face is less than ½·bend from the face you're on (the climb frame's normal), the bend's way
+         step depth ≤ ClimbStepOverMaxDepth (25 cm) → climb over (verdict 3)
+         deeper                                     → blocked, the dead band (verdict 14)
+corner = a bend that isn't a step, with the ball seen CornerLandingDepth past it (otherwise no turn: verdict 13)
+```
+
+> [!IMPORTANT]
+> **The depth bands: a known limit.** How far a block, ledge or recess sticks out of (or into) the face you're on decides what the climb does with it, measured straight off your face:
+>
+> | Depth | What happens | Boundary setting |
+> |---|---|---|
+> | **≤ 25 cm** | climbed over in stride (verdict 3) | `ClimbStepOverMaxDepth` = 25 |
+> | **25–75 cm** | **blocked: the dead band** (verdict 14). Too deep to climb over, too shallow to turn round. You can still climb up or down past it. | between the two |
+> | **≥ 75 cm** | a corner: the turn lands on its side face | `CornerLandingDepth` = 75 |
+>
+> Where the numbers come from: 25 cm is as deep as the climb-over still looks right; 75 cm is the room the inner 90° turn needs on the new face to land its End (`CornerInnerEndOffset` 50 + the capsule radius 20 + a margin). Neither hand-authored step-around clips nor runtime blends between corner clips were worth it, so the band is accepted, as traversal metrics usually are. **Level design:** keep sideways climbing routes clear of 25–75 cm protrusions and recesses, or make the step past them climbable (up or down).
+
+![Top view of the three checks with the setting behind each. One, curve or bend: a gentle 2 m curve turning 14 degrees in 50 cm is climbed on; a 40 cm rounded corner turning 72 degrees in 50 cm and a square corner are bends. Two, step or corner: a surface that turns back before it's CornerLandingDepth, 75 cm, off your face is a step, and its depth picks the band: up to ClimbStepOverMaxDepth, 25 cm, climb over; 25 to 75 cm, blocked, the dead band; from 75 cm, turn. A 20 cm block and a bevel under you are climbed over, a 50 cm block is blocked, an 80 cm block and a wall that ends are corners to turn. Three, the turn is then offered if it starts within reach, isn't too sharp, the new face doesn't overhang too far, the stick pushes that way, the ball saw far enough and Mid fits](images/climb-over-or-turn.svg)
+
+- **Curve or bend.** The window is measured on the ball's centre path, so where the line falls depends on the ball's radius r (`ClimbCapsuleRadius`). A round wall of radius R becomes a bend once `R ± r < CornerBodyWindow / min turn (radians)` (+ convex, − concave): below about 52 cm convex and 92 cm concave at r = 20.
+- **Step depth: straight off your face.** A step's depth is how far its contacts get from face 1's plane before the surface turns back, so a bevel counts by how far it sticks out, not by the length of its slope. Round the far edge of a riser the contacts stay on that edge while the ball pivots, so the whole pivot counts at the riser's depth. To see it, the ball rolls past the corner: to `b1 + CornerLandingDepth / sin(bend) + |bend|·r + one step` of its path.
+- **Turning back means within a body window.** A new face that only curves gently back (a big cylinder past a crease) never adds up to a step's far edge, however far the ball follows it.
+- **Back to your face.** This catches the second half of a step whose first half is behind the ball (you're already on its bevel; the log says "the bend starts 0 cm away") or whose first half turned less than the min turn (a shallow bevel the bend scan skipped).
+- **No proof, no corner.** A ball that stops before its contacts are `CornerLandingDepth` off your face past the bend can't tell a corner from a step, so nothing is offered (verdict 13).
+- **Only the first bend is read.** A corner beyond a step is for the stride to reach first.
+- **A step offers no turn.** A turn offered into the dead band would stop at its Mid with nowhere to land (verdict 11), so it isn't offered at all. Climbing over steps up to 25 cm is the stride's job (in progress); until then that side stays blocked too.
+
+**What to tweak.** Defaults shown; your Blueprint may override some (the arms, for one).
+
+| To… | Setting | Default |
+|---|---|---|
+| turn round rounder walls (climb on fewer curves) | raise `CornerBodyWindow`, or lower the min turn (`CornerMinTurnDegrees`, or the map's `ClimbSurfaceMapMaxTurnPerCell − CornerTurnMapMargin`) | 50 cm / 40° |
+| climb over deeper steps (the dead band's low edge; only if the climb-over still looks right) | raise `ClimbStepOverMaxDepth` | 25 cm |
+| turn round shallower blocks (the dead band's high edge; only if the turn still lands) | lower `CornerLandingDepth`, with `CornerInnerEndOffset` / `CornerOuterEndOffset` | 75 cm |
+| be offered a corner from farther away | raise `CornerInnerArmDistance` (on top of the standoff) / `CornerOuterArmDistance` | 20 / 30 cm |
+| look farther for a corner once a stride is blocked | `CornerBlockedMaxReach` (0 = off) | 120 cm |
+| allow sharper turns | raise `CornerMaxTurnDegrees` | 120° |
+| turn onto steeper overhangs | raise `MaxWallTiltFromVerticalDegrees` | 40° |
+| start a turn with less stick | lower `CornerTurnIntentThreshold` | 0.5 |
+
+**Debug.** `game.climbing.DebugDraw 1` logs each side's verdict when it changes (`[CornerTurn] left side: blocked: a step too deep to climb over, too shallow to turn round - the ball turns +90 deg 18 cm away, then back 86, 48 cm deep`). An offered turn's line ends with what the reading saw past the bend. `game.climbing.DebugRollingBall 1` draws the ball and logs its cost every 2 s.
+
+> **Outdated below.** The probe sections that follow ("The map draws the line", "Probing from the hand row's end", "Blocked → turn") still describe the old probe: the hand row's end (`GetClimbHandRowRunLength`) plus rays. The rolling ball above has replaced it. Those sections will be rewritten once the ball is verified in PIE.
+
 ## Corner turns — probe (C++ done; turn itself pending)
 
 Detection + the two turn transforms, published per side (`LeftCorner`/`RightCorner`, `GetClimbCorner(bRight)`), mode-agnostic so either turn design can consume it. `RefreshCornerProbes` runs both sides every pre-sim tick while climbing (stick-independent, like the mantle-down affordance).
