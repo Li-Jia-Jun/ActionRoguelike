@@ -874,16 +874,28 @@ protected:
 	// The rolling ball's settings: the climb capsule's radius and the ClimbBall* steps.
 	FClimbRollingBallSettings MakeClimbBallSettings() const;
 
-	// THE CLIMB'S COLLISION SIZE: the capsule as it is in any climb mode - the walking half height and ClimbCapsuleRadius (the
-	// walking radius when that's 0). What the climb's fit tests use.
+	// THE CLIMB'S COLLISION SIZE: the capsule as it is in any climb mode - ClimbCapsuleRadius and ClimbCapsuleHalfHeight (the
+	// walking radius / half height where they're 0; never larger than those). What the climb's fit tests use. Scaled.
 	void GetClimbCapsuleSize(float& OutRadius, float& OutHalfHeight) const;
 
 	// THE WALKING SIZE: the capsule as authored on the character (cached at BeginPlay, before any climb shrinks it) - for fits
 	// that end standing (the mantle up's landing) and probes measured from a standing body (the mantle probes).
 	void GetWalkingCapsuleSize(float& OutRadius, float& OutHalfHeight) const;
 
-	// Pre-sim: in any climb mode the capsule takes the climb radius (shrinking never collides); out of them it grows back to
-	// the walking radius - only where the walking capsule fits (letting go, it may still be up against the wall).
+	// THE CLIMB CAPSULE'S OFFSET: ClimbCapsuleVerticalOffset, clamped so the climb capsule stays inside the walking capsule's
+	// height span (+-(walking half height - climb half height)). Scaled cm along the capsule's up.
+	float GetClimbCapsuleOffset() const;
+
+	// The offset the capsule carries right now (0 out of the climb, GetClimbCapsuleOffset in it once applied): the capsule
+	// centre sits this far up its own axis from the walking body's centre, and the mesh hangs this much lower below it. For
+	// anything that turns the capsule centre into a body point by a fixed amount (the mantle probes' feet, the map's rows).
+	float GetClimbCapsuleShift() const { return ClimbCapsuleShift; }
+
+	// Pre-sim: in any climb mode the capsule takes the climb radius and half height, round its centre (shrinking never
+	// collides), moved up its axis by the climb offset (a teleport effect) with the mesh lowered by as much (Mover's visual-
+	// component offset - the mesh doesn't move); out of them it grows back to the walking size with no offset - only where
+	// the walking capsule fits (letting go, it may still be up against the wall): where the mesh stays put, else keeping its
+	// bottom (the body moves up by the height it gains - the short capsule stood on a floor).
 	void RefreshClimbCapsuleSize();
 	void CacheWalkingCapsuleSize();
 
@@ -1165,6 +1177,24 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float ClimbCapsuleRadius = 25.0f;
 
+	// THE CLIMB CAPSULE's half height in any climb mode (cm; at least its radius, at most the walking half height). It shrinks
+	// round the capsule's centre - the body and the mesh stay put, both ends come in - and grows back to the walking half height
+	// once out of the climb, where that fits: round the centre, or, when only the bottom is in the way (standing on a floor), by
+	// keeping the bottom where it is and moving the body up. Every climb fit (the grab, the stride check, the corner turn's
+	// poses, the mantles) and the step clearance's footprint use it. 0 = keep the walking half height.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float ClimbCapsuleHalfHeight = 0.0f;
+
+	// THE CLIMB CAPSULE's vertical offset in any climb mode (cm, along the capsule's up; + = up). The walking capsule is centred
+	// at the pelvis; this moves the short climb capsule up onto the TORSO - the rigid part, the one the braced climb poses
+	// carry, the arms and legs folded round it and left to the IK. The capsule moves, the mesh doesn't (it hangs that much
+	// lower on the capsule), and it's undone on leaving the climb. Clamped to keep the climb capsule inside the walking
+	// capsule's height span (+-(walking half height - ClimbCapsuleHalfHeight)) - so it needs a ClimbCapsuleHalfHeight below
+	// the walking one to have any room. The climb's distances from the body (the surface map's rows, its seed-row fallbacks)
+	// stay measured from the walking body's centre, so they keep their tuning.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm"))
+	float ClimbCapsuleVerticalOffset = 0.0f;
+
 	// STRIDE CHECK: the most the frame may turn between the body now and the stride's destination (degrees; 0 = off, the
 	// default). Off because the map already draws the line: a bend it marches across is climbed, one it stops at is a corner.
 	// A per-stride turn limit would also block a smooth cylinder - one ~90 cm strike round a 75 cm radius turns ~69 degrees.
@@ -1432,8 +1462,8 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm", ClampMin = "1.0"))
 	float ClimbSurfaceMapHalfWidth = 70.0f;
 
-	// Lowest and highest rows, along the wall's up from the capsule centre (cm, along the surface) - below the feet to above
-	// the hands' reach.
+	// Lowest and highest rows, along the wall's up from the walking body's centre (the capsule centre less ClimbCapsuleVerticalOffset;
+	// cm, along the surface) - below the feet to above the hands' reach.
 	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm"))
 	float ClimbSurfaceMapBottom = -110.0f;
 
@@ -1482,7 +1512,8 @@ protected:
 	// The map grows from two rows of the wall: the HAND row (where the idle hands hold) is traced first and marched over every
 	// cell it can reach; the FEET row (where the idle feet stand) only fills what the hands can't reach - past a ledge or a gap.
 	// Their heights come from ClimbIdleClip's baked holds (the average of the two hands / the two feet, from the capsule centre
-	// along the wall's up). These are the fallback without contact data. Keep both inside ClimbSurfaceMapBottom..Top: a row
+	// along the wall's up). These are the fallback without contact data, from the walking body's centre (the capsule centre less
+	// ClimbCapsuleVerticalOffset). Keep both inside ClimbSurfaceMapBottom..Top: a row
 	// outside the map is traced at the map's edge row instead (logged once).
 	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap|Frame", meta = (ForceUnits = "cm"))
 	float ClimbHandRowFallbackHeight = 80.0f;
@@ -2296,8 +2327,15 @@ protected:
 	bool bWalkingCapsuleCached = false;
 	float WalkingCapsuleRadius = 0.0f;
 	float WalkingCapsuleHalfHeight = 0.0f;
-	// Out of the climb with the walking capsule not fitting yet (logged once per wait).
+	// Out of the climb with the walking capsule not fitting yet, or in it with the offset capsule not fitting yet (logged once
+	// per wait).
 	bool bClimbCapsuleRestoreBlocked = false;
+	// The vertical offset the capsule CARRIES NOW (cm, scaled, along its own up; GetClimbCapsuleShift). A change is queued in
+	// the pre-sim (a teleport effect + Mover's visual-component offset) and lands in that sim tick, so it's promoted from
+	// Pending at the next pre-sim - until then the capsule and the mesh are both still where the old shift put them.
+	float ClimbCapsuleShift = 0.0f;
+	float PendingClimbCapsuleShift = 0.0f;
+	bool bClimbCapsuleShiftPending = false;
 
 	// LogClimbShake's last tick.
 	bool bShakeLastValid = false;

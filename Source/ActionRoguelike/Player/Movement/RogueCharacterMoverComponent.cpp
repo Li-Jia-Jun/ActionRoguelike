@@ -25,6 +25,7 @@
 #include "MoveLibrary/MovementUtils.h"
 #include "MoverDataModelTypes.h"
 #include "DefaultMovementSet/LayeredMoves/AnimRootMotionLayeredMove.h"
+#include "DefaultMovementSet/InstantMovementEffects/BasicInstantMovementEffects.h"
 #include "CollisionShape.h"
 #include "CollisionQueryParams.h"
 #include "DrawDebugHelpers.h"
@@ -629,7 +630,8 @@ void URogueCharacterMoverComponent::GetClimbCapsuleSize(float& OutRadius, float&
 	float WalkHalfHeight = 0.0f;
 	GetWalkingCapsuleSize(WalkRadius, WalkHalfHeight);
 	OutRadius = (ClimbCapsuleRadius > 0.0f) ? FMath::Min(ClimbCapsuleRadius, WalkRadius) : WalkRadius;
-	OutHalfHeight = FMath::Max(WalkHalfHeight, OutRadius);
+	const float HalfHeight = (ClimbCapsuleHalfHeight > 0.0f) ? FMath::Min(ClimbCapsuleHalfHeight, WalkHalfHeight) : WalkHalfHeight;
+	OutHalfHeight = FMath::Max(HalfHeight, OutRadius);
 }
 
 float URogueCharacterMoverComponent::GetClimbStandoff() const
@@ -658,33 +660,118 @@ void URogueCharacterMoverComponent::RefreshClimbCapsuleSize()
 		return;
 	}
 
-	// In any climb mode (climb, mantle, corner turn): the climb radius. Out of them: the walking one.
+	// Last pre-sim's offset change has landed: the teleport in that sim tick, the mesh's offset at the frame's end - or now, if
+	// another sim tick runs before the frame ends (the mesh must hang where the capsule's offset says from here on).
+	if (bClimbCapsuleShiftPending)
+	{
+		bClimbCapsuleShiftPending = false;
+		ClimbCapsuleShift = PendingClimbCapsuleShift;
+		if (USceneComponent* Visual = GetPrimaryVisualComponent())
+		{
+			const FTransform Base = GetBaseVisualComponentTransform();
+			if (!Visual->GetRelativeTransform().Equals(Base))
+			{
+				Visual->SetRelativeTransform(Base);
+			}
+		}
+	}
+
+	// In any climb mode (climb, mantle, corner turn): the climb size and offset. Out of them: the walking size, no offset.
 	const float Scale = FMath::Max(Capsule->GetShapeScale(), UE_KINDA_SMALL_NUMBER);
 	float ClimbRadius = 0.0f;
 	float ClimbHalfHeight = 0.0f;
 	GetClimbCapsuleSize(ClimbRadius, ClimbHalfHeight);
-	const float Wanted = IsInClimbState() ? ClimbRadius / Scale : WalkingCapsuleRadius; // unscaled
-	const float Current = Capsule->GetUnscaledCapsuleRadius();
-	if (FMath::IsNearlyEqual(Current, Wanted, 0.01f))
+	const bool bClimbSize = IsInClimbState();
+	const float WantedRadius = bClimbSize ? ClimbRadius / Scale : WalkingCapsuleRadius; // unscaled
+	const float WantedHalfHeight = FMath::Max(bClimbSize ? ClimbHalfHeight / Scale : WalkingCapsuleHalfHeight, WantedRadius);
+	const float WantedShift = bClimbSize ? GetClimbCapsuleOffset() : 0.0f; // scaled
+	const float CurrentRadius = Capsule->GetUnscaledCapsuleRadius();
+	const float CurrentHalfHeight = Capsule->GetUnscaledCapsuleHalfHeight();
+	const bool bSameShift = FMath::IsNearlyEqual(ClimbCapsuleShift, WantedShift, 0.01f);
+	if (bSameShift && FMath::IsNearlyEqual(CurrentRadius, WantedRadius, 0.01f) && FMath::IsNearlyEqual(CurrentHalfHeight, WantedHalfHeight, 0.01f))
 	{
 		bClimbCapsuleRestoreBlocked = false;
 		return;
 	}
-	if (Wanted < Current)
+	const bool bGrows = WantedRadius > CurrentRadius + 0.01f || WantedHalfHeight > CurrentHalfHeight + 0.01f;
+	if (!bGrows && bSameShift)
 	{
-		Capsule->SetCapsuleRadius(Wanted, /*bUpdateOverlaps*/ false); // shrinking never collides
+		// SHRINKING in place never collides. Round the centre: the body and the mesh stay put, both ends come in.
+		Capsule->SetCapsuleSize(WantedRadius, WantedHalfHeight, /*bUpdateOverlaps*/ false);
 		return;
 	}
 
-	// GROWING BACK - only where the walking capsule fits (the un-crouch rule): letting go of a wall, the body is still at the
-	// climb standoff, closer than the walking radius may be. It grows as soon as the body has moved clear (a jump-off, a fall
-	// away, walking off), and stays at the climb radius meanwhile.
-	const FCollisionShape Shape = FCollisionShape::MakeCapsule(Wanted * Scale, FMath::Max(Capsule->GetScaledCapsuleHalfHeight(), Wanted * Scale));
-	const bool bBlocked = World->OverlapBlockingTestByChannel(Capsule->GetComponentLocation(), Capsule->GetComponentQuat(),
-		Capsule->GetCollisionObjectType(), Shape, ClimbQueryParams, FCollisionResponseParams(Capsule->GetCollisionResponseToChannels()));
-	if (!bBlocked)
+	// MOVING (the offset changes) or GROWING - only where the new capsule fits. Where the MESH STAYS PUT first: the walking
+	// body's centre (the capsule centre less the offset it carries), then the wanted offset up the capsule's axis. Entering,
+	// that always fits (the offset is clamped inside the walking capsule's span); if it somehow doesn't, the capsule shrinks
+	// in place now and takes the offset once it fits.
+	// Leaving - the un-crouch rule: letting go of a wall, the body is still at the climb standoff, closer than the walking
+	// radius may be; it grows as soon as the body has moved clear (a jump-off, a fall away, walking off), and stays at the
+	// climb size meanwhile. Failing the mesh-stays-put spot, KEEPING THE BOTTOM (Mover's own stance rule for standing up): the
+	// short capsule came to stand on a floor (climbed down onto it, dropped onto it), so the walking one would sink into it -
+	// the body moves up by the height it gains instead.
+	const FVector Center = Capsule->GetComponentLocation();
+	const FQuat Rotation = Capsule->GetComponentQuat();
+	const FVector Up = Capsule->GetUpVector();
+	const FCollisionShape Shape = FCollisionShape::MakeCapsule(WantedRadius * Scale, WantedHalfHeight * Scale);
+	const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
+	auto Fits = [&](const FVector& At)
 	{
-		Capsule->SetCapsuleRadius(Wanted, /*bUpdateOverlaps*/ true);
+		return !World->OverlapBlockingTestByChannel(At, Rotation, Capsule->GetCollisionObjectType(), Shape, ClimbQueryParams, Responses);
+	};
+	auto Apply = [&](const FVector& At)
+	{
+		const bool bMoves = !At.Equals(Center, 0.01);
+		Capsule->SetCapsuleSize(WantedRadius, WantedHalfHeight, /*bUpdateOverlaps*/ !bMoves);
+		if (bMoves)
+		{
+			// Moved through the simulation (a teleport effect, at the start of this sim tick), not the component alone - the
+			// sync state would put it straight back.
+			TSharedPtr<FTeleportEffect> Teleport = MakeShared<FTeleportEffect>();
+			Teleport->TargetLocation = At;
+			QueueInstantMovementEffect(Teleport);
+		}
+		if (!bSameShift)
+		{
+			// The mesh hangs the offset's change lower on the capsule - Mover's visual-component offset (its stance modifier's
+			// way), which it re-applies every frame. In the capsule's local space: along its Z, unscaled.
+			const float ScaleZ = FMath::Max(FMath::Abs(static_cast<float>(Capsule->GetComponentScale().Z)), UE_KINDA_SMALL_NUMBER);
+			FTransform Base = GetBaseVisualComponentTransform();
+			Base.AddToTranslation(FVector(0.0, 0.0, -(WantedShift - ClimbCapsuleShift) / ScaleZ));
+			SetBaseVisualComponentTransform(Base);
+			PendingClimbCapsuleShift = WantedShift;
+			bClimbCapsuleShiftPending = true;
+		}
+	};
+
+	const FVector MeshStill = Center + Up * (WantedShift - ClimbCapsuleShift);
+	bool bDone = false;
+	if (Fits(MeshStill))
+	{
+		Apply(MeshStill);
+		bDone = true;
+	}
+	else if (!bClimbSize)
+	{
+		const double Gain = static_cast<double>(WantedHalfHeight - CurrentHalfHeight) * Scale;
+		const FVector KeepBottom = Center + Up * (Gain + 0.01);
+		if (Gain > 0.01 && Fits(KeepBottom))
+		{
+			Apply(KeepBottom);
+			bDone = true;
+			if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+			{
+				UE_LOG(LogTemp, Log, TEXT("[ClimbCapsule] out of the climb on a floor: grew back keeping the capsule's bottom - the body moves up %.1f cm"),
+					FVector::DotProduct(KeepBottom - MeshStill, Up));
+			}
+		}
+	}
+	else if (!bGrows)
+	{
+		Capsule->SetCapsuleSize(WantedRadius, WantedHalfHeight, /*bUpdateOverlaps*/ false); // shrinking never collides
+	}
+	if (bDone)
+	{
 		bClimbCapsuleRestoreBlocked = false;
 	}
 	else if (!bClimbCapsuleRestoreBlocked)
@@ -692,9 +779,24 @@ void URogueCharacterMoverComponent::RefreshClimbCapsuleSize()
 		bClimbCapsuleRestoreBlocked = true;
 		if (CVarClimbingDebugDrawing.GetValueOnGameThread())
 		{
-			UE_LOG(LogTemp, Log, TEXT("[ClimbCapsule] out of the climb, but the walking capsule doesn't fit here yet - keeping the climb radius until it does"));
+			UE_LOG(LogTemp, Log, TEXT("%s"), bClimbSize
+				? TEXT("[ClimbCapsule] in the climb, but the capsule doesn't fit at its vertical offset here yet - shrunk in place, offset once it fits")
+				: TEXT("[ClimbCapsule] out of the climb, but the walking capsule doesn't fit here yet (with the mesh kept still, nor keeping its bottom) - keeping the climb size until it does"));
 		}
 	}
+}
+
+float URogueCharacterMoverComponent::GetClimbCapsuleOffset() const
+{
+	float WalkRadius = 0.0f;
+	float WalkHalfHeight = 0.0f;
+	GetWalkingCapsuleSize(WalkRadius, WalkHalfHeight);
+	float ClimbRadius = 0.0f;
+	float ClimbHalfHeight = 0.0f;
+	GetClimbCapsuleSize(ClimbRadius, ClimbHalfHeight);
+	// Inside the walking capsule's span, the climb capsule (no wider) lies inside the walking one: taking it never collides.
+	const float Room = FMath::Max(WalkHalfHeight - ClimbHalfHeight, 0.0f);
+	return FMath::Clamp(ClimbCapsuleVerticalOffset, -Room, Room);
 }
 
 bool URogueCharacterMoverComponent::DoesClimbCapsuleFit(const FVector& Center, const FVector& FaceNormal) const
@@ -1917,11 +2019,15 @@ void URogueCharacterMoverComponent::BuildClimbSurfaceMap(FClimbSurfaceMap& OutMa
 
 	// MARCHED over the surface (FClimbSurfaceMap::BuildFromSeedRows). Line traces, not spheres: a sphere's first contact on a
 	// curved surface is off its centre line, which is exactly the error this map exists to remove.
+	// The rows' span is measured from the WALKING BODY's centre (ClimbCapsuleVerticalOffset taken out), so the map covers the
+	// same stretch of the body whatever the capsule's offset - the frame's origin is still the capsule centre's.
+	const double MapBottom = ClimbSurfaceMapBottom - ClimbCapsuleShift;
+	const double MapTop = ClimbSurfaceMapTop - ClimbCapsuleShift;
 	FClimbSurfaceMapBuildSettings Settings;
 	Settings.Columns = ClimbSurfaceMapColumns;
 	Settings.Rows = ClimbSurfaceMapRows;
-	Settings.Min = FVector2D(-ClimbSurfaceMapHalfWidth, ClimbSurfaceMapBottom);
-	Settings.Max = FVector2D(ClimbSurfaceMapHalfWidth, ClimbSurfaceMapTop);
+	Settings.Min = FVector2D(-ClimbSurfaceMapHalfWidth, MapBottom);
+	Settings.Max = FVector2D(ClimbSurfaceMapHalfWidth, MapTop);
 	Settings.FrontReach = (FrontReach >= 0.0) ? FrontReach : ClimbSurfaceMapFrontReach;
 	Settings.BackReach = (BackReach >= 0.0) ? BackReach : ClimbSurfaceMapBackReach;
 	Settings.MaxTurnPerCellDegrees = ClimbSurfaceMapMaxTurnPerCell;
@@ -1948,8 +2054,8 @@ void URogueCharacterMoverComponent::BuildClimbSurfaceMap(FClimbSurfaceMap& OutMa
 		const int32 RowsAbove = Cells(Shape->ExtraAbove, SpacingY, 0, MaxExtraRows);
 		Settings.Columns = LeftCells + RightCells + 1;
 		Settings.Rows = FMath::Max(ClimbSurfaceMapRows, 2) + RowsBelow + RowsAbove;
-		Settings.Min = FVector2D(-LeftCells * SpacingX, ClimbSurfaceMapBottom - RowsBelow * SpacingY);
-		Settings.Max = FVector2D(RightCells * SpacingX, ClimbSurfaceMapTop + RowsAbove * SpacingY);
+		Settings.Min = FVector2D(-LeftCells * SpacingX, MapBottom - RowsBelow * SpacingY);
+		Settings.Max = FVector2D(RightCells * SpacingX, MapTop + RowsAbove * SpacingY);
 		Settings.BandMinS = Shape->BandMinS;
 		Settings.BandMaxS = Shape->BandMaxS;
 	}
@@ -1965,12 +2071,12 @@ void URogueCharacterMoverComponent::BuildClimbSurfaceMap(FClimbSurfaceMap& OutMa
 	{
 		*bOutSeedRowsFromIdleClip = bFromIdleClip;
 	}
-	if (!bWarnedSeedRowOutsideMap && (Seeds.HandHeight > ClimbSurfaceMapTop || Seeds.HandHeight < ClimbSurfaceMapBottom
-		|| Seeds.FeetHeight > ClimbSurfaceMapTop || Seeds.FeetHeight < ClimbSurfaceMapBottom))
+	if (!bWarnedSeedRowOutsideMap && (Seeds.HandHeight > MapTop || Seeds.HandHeight < MapBottom
+		|| Seeds.FeetHeight > MapTop || Seeds.FeetHeight < MapBottom))
 	{
 		bWarnedSeedRowOutsideMap = true;
-		UE_LOG(LogTemp, Warning, TEXT("[ClimbMap] A seed row lies outside the surface map (hand row %.0f cm, feet row %.0f cm, map %.0f .. %.0f cm along the wall's up): it is traced at the map's edge row instead. Widen ClimbSurfaceMapBottom / Top."),
-			Seeds.HandHeight, Seeds.FeetHeight, ClimbSurfaceMapBottom, ClimbSurfaceMapTop);
+		UE_LOG(LogTemp, Warning, TEXT("[ClimbMap] A seed row lies outside the surface map (hand row %.0f cm, feet row %.0f cm, map %.0f .. %.0f cm along the wall's up, from the walking body's centre): it is traced at the map's edge row instead. Widen ClimbSurfaceMapBottom / Top."),
+			Seeds.HandHeight + ClimbCapsuleShift, Seeds.FeetHeight + ClimbCapsuleShift, ClimbSurfaceMapBottom, ClimbSurfaceMapTop);
 	}
 
 	// The map only DESCRIBES: each hit records whether a hand or a foot may touch it (IsTouchableSurface) and its lean; a march
@@ -2294,8 +2400,10 @@ bool URogueCharacterMoverComponent::GetClimbSeedRowHeights(double& OutHandHeight
 	// holds every limb for the whole loop), placed by the mesh's CURRENT transform and measured from the capsule centre along
 	// the CAPSULE's up - the body's own axis, so the heights hold for any pose (the capsule turned to a face is turned to its up).
 	// Static data riding the capsule, not the live pose - which depends on the very decisions these rows drive.
-	OutHandHeight = ClimbHandRowFallbackHeight;
-	OutFeetHeight = ClimbFeetRowFallbackHeight;
+	// The fallbacks are from the walking body's centre: less the capsule's offset, from the capsule centre (the baked heights
+	// below are measured off the live mesh, so they already are).
+	OutHandHeight = ClimbHandRowFallbackHeight - ClimbCapsuleShift;
+	OutFeetHeight = ClimbFeetRowFallbackHeight - ClimbCapsuleShift;
 	const USkeletalMeshComponent* Mesh = CacheOwnerCharacter ? CacheOwnerCharacter->GetMesh() : nullptr;
 	const USceneComponent* Updated = GetUpdatedComponent();
 	if (!Mesh || !ClimbIdleClip || !Updated)
@@ -6151,7 +6259,8 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 	// put Feet at perpendicular distance CapR - CapHH*sin(tilt) from the face, which crosses 0 near 40deg (CapR/CapHH), so
 	// the perpendicular probes here (and the precise lip scan) start on/behind the face and miss on steep walls. WallUp*CapHH
 	// keeps Feet a constant CapR off the face at any tilt (a no-op on vertical walls, where WallUp == Up).
-	const FVector Feet = Updated->GetComponentLocation() - WallUp * CapHH + UpBias;
+	// The mesh's feet hang the walking half height plus the climb capsule's offset (GetClimbCapsuleShift) below its centre.
+	const FVector Feet = Updated->GetComponentLocation() - WallUp * (CapHH + ClimbCapsuleShift) + UpBias;
 	const float ForwardOffset = CapR + MantleForwardReach;
 
 	// (a) Overhead test: probe PERPENDICULAR into the wall (-WallNormal), NOT horizontally, at the top of the band. A
@@ -6299,7 +6408,7 @@ bool URogueCharacterMoverComponent::ComputePreciseMantleEdge(FTransform& OutEdge
 	// [Fix A] WallUp*CapHH (the tilted climbing capsule's real bottom), NOT world Up*CapHH - see the RefreshMantleProbe Feet
 	// note. With world Up the scan-ray origins sit CapR - CapHH*sin(tilt) off the face, going ~behind it near 40deg, so no
 	// ray registers an on-face hit and the scan returns false (no cyan/white spheres). WallUp keeps them a constant CapR off.
-	const FVector Feet = Updated->GetComponentLocation() - WallUp * CapHH + GetClimbSampleUpBias(WallNormal);
+	const FVector Feet = Updated->GetComponentLocation() - WallUp * (CapHH + ClimbCapsuleShift) + GetClimbSampleUpBias(WallNormal);
 	const float Reach = CapR + MantleForwardReach;
 
 	const int32 Iterations = FMath::Max(1, MantleLipScanIterations);
@@ -6415,7 +6524,7 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 	GetClimbCapsuleSize(HangR, HangHH);
 
 	const FVector Location = Updated->GetComponentLocation();
-	const FVector Feet = Location - Up * CapHH;
+	const FVector Feet = Location - Up * (CapHH + ClimbCapsuleShift); // no offset while walking - kept for a capsule still waiting to undo it
 
 	// --- Stage 1: cheap arming gate. Is there air below-and-ahead (the ground has ended into an edge)? ---
 	// A small capsule in the lower front; collision-free => at an edge. If it's blocked there's still ground ahead.
