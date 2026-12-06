@@ -16,6 +16,9 @@
 #include "GameFramework/Character.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "GameFramework/SpringArmComponent.h"
+#include "Engine/OverlapResult.h"
+#include "DefaultMovementSet/Settings/CommonLegacyMovementSettings.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
@@ -144,6 +147,17 @@ void URogueCharacterMoverComponent::BeginPlay()
 	}
 
 	OnPreSimulationTick.AddDynamic(this, &URogueCharacterMoverComponent::HandlePreSimulationTick);
+	OnPostFinalize.AddDynamic(this, &URogueCharacterMoverComponent::HandlePostFinalize);
+
+	// The camera boom the root ease offsets (ApplyClimbVisualEase), with its authored place.
+	if (AActor* Owner = GetOwner())
+	{
+		if (USpringArmComponent* Boom = Owner->FindComponentByClass<USpringArmComponent>())
+		{
+			ClimbCameraBoom = Boom;
+			ClimbCameraBoomBaseLocation = Boom->GetRelativeLocation();
+		}
+	}
 }
 
 // Mode queries go through the active mode's gameplay tags (Mover's own IsOnGround/IsAirborne pattern), not mode names:
@@ -510,10 +524,14 @@ void URogueCharacterMoverComponent::HandlePreSimulationTick(const FMoverTimeStep
 	{
 		RefreshMantleDownProbe();
 		bMantleLedgeAvailable = false;
+		MantleProbeLastVerdict = 0;
+		MantleProbePendingVerdict = 0;
 	}
 	else
 	{
 		bMantleLedgeAvailable = false;
+		MantleProbeLastVerdict = 0;
+		MantleProbePendingVerdict = 0;
 		bMantleDownAvailable = false;
 	}
 }
@@ -523,9 +541,9 @@ bool URogueCharacterMoverComponent::IsSurfaceClimbable(float SteepnessDotProduct
 	// The MANTLE probes' strict face rule. SteepnessDotProduct = dot(surfaceNormal, up): ~0 for a vertical wall, ~+1 for a
 	// floor, ~-1 for a ceiling. A face when (1) it leans no more than MaxWallTiltFromVerticalDegrees from vertical either way,
 	// tested as |dot| = sin(tilt-from-vertical) <= sin(MaxWallTiltFromVerticalDegrees) - AND (2) it is NOT a walkable top
-	// (dot < MantleMinWalkableDot): the explicit walk/wall gate, in case the tilt limit is (mis)set above the walkable slope.
+	// (steeper than MantleMaxWalkableSlopeDegrees): the explicit walk/wall gate, in case the tilt limit is (mis)set above the walkable slope.
 	const float MaxSteepnessDot = FMath::Sin(FMath::DegreesToRadians(MaxWallTiltFromVerticalDegrees));
-	return FMath::Abs(SteepnessDotProduct) <= MaxSteepnessDot && SteepnessDotProduct < MantleMinWalkableDot;
+	return FMath::Abs(SteepnessDotProduct) <= MaxSteepnessDot && SteepnessDotProduct < GetMantleWalkableDot();
 }
 
 bool URogueCharacterMoverComponent::IsClimbableLean(const FVector& Normal) const
@@ -534,7 +552,7 @@ bool URogueCharacterMoverComponent::IsClimbableLean(const FVector& Normal) const
 	// walking there - and no steeper an overhang than MaxWallTiltFromVerticalDegrees. dot(n, up) = sin of the lean from
 	// vertical, + facing up (a slab), - facing down (an overhang).
 	const double UpDot = FVector::DotProduct(Normal.GetSafeNormal(), GetUpDirection());
-	return UpDot < MantleMinWalkableDot && UpDot >= -FMath::Sin(FMath::DegreesToRadians(MaxWallTiltFromVerticalDegrees));
+	return UpDot < GetMantleWalkableDot() && UpDot >= -FMath::Sin(FMath::DegreesToRadians(MaxWallTiltFromVerticalDegrees));
 }
 
 bool URogueCharacterMoverComponent::IsTouchableSurface(const FVector& Normal) const
@@ -666,14 +684,7 @@ void URogueCharacterMoverComponent::RefreshClimbCapsuleSize()
 	{
 		bClimbCapsuleShiftPending = false;
 		ClimbCapsuleShift = PendingClimbCapsuleShift;
-		if (USceneComponent* Visual = GetPrimaryVisualComponent())
-		{
-			const FTransform Base = GetBaseVisualComponentTransform();
-			if (!Visual->GetRelativeTransform().Equals(Base))
-			{
-				Visual->SetRelativeTransform(Base);
-			}
-		}
+		ApplyClimbVisualEase(); // the mesh on its new base (with the root ease over it), the camera boom too
 	}
 
 	// In any climb mode (climb, mantle, corner turn): the climb size and offset. Out of them: the walking size, no offset.
@@ -705,30 +716,56 @@ void URogueCharacterMoverComponent::RefreshClimbCapsuleSize()
 	// body's centre (the capsule centre less the offset it carries), then the wanted offset up the capsule's axis. Entering,
 	// that always fits (the offset is clamped inside the walking capsule's span); if it somehow doesn't, the capsule shrinks
 	// in place now and takes the offset once it fits.
-	// Leaving - the un-crouch rule: letting go of a wall, the body is still at the climb standoff, closer than the walking
-	// radius may be; it grows as soon as the body has moved clear (a jump-off, a fall away, walking off), and stays at the
-	// climb size meanwhile. Failing the mesh-stays-put spot, KEEPING THE BOTTOM (Mover's own stance rule for standing up): the
-	// short capsule came to stand on a floor (climbed down onto it, dropped onto it), so the walking one would sink into it -
-	// the body moves up by the height it gains instead.
+	// Leaving, the walking capsule is longer and wider than the climb one, so where the mesh stands it can overlap what the
+	// climb capsule cleared: a floor the legs dipped into (the torso capsule leaves them to the IK), a slab's foot, a mantle's
+	// landing a hair low. It's then moved out by the SMALLEST push that frees it - never farther than the walking capsule
+	// reaches past the climb one - and the root ease hides the move (the mesh and the camera catch up over
+	// ClimbVisualEaseHalfLife). It's tested upright when the move it's about to take stands it upright (letting go of a slab
+	// or an overhang). Only where even that fails (boxed in) does it keep the climb size, and grow once the body has moved clear.
 	const FVector Center = Capsule->GetComponentLocation();
 	const FQuat Rotation = Capsule->GetComponentQuat();
 	const FVector Up = Capsule->GetUpVector();
+	FQuat TestRotation = Rotation;
+	if (!bClimbSize)
+	{
+		const UCommonLegacyMovementSettings* Legacy = FindSharedSettings<UCommonLegacyMovementSettings>();
+		if (Legacy && Legacy->bShouldRemainVertical)
+		{
+			const FVector UpDir = GetUpDirection();
+			FVector Forward = FVector::VectorPlaneProject(Capsule->GetForwardVector(), UpDir).GetSafeNormal();
+			if (Forward.IsZero())
+			{
+				Forward = FVector::VectorPlaneProject(Up, UpDir).GetSafeNormal(); // lying face down: the head's way is forward
+			}
+			if (!Forward.IsZero())
+			{
+				TestRotation = FRotationMatrix::MakeFromZX(UpDir, Forward).ToQuat();
+			}
+		}
+	}
 	const FCollisionShape Shape = FCollisionShape::MakeCapsule(WantedRadius * Scale, WantedHalfHeight * Scale);
 	const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
 	auto Fits = [&](const FVector& At)
 	{
-		return !World->OverlapBlockingTestByChannel(At, Rotation, Capsule->GetCollisionObjectType(), Shape, ClimbQueryParams, Responses);
+		return !World->OverlapBlockingTestByChannel(At, TestRotation, Capsule->GetCollisionObjectType(), Shape, ClimbQueryParams, Responses);
 	};
+	const FVector MeshStill = Center + Up * (WantedShift - ClimbCapsuleShift);
 	auto Apply = [&](const FVector& At)
 	{
 		const bool bMoves = !At.Equals(Center, 0.01);
-		Capsule->SetCapsuleSize(WantedRadius, WantedHalfHeight, /*bUpdateOverlaps*/ !bMoves);
-		if (bMoves)
+		const bool bTurns = !TestRotation.Equals(Rotation, 1.e-4); // stood upright now, as tested (not by the next move, tilted)
+		Capsule->SetCapsuleSize(WantedRadius, WantedHalfHeight, /*bUpdateOverlaps*/ !bMoves && !bTurns);
+		if (bMoves || bTurns)
 		{
 			// Moved through the simulation (a teleport effect, at the start of this sim tick), not the component alone - the
 			// sync state would put it straight back.
 			TSharedPtr<FTeleportEffect> Teleport = MakeShared<FTeleportEffect>();
 			Teleport->TargetLocation = At;
+			if (bTurns)
+			{
+				Teleport->bUseActorRotation = false;
+				Teleport->TargetRotation = TestRotation.Rotator();
+			}
 			QueueInstantMovementEffect(Teleport);
 		}
 		if (!bSameShift)
@@ -742,9 +779,21 @@ void URogueCharacterMoverComponent::RefreshClimbCapsuleSize()
 			PendingClimbCapsuleShift = WantedShift;
 			bClimbCapsuleShiftPending = true;
 		}
+		// What the visual offset doesn't take back - a push-out, a turn upright - the root ease hides from the mesh (the turn
+		// pivots on the capsule's centre, the push in the new rotation); the camera also hides the offset's share unless it
+		// keeps the walking height (then the boom takes the offset back itself).
+		const FVector PushOut = At - MeshStill;
+		const FVector BoomLocal = ClimbCameraBoomBaseLocation;
+		const FVector CameraJump = (bClimbCameraKeepsWalkingHeight ? PushOut : (At - Center))
+			+ (TestRotation.RotateVector(BoomLocal) - Rotation.RotateVector(BoomLocal));
+		if (!PushOut.IsNearlyZero(0.01) || bTurns || !CameraJump.IsNearlyZero(0.01))
+		{
+			const FTransform TurnBack(TestRotation.Inverse() * Rotation);
+			const FTransform PushBack(TestRotation.UnrotateVector(-PushOut) / Capsule->GetComponentScale()); // the capsule's local units
+			AddClimbVisualEase(TurnBack * PushBack, -CameraJump);
+		}
 	};
 
-	const FVector MeshStill = Center + Up * (WantedShift - ClimbCapsuleShift);
 	bool bDone = false;
 	if (Fits(MeshStill))
 	{
@@ -753,16 +802,19 @@ void URogueCharacterMoverComponent::RefreshClimbCapsuleSize()
 	}
 	else if (!bClimbSize)
 	{
-		const double Gain = static_cast<double>(WantedHalfHeight - CurrentHalfHeight) * Scale;
-		const FVector KeepBottom = Center + Up * (Gain + 0.01);
-		if (Gain > 0.01 && Fits(KeepBottom))
+		// How far the walking capsule reaches past the climb one: as far as anything the climb capsule cleared can be in its way.
+		const double Reach = FMath::Max(static_cast<double>(WantedHalfHeight - CurrentHalfHeight) * Scale + FMath::Abs(static_cast<double>(ClimbCapsuleShift)),
+			static_cast<double>(WantedRadius - CurrentRadius) * Scale) + 2.0;
+		FVector PushedOut = MeshStill;
+		if (FindCapsulePushOut(MeshStill, TestRotation, Shape, Reach, PushedOut))
 		{
-			Apply(KeepBottom);
+			Apply(PushedOut);
 			bDone = true;
 			if (CVarClimbingDebugDrawing.GetValueOnGameThread())
 			{
-				UE_LOG(LogTemp, Log, TEXT("[ClimbCapsule] out of the climb on a floor: grew back keeping the capsule's bottom - the body moves up %.1f cm"),
-					FVector::DotProduct(KeepBottom - MeshStill, Up));
+				const FVector Push = PushedOut - MeshStill;
+				UE_LOG(LogTemp, Log, TEXT("[ClimbCapsule] out of the climb: the walking capsule overlapped where the mesh stands - pushed out %.1f cm (up %+.1f), eased"),
+					Push.Size(), FVector::DotProduct(Push, GetUpDirection()));
 			}
 		}
 	}
@@ -781,9 +833,188 @@ void URogueCharacterMoverComponent::RefreshClimbCapsuleSize()
 		{
 			UE_LOG(LogTemp, Log, TEXT("%s"), bClimbSize
 				? TEXT("[ClimbCapsule] in the climb, but the capsule doesn't fit at its vertical offset here yet - shrunk in place, offset once it fits")
-				: TEXT("[ClimbCapsule] out of the climb, but the walking capsule doesn't fit here yet (with the mesh kept still, nor keeping its bottom) - keeping the climb size until it does"));
+				: TEXT("[ClimbCapsule] out of the climb, but the walking capsule doesn't fit here (where the mesh stands, nor pushed out) - keeping the climb size until it does"));
 		}
 	}
+}
+
+bool URogueCharacterMoverComponent::FindCapsulePushOut(const FVector& Start, const FQuat& Rotation, const FCollisionShape& Shape, double MaxDistance, FVector& OutLocation) const
+{
+	const UWorld* World = GetWorld();
+	const UPrimitiveComponent* Updated = Cast<UPrimitiveComponent>(GetUpdatedComponent());
+	if (!World || !Updated)
+	{
+		return false;
+	}
+	const ECollisionChannel Channel = Updated->GetCollisionObjectType();
+	const FCollisionResponseParams Responses(Updated->GetCollisionResponseToChannels());
+	FVector At = Start;
+	for (int32 Round = 0; Round < 4; ++Round)
+	{
+		TArray<FOverlapResult> Overlaps;
+		World->OverlapMultiByChannel(Overlaps, At, Rotation, Channel, Shape, ClimbQueryParams, Responses);
+		bool bBlocked = false;
+		FVector Push = FVector::ZeroVector;
+		double Deepest = 0.0;
+		for (const FOverlapResult& Overlap : Overlaps)
+		{
+			UPrimitiveComponent* Primitive = Overlap.GetComponent();
+			if (!Overlap.bBlockingHit || !Primitive)
+			{
+				continue;
+			}
+			bBlocked = true;
+			FMTDResult Penetration;
+			if (Primitive->ComputePenetration(Penetration, Shape, At, Rotation) && Penetration.Distance > Deepest)
+			{
+				Deepest = Penetration.Distance;
+				Push = Penetration.Direction * (Penetration.Distance + 0.5); // half a cm of skin: clear, not touching
+			}
+		}
+		if (!bBlocked)
+		{
+			OutLocation = At;
+			return true;
+		}
+		if (Push.IsZero())
+		{
+			return false; // overlapping something with no way out reported
+		}
+		At += Push;
+		if (FVector::DistSquared(At, Start) > FMath::Square(MaxDistance))
+		{
+			return false;
+		}
+	}
+	if (!World->OverlapBlockingTestByChannel(At, Rotation, Channel, Shape, ClimbQueryParams, Responses))
+	{
+		OutLocation = At;
+		return true;
+	}
+	return false;
+}
+
+void URogueCharacterMoverComponent::AddClimbVisualEase(const FTransform& MeshLocal, const FVector& CameraWorld)
+{
+	if (ClimbVisualEaseHalfLife <= 0.0f)
+	{
+		return; // off: the mesh and the camera jump with the capsule
+	}
+	// After what's still easing: the new jump is on top of it (a mesh relative transform M becomes M x MeshLocal).
+	ClimbMeshEase = ClimbMeshEase * MeshLocal;
+	ClimbMeshEase.NormalizeRotation();
+	ClimbCameraEase += CameraWorld;
+}
+
+void URogueCharacterMoverComponent::ApplyClimbVisualEase()
+{
+	if (USceneComponent* Visual = GetPrimaryVisualComponent())
+	{
+		const FTransform Base = GetBaseVisualComponentTransform();
+		const FTransform Wanted = ClimbMeshEase.Equals(FTransform::Identity, 1.e-4) ? Base : Base * ClimbMeshEase;
+		if (!Visual->GetRelativeTransform().Equals(Wanted, 1.e-4))
+		{
+			Visual->SetRelativeTransform(Wanted);
+		}
+	}
+	USceneComponent* Boom = ClimbCameraBoom.Get();
+	if (!Boom)
+	{
+		return;
+	}
+	const USceneComponent* Parent = Boom->GetAttachParent();
+	FVector Offset = FVector::ZeroVector; // in the boom's parent's space
+	const float Shift = bClimbCapsuleShiftPending ? PendingClimbCapsuleShift : ClimbCapsuleShift; // what the capsule carries now
+	if (bClimbCameraKeepsWalkingHeight && Parent && Parent == GetUpdatedComponent() && !FMath::IsNearlyZero(Shift))
+	{
+		const float ScaleZ = FMath::Max(FMath::Abs(static_cast<float>(Parent->GetComponentScale().Z)), UE_KINDA_SMALL_NUMBER);
+		Offset.Z -= Shift / ScaleZ; // the walking body's centre, as if the capsule carried no offset
+	}
+	if (Parent && !ClimbCameraEase.IsNearlyZero(0.01))
+	{
+		Offset += Parent->GetComponentTransform().InverseTransformVector(ClimbCameraEase);
+	}
+	if (!Offset.IsNearlyZero(0.001))
+	{
+		Boom->SetRelativeLocation(ClimbCameraBoomBaseLocation + Offset);
+		bClimbCameraBoomOffset = true;
+	}
+	else if (bClimbCameraBoomOffset)
+	{
+		Boom->SetRelativeLocation(ClimbCameraBoomBaseLocation);
+		bClimbCameraBoomOffset = false;
+	}
+}
+
+void URogueCharacterMoverComponent::HandlePostFinalize(const FMoverSyncState& SyncState, const FMoverAuxStateContext& AuxState)
+{
+	const UWorld* World = GetWorld();
+	const USceneComponent* Updated = GetUpdatedComponent();
+	if (!World || !Updated)
+	{
+		return;
+	}
+
+	// Ease out what's left (exponential decay by half-life: Holden's "spring-roll-call" damper, as the AnimBP's inertialization).
+	const double Now = World->GetTimeSeconds();
+	const double Dt = (ClimbVisualEaseLastTime >= 0.0) ? FMath::Clamp(Now - ClimbVisualEaseLastTime, 0.0, 0.1) : 0.0;
+	ClimbVisualEaseLastTime = Now;
+	if (ClimbVisualEaseHalfLife <= 0.0f)
+	{
+		ClimbMeshEase = FTransform::Identity;
+		ClimbCameraEase = FVector::ZeroVector;
+	}
+	else if (Dt > 0.0)
+	{
+		const double Keep = FMath::Pow(0.5, Dt / ClimbVisualEaseHalfLife);
+		ClimbMeshEase.SetTranslation(ClimbMeshEase.GetTranslation() * Keep);
+		ClimbMeshEase.SetRotation(FQuat::Slerp(FQuat::Identity, ClimbMeshEase.GetRotation(), Keep).GetNormalized());
+		ClimbCameraEase *= Keep;
+	}
+	if (ClimbMeshEase.GetTranslation().SizeSquared() < 1.e-4 && ClimbMeshEase.GetRotation().AngularDistance(FQuat::Identity) < 1.e-3)
+	{
+		ClimbMeshEase = FTransform::Identity;
+	}
+	if (ClimbCameraEase.SizeSquared() < 1.e-4)
+	{
+		ClimbCameraEase = FVector::ZeroVector;
+	}
+	// A traversal's motion warping reads the mesh's relative transform (the Mover warp adapter): nothing of the ease under it.
+	if (IsMantling() || IsMantlingDown() || IsCornerTurning())
+	{
+		ClimbMeshEase = FTransform::Identity;
+	}
+
+	// THE ORIENTATION SNAP: on the grab the climb mode turns the capsule onto the wall's frame in one tick (up to the lean
+	// limit on a slab or an overhang, the yaw the grab's facing tolerance allows); letting go, the air / walking mode stands
+	// it upright in one tick. The mesh keeps its world rotation round the capsule's centre and eases into the new one; the
+	// camera boom's origin keeps its world spot. Only these two switches: the climb turns smoothly otherwise, and the
+	// traversals (mantle, corner turn) blend their own rotation.
+	const FQuat Rotation = Updated->GetComponentQuat();
+	const bool bSustained = IsClimbing();
+	const bool bInClimb = IsInClimbState();
+	if (bClimbEaseHasLast)
+	{
+		const bool bGrab = bSustained && !bClimbEaseLastInClimbState;
+		const bool bLetGo = bClimbEaseLastSustained && !bInClimb;
+		if ((bGrab || bLetGo) && !Rotation.Equals(ClimbEaseLastCapsuleQuat, 1.e-4))
+		{
+			const FQuat TurnBack = Rotation.Inverse() * ClimbEaseLastCapsuleQuat; // capsule-local: the old rotation, seen from the new
+			// The boom's origin before the ease: its authored place, at the walking body's centre if it keeps that height.
+			FVector BoomLocal = ClimbCameraBoomBaseLocation;
+			if (bClimbCameraKeepsWalkingHeight)
+			{
+				BoomLocal.Z -= bClimbCapsuleShiftPending ? PendingClimbCapsuleShift : ClimbCapsuleShift;
+			}
+			AddClimbVisualEase(FTransform(TurnBack), ClimbEaseLastCapsuleQuat.RotateVector(BoomLocal) - Rotation.RotateVector(BoomLocal));
+		}
+	}
+	ClimbEaseLastCapsuleQuat = Rotation;
+	bClimbEaseLastSustained = bSustained;
+	bClimbEaseLastInClimbState = bInClimb;
+	bClimbEaseHasLast = true;
+
+	ApplyClimbVisualEase();
 }
 
 float URogueCharacterMoverComponent::GetClimbCapsuleOffset() const
@@ -1795,7 +2026,7 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 			UE_LOG(LogTemp, Log, TEXT("[ClimbSurface] the climb can't hold: %s"),
 				!bClimbFrameValid ? TEXT("no wall at the hand row (no frame)")
 				: (Holds < ClimbHandRowMinCells) ? TEXT("the hand row lost its holds")
-				: (UpDot >= MantleMinWalkableDot) ? TEXT("the frame turned walkable - handing off to walking")
+				: (UpDot >= GetMantleWalkableDot()) ? TEXT("the frame turned walkable - handing off to walking")
 				: TEXT("the frame overhangs past MaxWallTiltFromVerticalDegrees"));
 		}
 	}
@@ -1813,15 +2044,29 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 		const FVector FlatForward = FVector::VectorPlaneProject(Updated->GetForwardVector(), Up).GetSafeNormal();
 		if (bAirborneOk && !IsClimbReentryOnCooldown(TimeStep.BaseSimTimeMs) && !FlatForward.IsZero())
 		{
-			// THE HANDS FIRST: the hand row only, traced ahead of the capsule centre (ClimbSampleReach) - the cheap grab probe
-			// (1-3 traces in open air, ~13 facing a wall).
+			// THE HANDS FIRST: the hand row only, level ahead of the capsule centre - the cheap grab probe (1-3 traces in open air,
+			// ~13 facing a wall). It looks FAR (GetClimbEntryProbeReach): on a slab leaning back, the wall at the hands' height is
+			// far ahead of an upright body even pressed against it. Finding the wall doesn't grab it - the trigger below waits for
+			// the body.
 			const FVector Center = Updated->GetComponentLocation();
-			BuildClimbSurfaceMap(ClimbSurfaceMap, Center, -FlatForward, Center, /*bHandRowOnly*/ true, 0.0, ClimbSampleReach,
+			double ProbeHandHeight = 0.0;
+			double ProbeFeetHeight = 0.0;
+			GetClimbSeedRowHeights(ProbeHandHeight, ProbeFeetHeight);
+			const double ProbeReach = GetClimbEntryProbeReach(ProbeHandHeight);
+			BuildClimbSurfaceMap(ClimbSurfaceMap, Center, -FlatForward, Center, /*bHandRowOnly*/ true, 0.0, ProbeReach,
 				&bSeedRowsFromIdleClip);
 			bBuiltMap = true;
 			FVector HoldPoint = FVector::ZeroVector;
 			FVector HoldNormal = FVector::ZeroVector;
 			const int32 Holds = ClimbSurfaceMap.CountHandRowCells(ClimbHandWindowHalfWidth, &HoldPoint, &HoldNormal);
+#if ENABLE_DRAW_DEBUG
+			if (ClimbSurfaceMap.StartCell == INDEX_NONE && CVarClimbingDebugSurfaceMap.GetValueOnGameThread())
+			{
+				// The probe found nothing (the map isn't drawn then): its body-column trace, so a miss is visible.
+				const FVector ProbeStart = Center + Up * ProbeHandHeight;
+				DrawDebugLine(World, ProbeStart, ProbeStart + FlatForward * ProbeReach, FColor(255, 140, 0), false, -1.0f, 0, 0.5f);
+			}
+#endif
 
 			// The holds' wall faces the climber (horizontally, MinHorizontalDegreesToStartClimbing) and the stick pushes into it.
 			bool bCandidate = false;
@@ -1835,31 +2080,50 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 				bCandidate = bFacing && FVector::DotProduct(Intent, -HoldNormal) >= ClimbEnterIntoWallDot;
 			}
 
-			// An ENTRY CANDIDATE: the full map in the holds' frame and the frame from it, which must lean climbably; then the
-			// capsule must fit at its climb pose (moved along the frame's normal to the standoff off the surface under it).
+			// An ENTRY CANDIDATE: the full map in the holds' frame and the frame from it, which must lean climbably. Then THE
+			// TRIGGER - the body has arrived: touching the frame's surface, or closing on it within the lead time. Then THE
+			// PREDICTED CAPSULE must fit: the climb pose, where the grab will put the body.
 			if (bCandidate)
 			{
 				BuildClimbSurfaceMap(ClimbSurfaceMap, Center, HoldNormal, HoldPoint, /*bHandRowOnly*/ false, -1.0, -1.0, &bSeedRowsFromIdleClip);
 				if (RefreshClimbFrame() && IsClimbableLean(ClimbFrameNormal)
 					&& ClimbSurfaceMap.CountHandRowCells(ClimbHandWindowHalfWidth) >= ClimbHandRowMinCells)
 				{
+					const FVector N = ClimbFrameNormal;
+					FVector NearPoint = Center;
+					const double Gap = ComputeClimbEntryGap(&NearPoint);
+					const double Approach = FMath::Max(-FVector::DotProduct(GetVelocity(), N), 0.0); // toward the wall
+					const double ArriveGap = FMath::Min(Approach * ClimbEntryLeadTime, static_cast<double>(ClimbEntryMaxGap));
+					const double TriggerGap = FMath::Max(static_cast<double>(ClimbEntryContactGap), ArriveGap);
+					const bool bTriggered = Gap <= TriggerGap;
+
+					// The climb pose: the climb capsule at the body's standoff off the surface under it (plus the step clearance if
+					// a step sticks out round the grab), facing it, up its up-slope - at its vertical offset, which the climb
+					// applies on the grab's first tick.
 					float CapR = 0.0f;
 					float CapHH = 0.0f;
 					GetClimbCapsuleSize(CapR, CapHH);
-					// At the body's standoff: the standoff, plus the step clearance if a step sticks out round the grab.
-					const FVector Pose = Center - ClimbFrameNormal * (FVector::DotProduct(Center - ClimbFrameLocation, ClimbFrameNormal) - GetClimbBodyStandoff());
-					bCanClimb = DoesClimbCapsuleFit(Pose, ClimbFrameNormal);
+					FVector FaceUp = FVector::VectorPlaneProject(Up, N).GetSafeNormal();
+					if (FaceUp.IsZero())
+					{
+						FaceUp = Up;
+					}
+					const FVector Pose = Center - N * (FVector::DotProduct(Center - ClimbFrameLocation, N) - GetClimbBodyStandoff())
+						+ FaceUp * (GetClimbCapsuleOffset() - ClimbCapsuleShift);
+					bCanClimb = bTriggered && DoesClimbCapsuleFit(Pose, N);
 #if ENABLE_DRAW_DEBUG
 					if (CVarClimbingDebugDrawing.GetValueOnGameThread())
 					{
-						// The grab's fit test: green = fits (the grab is available), red = blocked.
-						FVector FaceUp = FVector::VectorPlaneProject(Up, ClimbFrameNormal).GetSafeNormal();
-						if (FaceUp.IsZero())
-						{
-							FaceUp = Up;
-						}
-						DrawDebugCapsule(World, Pose, CapHH, CapR, FRotationMatrix::MakeFromZX(FaceUp, -ClimbFrameNormal).ToQuat(),
-							bCanClimb ? FColor::Green : FColor::Red, false, -1.0f, 0, 0.8f);
+						// The predicted capsule: gray = waiting for the body (fit not tested yet), green = the grab fires, red =
+						// arrived but it doesn't fit. The gap: the capsule's nearest point to the frame's surface, labelled with
+						// the gap the trigger fires at right now (the contact gap, or what the approach covers in the lead time).
+						const FColor PoseColor = !bTriggered ? FColor(150, 150, 150) : (bCanClimb ? FColor::Green : FColor::Red);
+						DrawDebugCapsule(World, Pose, CapHH, CapR, FRotationMatrix::MakeFromZX(FaceUp, -N).ToQuat(), PoseColor, false, -1.0f, 0, 0.8f);
+						const FVector Foot = NearPoint - N * FVector::DotProduct(NearPoint - ClimbFrameLocation, N);
+						DrawDebugLine(World, NearPoint, Foot, bTriggered ? FColor::Green : FColor::Yellow, false, -1.0f, 0, 1.0f);
+						DrawDebugString(World, 0.5 * (NearPoint + Foot) + Up * 10.0f,
+							FString::Printf(TEXT("gap %.0f / fires at %.0f"), Gap, TriggerGap), nullptr,
+							bTriggered ? FColor::Green : FColor::Yellow, 0.0f, true);
 					}
 #endif
 				}
@@ -2264,7 +2528,7 @@ void URogueCharacterMoverComponent::DrawClimbSurfaceMapDebug(bool bSeedRowsFromI
 	}
 	const FColor SurfaceColor(0, 200, 170);    // teal: the surface found (marched from the hand seed)
 	const FColor FeetSeedColor(170, 210, 60);  // olive: marched from the FEET seed - the hands couldn't reach it (past a ledge / gap)
-	const FColor WalkableColor(120, 220, 255); // sky-blue dot: a walkable lean (n.up >= MantleMinWalkableDot) - recorded, not a stop
+	const FColor WalkableColor(120, 220, 255); // sky-blue dot: a walkable lean (no steeper than MantleMaxWalkableSlopeDegrees) - recorded, not a stop
 	const FColor CeilingColor(255, 90, 200);   // pink dot: a ceiling (not touchable) - recorded, not a stop
 	const FColor BehindColor(255, 140, 0);     // orange: the cell sits behind its flat-wall spot - a flat-wall pose floats here
 	const FColor InFrontColor(60, 140, 255);   // blue: it sits in front - a flat-wall pose would sink in
@@ -2304,7 +2568,7 @@ void URogueCharacterMoverComponent::DrawClimbSurfaceMapDebug(bool bSeedRowsFromI
 			const FVector Surface = LiftedCellPoint(Column, Row);
 			const FColor CellColor = Cell.bFromFeetSeed ? FeetSeedColor : SurfaceColor;
 			// The dot carries the cell's CLASS (the wireframe its seed): a walkable or a ceiling lean is recorded, not a stop.
-			const FColor DotColor = !Cell.bTouchable ? CeilingColor : (Cell.UpDot >= MantleMinWalkableDot ? WalkableColor : CellColor);
+			const FColor DotColor = !Cell.bTouchable ? CeilingColor : (Cell.UpDot >= GetMantleWalkableDot() ? WalkableColor : CellColor);
 			DrawDebugPoint(World, Surface, 6.0f, DotColor, false, -1.0f, 0);
 			DrawDebugLine(World, Surface, Surface + Cell.Normal * 6.0f, CellColor, false, -1.0f, 0, 0.5f);
 			// Flat spot -> surface cell: how the warp moves the clip's pose here (round a curve it also slides sideways).
@@ -2745,6 +3009,42 @@ bool URogueCharacterMoverComponent::GetLastClimbMoveBasis(FVector& OutWallUp, FV
 	OutWallUp = ClimbMoveBasisUp;
 	OutWallRight = ClimbMoveBasisRight;
 	return true;
+}
+
+double URogueCharacterMoverComponent::ComputeClimbEntryGap(FVector* OutNearPoint) const
+{
+	const UCapsuleComponent* Capsule = Cast<UCapsuleComponent>(GetUpdatedComponent());
+	if (!Capsule || !bClimbFrameValid)
+	{
+		return TNumericLimits<double>::Max();
+	}
+	// The capsule as it is now (off the wall: the walking one, upright): the nearer end of its axis to the frame's plane.
+	const FVector N = ClimbFrameNormal.GetSafeNormal();
+	const double Radius = Capsule->GetScaledCapsuleRadius();
+	const double HalfAxis = FMath::Max(static_cast<double>(Capsule->GetScaledCapsuleHalfHeight()) - Radius, 0.0);
+	const FVector Center = Capsule->GetComponentLocation();
+	const FVector Axis = Capsule->GetUpVector() * HalfAxis;
+	const double TopDist = FVector::DotProduct(Center + Axis - ClimbFrameLocation, N);
+	const double BottomDist = FVector::DotProduct(Center - Axis - ClimbFrameLocation, N);
+	if (OutNearPoint)
+	{
+		*OutNearPoint = (TopDist < BottomDist) ? Center + Axis : Center - Axis;
+	}
+	return FMath::Min(TopDist, BottomDist) - Radius;
+}
+
+double URogueCharacterMoverComponent::GetClimbEntryProbeReach(double HandHeight) const
+{
+	const UCapsuleComponent* Capsule = Cast<UCapsuleComponent>(GetUpdatedComponent());
+	const double Radius = Capsule ? Capsule->GetScaledCapsuleRadius() : 34.0;
+	const double HalfAxis = Capsule ? FMath::Max(static_cast<double>(Capsule->GetScaledCapsuleHalfHeight()) - Radius, 0.0) : 54.0;
+	// The farthest gap the trigger fires at, plus a margin: the probe should see the wall a little before the body could grab it.
+	const double Gap = FMath::Max(ClimbEntryMaxGap, ClimbEntryContactGap) + 10.0;
+	// A slab leaning back by Tilt: an upright body meets it with the bottom of its axis; the wall at the hand row's height (that
+	// far above the bottom) is Rise x tan(Tilt) farther on. Vertical: just gap + radius; an overhang leans in toward the hands.
+	const double Tilt = FMath::DegreesToRadians(FMath::Clamp(static_cast<double>(MaxWallTiltFromVerticalDegrees), 0.0, 60.0));
+	const double Rise = FMath::Max(HandHeight + HalfAxis, 0.0);
+	return (Gap + Radius) / FMath::Cos(Tilt) + Rise * FMath::Tan(Tilt);
 }
 
 void URogueCharacterMoverComponent::BeginClimbEntry(double SimTimeMs)
@@ -6228,12 +6528,117 @@ void URogueCharacterMoverComponent::FinishCornerTurn(bool bOntoNewFace)
 	CornerTurn.bHolding = false;
 }
 
+ERogueMantleLip URogueCharacterMoverComponent::FindMantleLip(const FVector& Feet, const FVector& WallUp, const FVector& WallNormal, float Reach,
+	int32 RefineSteps, bool bDraw, float& OutLipRise, FVector& OutLipPoint, bool& bOutRoundedTop) const
+{
+	OutLipRise = 0.0f;
+	OutLipPoint = FVector::ZeroVector;
+	bOutRoundedTop = false;
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return ERogueMantleLip::PastLip;
+	}
+
+	const FVector Up = GetUpDirection();
+	// From one step UNDER the band's min (so a lip sitting right at min still has a face probe below it) up to its max.
+	const float Step = FMath::Max(MantleLipMarchStep, 2.0f);
+	const float Lo = MantleMinLedgeHeightFromFeet - Step;
+	const float Hi = FMath::Max(MantleMaxLedgeHeightFromFeet, Lo + Step);
+	const int32 Count = FMath::CeilToInt((Hi - Lo) / Step) + 1;
+
+	// One probe PERPENDICULAR into the frame (-WallNormal), H up the wall from the feet. Perpendicular, not horizontal: the
+	// climbing line sits one standoff off the face at any tilt, so these hit a flat face at the same short range on a wall, a
+	// slab or an overhang (a horizontal ray drifts away from a slab and under an overhang). A STEEP hit is still the face; a
+	// WALKABLE hit (a rounded top turning over) or a MISS (a sharp edge's empty air) is past the lip.
+	enum : uint8 { ProbeMiss = 0, ProbeWalkable = 1, ProbeFace = 2 };
+	const auto Probe = [&](float H, FVector& OutPoint) -> uint8
+	{
+		const FVector Start = Feet + WallUp * H;
+		const FVector End = Start - WallNormal * Reach;
+		FHitResult Hit;
+		const bool bHit = World->LineTraceSingleByChannel(Hit, Start, End, ECC_WorldStatic, ClimbQueryParams);
+		const uint8 Kind = !bHit ? ProbeMiss : (FVector::DotProduct(Hit.ImpactNormal, Up) < GetMantleWalkableDot() ? ProbeFace : ProbeWalkable);
+		OutPoint = bHit ? Hit.ImpactPoint : End;
+#if ENABLE_DRAW_DEBUG
+		if (bDraw)
+		{
+			// Teal = still the face, green = a walkable slope (past a rounded lip), gray = nothing (past a sharp lip).
+			const FColor C = (Kind == ProbeFace) ? FColor(0, 190, 160) : ((Kind == ProbeWalkable) ? FColor::Green : FColor(140, 140, 140));
+			DrawDebugLine(World, Start, OutPoint, C, false, -1.0f, 0, 1.0f);
+			if (bHit)
+			{
+				DrawDebugPoint(World, OutPoint, 6.0f, C, false, -1.0f);
+			}
+		}
+#endif
+		return Kind;
+	};
+
+	// The lip sits above the HIGHEST face hit, with only walkable hits or misses above it: a hold's walkable top lower down
+	// doesn't end the face, and a face that resumes higher up (a taller wall behind a shelf) means the face goes on.
+	int32 TopFace = -1;
+	float TopFaceH = 0.0f;
+	FVector TopFacePoint = FVector::ZeroVector;
+	uint8 AboveKind = ProbeMiss;
+	for (int32 i = 0; i < Count; ++i)
+	{
+		const float H = FMath::Min(Lo + Step * i, Hi);
+		FVector Point;
+		const uint8 Kind = Probe(H, Point);
+		if (Kind == ProbeFace)
+		{
+			TopFace = i;
+			TopFaceH = H;
+			TopFacePoint = Point;
+		}
+		else if (TopFace == i - 1)
+		{
+			AboveKind = Kind;
+		}
+	}
+	if (TopFace < 0)
+	{
+		return ERogueMantleLip::PastLip;
+	}
+	if (TopFace == Count - 1)
+	{
+		return ERogueMantleLip::FaceGoesOn;
+	}
+
+	// Bisect between the highest face hit and the probe above it.
+	float FaceH = TopFaceH;
+	float AboveH = FMath::Min(Lo + Step * (TopFace + 1), Hi);
+	for (int32 r = 0; r < RefineSteps; ++r)
+	{
+		const float Mid = 0.5f * (FaceH + AboveH);
+		FVector Point;
+		const uint8 Kind = Probe(Mid, Point);
+		if (Kind == ProbeFace)
+		{
+			FaceH = Mid;
+			TopFacePoint = Point;
+		}
+		else
+		{
+			AboveH = Mid;
+			AboveKind = Kind;
+		}
+	}
+	// The lip is somewhere in [FaceH, AboveH]: take the middle (error +-half the bracket), lifted up the face from the last face hit.
+	OutLipRise = 0.5f * (FaceH + AboveH);
+	OutLipPoint = TopFacePoint + WallUp * (OutLipRise - FaceH);
+	bOutRoundedTop = (AboveKind == ProbeWalkable);
+	return ERogueMantleLip::Found;
+}
+
 void URogueCharacterMoverComponent::RefreshMantleProbe()
 {
 	bMantleLedgeAvailable = false;
 
 	const USceneComponent* Updated = GetUpdatedComponent();
-	if (!Updated)
+	UWorld* World = GetWorld();
+	if (!Updated || !World)
 	{
 		return;
 	}
@@ -6245,51 +6650,59 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 	{
 		return;
 	}
-	
-	// Use the real capsule for the fit test
+
 	float CapR = 0.0f;
 	float CapHH = 0.0f;
 	GetWalkingCapsuleSize(CapR, CapHH); // a standing body: the landing ends walking
-	
+
 	const FVector Up = GetUpDirection();
 	FVector WallUp = (Up - Up.ProjectOnToNormal(WallNormal)).GetSafeNormal();
 	if (WallUp.IsNearlyZero()) { WallUp = Up; }
 	const FVector UpBias = GetClimbSampleUpBias(ClimbDominantSurfaceNormalCache);
-	// [Fix A] Feet = the TILTED climbing capsule's real bottom, along its axis WallUp - NOT world-down. Using world Up*CapHH
-	// put Feet at perpendicular distance CapR - CapHH*sin(tilt) from the face, which crosses 0 near 40deg (CapR/CapHH), so
-	// the perpendicular probes here (and the precise lip scan) start on/behind the face and miss on steep walls. WallUp*CapHH
-	// keeps Feet a constant CapR off the face at any tilt (a no-op on vertical walls, where WallUp == Up).
+	// [Fix A] Feet = the TILTED climbing body's bottom, along its axis WallUp - NOT world-down: that keeps Feet, and so the lip
+	// march's probes, one standoff off the face at any tilt (world-down would put them on or behind a ~40 deg slab).
 	// The mesh's feet hang the walking half height plus the climb capsule's offset (GetClimbCapsuleShift) below its centre.
 	const FVector Feet = Updated->GetComponentLocation() - WallUp * (CapHH + ClimbCapsuleShift) + UpBias;
-	const float ForwardOffset = CapR + MantleForwardReach;
+	const bool bDebug = CVarClimbingDebugDrawing.GetValueOnGameThread() != 0;
 
-	// (a) Overhead test: probe PERPENDICULAR into the wall (-WallNormal), NOT horizontally, at the top of the band. A
-	// horizontal (IntoWall) ray keeps a constant world height, so its gap to the face shrinks on a toward-lean and grows
-	// on a back-lean; going perpendicular keeps the clearance a consistent ~CapR across tilts (OverheadStart sits on the
-	// climbing line, ~CapR off the face, and WallUp keeps it there). Only a STEEP (non-walkable) hit blocks - the face
-	// still climbing past the band (a tall wall, no lip); empty or a walkable hit both mean the face has ended into a lip.
-	const FVector OverheadStart = Feet + WallUp * MantleMaxLedgeHeightFromFeet;
-	const FVector OverheadEnd = OverheadStart - WallNormal * ForwardOffset;
-	FHitResult OverheadHit;
-	const bool bOverheadHit = GetWorld()->LineTraceSingleByChannel(OverheadHit, OverheadStart, OverheadEnd, ECC_WorldStatic, ClimbQueryParams);
-	const bool bOverheadBlocked = bOverheadHit && (FVector::DotProduct(OverheadHit.ImpactNormal, Up) < MantleMinWalkableDot);
+	// (a) The LIP (FindMantleLip): march probes up the wall through the band; the lip is where they stop reading the face - a
+	// sharp edge (they miss) or where a rounded top turns walkable (they hit a walkable slope). The gate is the lip's height
+	// up the wall, "the hands have reached it": fixed in the world, so it falls as the body climbs, on a wall and a slab alike.
+	// (The old gate measured the LANDING's height, which on a tilt includes how far inland it is - and on a rounded top the
+	// landing trace hit just under its own start, so that reading rode up with the body and never entered the band.)
+	float LipRise = 0.0f;
+	FVector LipPoint = FVector::ZeroVector;
+	bool bRoundedTop = false;
+	const ERogueMantleLip Lip = FindMantleLip(Feet, WallUp, WallNormal, CapR + MantleForwardReach, /*RefineSteps*/ 2, bDebug, LipRise, LipPoint, bRoundedTop);
+	const bool bLipFound = (Lip == ERogueMantleLip::Found);
+	const bool bHeightOk = bLipFound && (LipRise >= MantleMinLedgeHeightFromFeet) && (LipRise <= MantleMaxLedgeHeightFromFeet);
 
-	// (b) Down test: from beyond the lip, trace down across the whole band to find the walkable top (expect a hit and surface not too steep).
-	const FVector DownStart = OverheadStart + IntoWall * ForwardOffset;
-	const FVector DownEnd = DownStart - WallUp * MantleDownReach;
+	// (b) The LANDING: MantleForwardReach inland of the lip, a world-down trace for the walkable top. It starts high enough to
+	// clear a top rising inland as steeply as is still walkable (MantleForwardReach x tan(max walkable slope), + 10 cm) and
+	// reaches MantleDownReach below the lip (a top falling away inland). On a rounded top this lands on the crown.
+	const float WalkDot = FMath::Clamp(GetMantleWalkableDot(), 0.1f, 1.0f);
+	const float MaxInlandRise = MantleForwardReach * FMath::Sqrt(FMath::Max(0.0f, 1.0f - WalkDot * WalkDot)) / WalkDot + 10.0f;
+	const FVector Inland = LipPoint + IntoWall * MantleForwardReach;
+	const FVector DownStart = Inland + Up * MaxInlandRise;
+	const FVector DownEnd = Inland - Up * MantleDownReach;
 	FHitResult DownHit;
-	const bool bLandingHit = GetWorld()->LineTraceSingleByChannel(DownHit, DownStart, DownEnd, ECC_WorldStatic, ClimbQueryParams);
-	const bool bWalkable = bLandingHit && (FVector::DotProduct(DownHit.ImpactNormal, Up) >= MantleMinWalkableDot);
+	const bool bLandingHit = bLipFound && World->LineTraceSingleByChannel(DownHit, DownStart, DownEnd, ECC_WorldStatic, ClimbQueryParams);
+	// A trace starting inside something (a roof low over the top) reports a hit at its start: no landing.
+	const bool bWalkable = bLandingHit && !DownHit.bStartPenetrating && (FVector::DotProduct(DownHit.ImpactNormal, Up) >= GetMantleWalkableDot());
 
-	// (c) Fit + height via a downward capsule SWEEP (not a static overlap): drop the real capsule onto the landing and
-	// find where it RESTS. This settles onto a tilted walk surface without the false self-overlap a fixed vertical
-	// capsule hits on a slope, still stops on real obstacles in the descent, and gives the real rest position. The rest
-	// is found WORLD-VERTICAL (the character stands upright); the height GATE below then measures the rise ALONG WallUp
-	// so the trigger window is a tilt-invariant along-wall span - see the LedgeRise comment.
-	bool bHeightOk = false;
+	// (c) Fit via a downward capsule SWEEP (not a static overlap): drop the real capsule onto the landing and find where it
+	// RESTS. This settles onto a tilted walk surface without the false self-overlap a fixed vertical capsule hits on a slope,
+	// still stops on real obstacles in the descent, and gives the real rest position (world-vertical: it stands upright).
 	bool bFits = false;
+	bool bRestOnRim = false;                     // a steep contact, but walkable ground under the centre (accepted)
 	FVector RestCenter = FVector::ZeroVector;   // capsule center where it comes to rest
 	FVector RestFeet = FVector::ZeroVector;      // capsule bottom = the standing feet position (the landing warp target)
+	bool bSweepHit = false;
+	FHitResult SweepHit;
+	FHitResult GroundHit;
+	FVector SweepStart = FVector::ZeroVector;
+	float FitRadius = CapR;
+	float FitHalfHeight = CapHH;
 	if (bWalkable)
 	{
 		RestCenter = DownHit.ImpactPoint + Up * CapHH;   // nominal flat-rest (debug fallback until the sweep resolves)
@@ -6299,31 +6712,128 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 		// shrunk capsule rests Skin lower than the real one would (its bottom is Skin higher on its centre), so the real rest is
 		// Skin above where it settles.
 		const float Skin = FMath::Clamp(ClimbFitSkin, 0.0f, CapR - 1.0f);
-		const FCollisionShape FitCapsule = FCollisionShape::MakeCapsule(CapR - Skin, FMath::Max(CapHH - Skin, CapR - Skin));
+		FitRadius = CapR - Skin;
+		FitHalfHeight = FMath::Max(CapHH - Skin, CapR - Skin);
+		const FCollisionShape FitCapsule = FCollisionShape::MakeCapsule(FitRadius, FitHalfHeight);
 		// Start above the slope in FREE space (a start-penetration would read as a false blocker), sweep straight DOWN.
-		const FVector SweepStart = DownHit.ImpactPoint + Up * (CapHH + MantleFitSweepClearance);
-		const FVector SweepEnd   = DownHit.ImpactPoint + Up * (CapHH - MantleFitSweepClearance - Skin);
-		FHitResult SweepHit;
-		const bool bSweepHit = GetWorld()->SweepSingleByChannel(SweepHit, SweepStart, SweepEnd, FQuat::Identity, ECC_WorldStatic, FitCapsule, ClimbQueryParams);
+		SweepStart = DownHit.ImpactPoint + Up * (CapHH + MantleFitSweepClearance);
+		const FVector SweepEnd = DownHit.ImpactPoint + Up * (CapHH - MantleFitSweepClearance - Skin);
+		bSweepHit = World->SweepSingleByChannel(SweepHit, SweepStart, SweepEnd, FQuat::Identity, ECC_WorldStatic, FitCapsule, ClimbQueryParams);
 
 		if (bSweepHit && !SweepHit.bStartPenetrating)
 		{
 			RestCenter = SweepHit.Location + Up * Skin; // the REAL capsule's centre at its settled resting position
 			RestFeet = RestCenter - Up * CapHH;
 
-			// Fits only if it settled on a WALKABLE surface (not caught mid-descent on an obstacle / steep face) ...
-			bFits = (FVector::DotProduct(SweepHit.ImpactNormal, Up) >= MantleMinWalkableDot);
-			// ... and the settled feet land within the height band, measured ALONG THE WALL (WallUp), not world-up. The
-			// gate is really "has the character climbed up to the lip" - an along-wall progression - so an along-wall span
-			// stays consistent across tilts, whereas world-up compresses the trigger window on a steep (e.g. 40deg) lean.
-			// (The rest itself is still found world-vertical by the sweep above; only this gate's measure is along-wall.)
-			const float LedgeRise = FVector::DotProduct(RestFeet - Feet, WallUp);
-			bHeightOk = (LedgeRise >= MantleMinLedgeHeightFromFeet) && (LedgeRise <= MantleMaxLedgeHeightFromFeet);
+			// Fits if it settled on a WALKABLE contact (not caught mid-descent on an obstacle / steep face) ...
+			bFits = (FVector::DotProduct(SweepHit.ImpactNormal, Up) >= GetMantleWalkableDot());
+			if (!bFits)
+			{
+				// ... or, like the walking mode's floor query (its sweep contact OR a line down from the centre is walkable), if
+				// the bottom sphere only caught a rim or a steep facet off its axis (rounded, bumpy rock) while the ground straight
+				// under the centre is walkable, within the walking mode's FloorSweepDistance below the feet.
+				const UCommonLegacyMovementSettings* Legacy = FindSharedSettings<UCommonLegacyMovementSettings>();
+				const float FloorReach = Legacy ? Legacy->FloorSweepDistance : 40.0f;
+				const bool bGroundHit = World->LineTraceSingleByChannel(GroundHit, RestCenter, RestFeet - Up * FloorReach, ECC_WorldStatic, ClimbQueryParams);
+				bRestOnRim = bGroundHit && !GroundHit.bStartPenetrating && (FVector::DotProduct(GroundHit.ImpactNormal, Up) >= GetMantleWalkableDot());
+				bFits = bRestOnRim;
+			}
 		}
 	}
-	
-	bMantleLedgeAvailable = !bOverheadBlocked && bWalkable && bHeightOk && bFits;
-	// UE_LOG(LogTemp, Warning, TEXT("Mantle Fits: %s, HeightOk: %s, Walkable: %s, OverheadBlocked: %s"), bFits ? TEXT("Yes") : TEXT("No"), bHeightOk ? TEXT("Yes") : TEXT("No"), bWalkable ? TEXT("Yes") : TEXT("No"), bOverheadBlocked ? TEXT("Yes") : TEXT("No"));
+
+	bMantleLedgeAvailable = bHeightOk && bWalkable && bFits;
+
+	// The verdict, once a lip is in reach (most of a climb has none: quiet). The capsule's green/red alone can't say WHICH
+	// check failed - every one is listed here: a label over the capsule (debug drawing) and a log line once it holds.
+	enum : uint8 { MV_NoLanding = 1 << 0, MV_StartsInside = 1 << 1, MV_NoRest = 1 << 2, MV_RestSteep = 1 << 3, MV_TooLow = 1 << 4, MV_TooHigh = 1 << 5, MV_Ready = 1 << 6, MV_RimRest = 1 << 7 };
+	uint8 Verdict = 0;
+	FString Label;
+	FString Reasons;
+	const auto SlopeDeg = [&Up](const FVector& Normal) { return FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Normal, Up), -1.0, 1.0))); };
+	if (bLipFound)
+	{
+		const float MaxSlopeDeg = FMath::RadiansToDegrees(FMath::Acos(WalkDot));
+		const auto Add = [&Label, &Reasons](const FString& Short, const FString& Long)
+		{
+			Label += (Label.IsEmpty() ? TEXT("") : TEXT(" | ")) + Short;
+			Reasons += (Reasons.IsEmpty() ? TEXT("") : TEXT("; ")) + Long;
+		};
+		const TCHAR* LipKind = bRoundedTop ? TEXT("rounded") : TEXT("sharp");
+		if (!bHeightOk)
+		{
+			const bool bLow = LipRise < MantleMinLedgeHeightFromFeet;
+			Verdict |= bLow ? MV_TooLow : MV_TooHigh;
+			Add(FString::Printf(TEXT("%s lip %.0f cm (%.0f-%.0f)"), LipKind, LipRise, MantleMinLedgeHeightFromFeet, MantleMaxLedgeHeightFromFeet),
+				FString::Printf(TEXT("the %s lip is %.0f cm up the wall from the feet, %s (%.0f-%.0f)"), LipKind, LipRise,
+					bLow ? TEXT("too low") : TEXT("too high"), MantleMinLedgeHeightFromFeet, MantleMaxLedgeHeightFromFeet));
+		}
+		if (!bWalkable)
+		{
+			Verdict |= MV_NoLanding;
+			const FString Why = !bLandingHit ? FString::Printf(TEXT("nothing within %.0f cm (MantleDownReach) under the lip"), MantleDownReach)
+				: DownHit.bStartPenetrating ? FString::Printf(TEXT("the trace starts inside %s above the top"), *GetNameSafe(DownHit.GetActor()))
+				: FString::Printf(TEXT("it hits a %.0f deg surface on %s (walkable up to %.0f)"), SlopeDeg(DownHit.ImpactNormal), *GetNameSafe(DownHit.GetActor()), MaxSlopeDeg);
+			Add(TEXT("no walkable top"), FString::Printf(TEXT("no walkable top %.0f cm (MantleForwardReach) inland of the lip: %s"), MantleForwardReach, *Why));
+		}
+		else if (!bSweepHit)
+		{
+			Verdict |= MV_NoRest;
+			Add(TEXT("no rest"), TEXT("the fit sweep found nothing to rest on"));
+		}
+		else if (SweepHit.bStartPenetrating)
+		{
+			Verdict |= MV_StartsInside;
+			Add(FString::Printf(TEXT("starts inside %s (%.0f cm)"), *GetNameSafe(SweepHit.GetActor()), SweepHit.PenetrationDepth),
+				FString::Printf(TEXT("the fit capsule starts inside %s.%s (%.1f cm deep, pushes out along %s) - its bottom starts only %.0f cm (MantleFitSweepClearance) above the landing hit"),
+					*GetNameSafe(SweepHit.GetActor()), *GetNameSafe(SweepHit.GetComponent()), SweepHit.PenetrationDepth, *SweepHit.Normal.ToCompactString(), MantleFitSweepClearance));
+		}
+		else
+		{
+			const float ContactOffset = FVector::VectorPlaneProject(SweepHit.ImpactPoint - SweepHit.Location, Up).Size();
+			if (bRestOnRim)
+			{
+				Verdict |= MV_RimRest;
+				Add(TEXT("rests on a rim, ground under walkable"),
+					FString::Printf(TEXT("the capsule rests on a %.0f deg contact %.0f cm off its axis (radius %.0f), but the ground under its centre is walkable (%.0f deg, %.0f cm down) - accepted, as walking would"),
+						SlopeDeg(SweepHit.ImpactNormal), ContactOffset, FitRadius, SlopeDeg(GroundHit.ImpactNormal), FVector::DotProduct(RestFeet - GroundHit.ImpactPoint, Up)));
+			}
+			else if (!bFits)
+			{
+				Verdict |= MV_RestSteep;
+				Add(FString::Printf(TEXT("rests on %.0f deg (max %.0f)"), SlopeDeg(SweepHit.ImpactNormal), MaxSlopeDeg),
+					FString::Printf(TEXT("the capsule comes to rest on a %.0f deg contact (walkable up to %.0f) on %s, %.0f cm off its axis (radius %.0f), and the ground under its centre isn't walkable either"),
+						SlopeDeg(SweepHit.ImpactNormal), MaxSlopeDeg, *GetNameSafe(SweepHit.GetActor()), ContactOffset, FitRadius));
+			}
+			if (bMantleLedgeAvailable)
+			{
+				Verdict |= MV_Ready;
+				Add(FString::Printf(TEXT("ready: %s lip %.0f cm"), LipKind, LipRise),
+					FString::Printf(TEXT("%s lip %.0f cm up the wall (%.0f-%.0f), the top %+.0f cm from the lip, rests on a %.0f deg contact %.0f cm off its axis"),
+						LipKind, LipRise, MantleMinLedgeHeightFromFeet, MantleMaxLedgeHeightFromFeet, FVector::DotProduct(RestFeet - LipPoint, Up),
+						SlopeDeg(SweepHit.ImpactNormal), ContactOffset));
+			}
+		}
+	}
+
+	// Log once a verdict has held for a moment (a reading hovering on a threshold would otherwise log every tick).
+	const double Now = World->GetTimeSeconds();
+	if (Verdict != MantleProbePendingVerdict)
+	{
+		MantleProbePendingVerdict = Verdict;
+		MantleProbePendingSince = Now;
+	}
+	if (Verdict != MantleProbeLastVerdict && (Now - MantleProbePendingSince) >= 0.15)
+	{
+		if (Verdict != 0)
+		{
+			const double FrameDeg = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(WallUp, Up), -1.0, 1.0)));
+			const double Lean = FVector::DotProduct(WallUp, IntoWall);
+			const TCHAR* FrameKind = (Lean > 0.01) ? TEXT("slab") : ((Lean < -0.01) ? TEXT("overhang") : TEXT("wall"));
+			UE_LOG(LogTemp, Log, TEXT("[MantleProbe] %s: %s (frame %.0f deg %s)"),
+				bMantleLedgeAvailable ? TEXT("ledge ready") : TEXT("lip in reach, can't mantle"), *Reasons, FrameDeg, FrameKind);
+		}
+		MantleProbeLastVerdict = Verdict;
+	}
 
 	if (bMantleLedgeAvailable)
 	{
@@ -6333,40 +6843,62 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 
 		// Two warp targets for the two-phase (up-then-over) path (both FEET targets via WarpToFeetLocation):
 		//  - Landing ("forward"): the swept capsule's rest feet on top - where the character actually ends up standing.
-		//  - Edge ("up"): at ledge height, only MantleEdgeBackward in front of the FEET, so phase 1 goes mostly straight
-		//    UP to just inside the lip rather than diagonally out over it (which would clip the wall corner).
-		// Along-wall rise (WallUp), matching LedgeRise - so Feet + WallUp*EdgeUp lands at the real lip height on a tilt
-		// (a world-up EdgeUp used along WallUp would fall short by cos(tilt)). This is the cheap fallback edge; BeginMantle's
-		// precise scan overrides it at commit.
-		// [Fix C] To the LIP, not the inland landing: the down-hit sits ForwardOffset*dot(IntoWall,WallUp) higher along the
-		// wall than the lip on a tilt (leaning away), so subtract it - else this fallback edge (used when the precise scan
-		// fails) floats that much up in the air over the ledge, and the character mantles into it. 0 on vertical walls.
-		const float EdgeUp = FVector::DotProduct(DownHit.ImpactPoint - Feet, WallUp) - ForwardOffset * FVector::DotProduct(IntoWall, WallUp);
+		//  - Edge ("up"): at the lip, nudged up MantleEdgeUp and back MantleEdgeBackward, so phase 1 goes mostly straight UP to
+		//    just inside the lip rather than diagonally out over it (which would clip the corner). This is the fallback edge -
+		//    the same target BeginMantle's precise scan writes, which overrides it at commit.
 		MantleLandingTransformCache = FTransform(LandingQuat, RestFeet);
-		MantleEdgeTransformCache = FTransform(LandingQuat, Feet + WallUp * EdgeUp + WallUp * MantleEdgeUp - IntoWall * MantleEdgeBackward);
-#if ENABLE_DRAW_DEBUG
-		if (CVarClimbingDebugDrawing.GetValueOnGameThread())
-		{
-			// Landing (MantleForward) target. The MantleUp/edge target is drawn by the precise scan (cyan) at commit;
-			// MantleEdgeTransformCache (set above) is now only a silent fallback, so it isn't drawn.
-			DrawDebugSphere(GetWorld(), MantleLandingTransformCache.GetLocation(), 12.0f, 10, FColor::Purple, false, -1, 0, 2.0f);
-		}
-#endif
+		MantleEdgeTransformCache = FTransform(LandingQuat, LipPoint + WallUp * MantleEdgeUp - IntoWall * MantleEdgeBackward);
 	}
 
 #if ENABLE_DRAW_DEBUG
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+	if (bDebug)
 	{
-		DrawDebugLine(GetWorld(), OverheadStart, bOverheadBlocked ? OverheadHit.ImpactPoint : OverheadEnd, bOverheadBlocked ? FColor::Red : FColor::Green, false, -1.0f, 0, 2.0f);
-		DrawDebugLine(GetWorld(), DownStart, bLandingHit ? DownHit.ImpactPoint : DownEnd, bWalkable ? FColor::Green : FColor::Orange, false, -1.0f, 0, 1.0f);
+		if (!bLipFound)
+		{
+			// The march's verdict at its top: the face goes on past the band, or no face in it at all.
+			const FVector At = Feet + WallUp * MantleMaxLedgeHeightFromFeet + WallNormal * 15.0f;
+			DrawDebugString(World, At, (Lip == ERogueMantleLip::FaceGoesOn)
+				? FString::Printf(TEXT("face goes on past %.0f"), MantleMaxLedgeHeightFromFeet)
+				: FString::Printf(TEXT("past the lip (no face from %.0f up)"), MantleMinLedgeHeightFromFeet - FMath::Max(MantleLipMarchStep, 2.0f)),
+				nullptr, FColor(160, 160, 160), 0.0f);
+		}
+		else
+		{
+			DrawDebugSphere(World, LipPoint, 6.0f, 8, FColor::Yellow, false, -1.0f, 0, 1.5f);
+			DrawDebugLine(World, DownStart, bLandingHit ? DownHit.ImpactPoint : DownEnd, bWalkable ? FColor::Green : FColor::Orange, false, -1.0f, 0, 1.0f);
+			if (!bWalkable)
+			{
+				DrawDebugString(World, LipPoint + Up * 20.0f, Label, nullptr, FColor::Red, 0.0f);
+			}
+		}
 		if (bWalkable)
 		{
-			DrawDebugPoint(GetWorld(), DownHit.ImpactPoint, 20.0f, FColor::Cyan, false, -1.0f);
+			DrawDebugPoint(World, DownHit.ImpactPoint, 20.0f, FColor::Cyan, false, -1.0f);
 			const FColor FitColor = (bFits && bHeightOk) ? FColor::Green : FColor::Red;
-			DrawDebugCapsule(GetWorld(), RestCenter, CapHH, CapR, FQuat::Identity, FitColor, false, -1.0f, 0, 1.0f);
+			DrawDebugCapsule(World, RestCenter, CapHH, CapR, FQuat::Identity, FitColor, false, -1.0f, 0, 1.0f);
+			DrawDebugString(World, RestCenter + Up * (CapHH + 15.0f), Label, nullptr, bMantleLedgeAvailable ? FColor::Green : FColor::Red, 0.0f);
+			if (bSweepHit && SweepHit.bStartPenetrating)
+			{
+				// Where the fit sweep started (inside something): magenta, with the push-out direction.
+				DrawDebugCapsule(World, SweepStart, FitHalfHeight, FitRadius, FQuat::Identity, FColor::Magenta, false, -1.0f, 0, 1.0f);
+				DrawDebugDirectionalArrow(World, SweepStart, SweepStart + SweepHit.Normal * FMath::Max(SweepHit.PenetrationDepth, 20.0f), 6.0f, FColor::Magenta, false, -1.0f, 0, 1.5f);
+			}
+			else if (bSweepHit)
+			{
+				// Where the capsule rests and the contact's normal (red = too steep to stand on); on a rim, the line down to
+				// the walkable ground under the centre that let it through.
+				const bool bContactOk = FVector::DotProduct(SweepHit.ImpactNormal, Up) >= GetMantleWalkableDot();
+				DrawDebugPoint(World, SweepHit.ImpactPoint, 10.0f, bContactOk ? FColor::Green : FColor::Red, false, -1.0f);
+				DrawDebugDirectionalArrow(World, SweepHit.ImpactPoint, SweepHit.ImpactPoint + SweepHit.ImpactNormal * 30.0f, 6.0f, bContactOk ? FColor::Green : FColor::Red, false, -1.0f, 0, 1.5f);
+				if (bRestOnRim)
+				{
+					DrawDebugLine(World, RestCenter, GroundHit.ImpactPoint, FColor::Green, false, -1.0f, 0, 1.0f);
+				}
+			}
 			if (bMantleLedgeAvailable)
 			{
-				DrawDebugDirectionalArrow(GetWorld(), RestCenter, RestCenter + IntoWall * 40.0f, 8.0f, FColor::Yellow, false, -1.0f, 0, 2.0f);
+				DrawDebugSphere(World, MantleLandingTransformCache.GetLocation(), 12.0f, 10, FColor::Purple, false, -1, 0, 2.0f);
+				DrawDebugDirectionalArrow(World, RestCenter, RestCenter + IntoWall * 40.0f, 8.0f, FColor::Yellow, false, -1.0f, 0, 2.0f);
 			}
 		}
 	}
@@ -6401,73 +6933,29 @@ bool URogueCharacterMoverComponent::ComputePreciseMantleEdge(FTransform& OutEdge
 	float CapR = 0.0f;
 	float CapHH = 0.0f;
 	GetWalkingCapsuleSize(CapR, CapHH); // a standing body: the landing ends walking
-	// Include the SAME UpBias the cheap probe / overhead gate use for their Feet, so this scan's [Min, Max] band lines up
-	// with the band the overhead already validated. Without it the scan's band sat UpBias (= OnClimbAdditionalOffset)
-	// LOWER, so a lip near the top of the band fell above the scan's Hi=Max and the search pegged ~UpBias below the lip
-	// regardless of iteration count.
-	// [Fix A] WallUp*CapHH (the tilted climbing capsule's real bottom), NOT world Up*CapHH - see the RefreshMantleProbe Feet
-	// note. With world Up the scan-ray origins sit CapR - CapHH*sin(tilt) off the face, going ~behind it near 40deg, so no
-	// ray registers an on-face hit and the scan returns false (no cyan/white spheres). WallUp keeps them a constant CapR off.
+	// The SAME Feet the per-tick probe marches from (UpBias included), so each column's lip lines up with the one that armed.
+	// [Fix A] WallUp*CapHH (the tilted climbing body's bottom), NOT world Up*CapHH - see the RefreshMantleProbe Feet note.
 	const FVector Feet = Updated->GetComponentLocation() - WallUp * (CapHH + ClimbCapsuleShift) + GetClimbSampleUpBias(WallNormal);
 	const float Reach = CapR + MantleForwardReach;
 
 	const int32 Iterations = FMath::Max(1, MantleLipScanIterations);
 	const int32 LateralSamples = FMath::Max(1, MantleLipLateralSamples);
 
-	// Bracket is the same [min, max] band the overhead gate validated: at min the face is present (hit), at max it is
-	// empty (miss). The lip is the hit->miss boundary; binary-search it, averaged across a few lateral columns.
+	// The per-tick probe's lip march (FindMantleLip) on a few lateral columns, refined further, averaged: smooths a ragged or
+	// slanted lip and rejects a column that finds none. A sharp edge and a rounded top come out of the same rule.
 	FVector LipSum = FVector::ZeroVector;
 	int32 LipCount = 0;
 
 	for (int32 s = 0; s < LateralSamples; ++s)
 	{
 		const float Frac = (LateralSamples > 1) ? ((static_cast<float>(s) / (LateralSamples - 1)) * 2.0f - 1.0f) : 0.0f;
-		const FVector ColBase = Feet + WallRight * (Frac * MantleLipScanHalfWidth);
-
-		// [Fix B] The arming gate measures to the LANDING, which sits Reach*dot(IntoWall,WallUp) along the wall ABOVE the lip
-		// on a tilt (leaning away) or below it (overhang). So the true lip falls outside the raw [Min,Max] band - widen the
-		// bracket in the tilt's direction so it still straddles the lip (on-face at Lo, above the lip at Hi). 0 on vertical.
-		const float LipBandShift = Reach * FVector::DotProduct(IntoWall, WallUp);
-		float Lo = MantleMinLedgeHeightFromFeet - FMath::Max(0.0f, LipBandShift); // along-wall: known to still be on the face (steep hit)
-		float Hi = MantleMaxLedgeHeightFromFeet - FMath::Min(0.0f, LipBandShift); // along-wall: known to be above the lip (empty, or a walkable top)
+		const FVector ColFeet = Feet + WallRight * (Frac * MantleLipScanHalfWidth);
+		float ColRise = 0.0f;
 		FVector ColLip = FVector::ZeroVector;
-		bool bColFound = false;
-
-		for (int32 i = 0; i < Iterations; ++i)
+		bool bColRounded = false;
+		if (FindMantleLip(ColFeet, WallUp, WallNormal, Reach, Iterations, /*bDraw*/ false, ColRise, ColLip, bColRounded) == ERogueMantleLip::Found)
 		{
-			const float Mid = (Lo + Hi) * 0.5f;
-			const FVector Start = ColBase + WallUp * Mid;
-			// Probe PERPENDICULAR into the face (-WallNormal), matching the overhead - NOT horizontal IntoWall. A flat
-			// IntoWall ray passes UNDER a toward-leaning (overhang) face (the face is up-and-away from Start, the ray
-			// goes away-but-flat), so it misses at higher Mid and the search caps low (lip pulled toward Min). The
-			// perpendicular ray hits at ~CapR from the climbing line for any tilt; == IntoWall on a vertical wall.
-			const FVector End = Start - WallNormal * Reach;
-
-			FHitResult Hit;
-			const bool bHit = GetWorld()->LineTraceSingleByChannel(Hit, Start, End, ECC_WorldStatic, ClimbQueryParams);
-			// "On the face" only if we hit a NON-walkable (steep / overhanging) surface. A hit on a WALKABLE top means
-			// we're already above the lip: essential for walls that lean TOWARD the character, where the forward ray
-			// above the lip strikes the (higher) landing instead of missing - otherwise the search pegs at max and the
-			// lip collapses onto the landing. Same walkable threshold the landing test uses.
-			const bool bOnFace = bHit && (FVector::DotProduct(Hit.ImpactNormal, Up) < MantleMinWalkableDot);
-			if (bOnFace)
-			{
-				Lo = Mid;                    // still on the face -> the lip is higher
-				ColLip = Hit.ImpactPoint;    // best-known top-of-face point so far
-				bColFound = true;
-			}
-			else
-			{
-				Hi = Mid;                    // miss OR walkable top -> above the lip, come back down
-			}
-		}
-
-		if (bColFound)
-		{
-			// The recorded hit sits at Lo (the on-face side of the bracket); the true lip is in [Lo, Hi]. Lift it along
-			// the face to the bracket MIDPOINT so the estimate is centred on the lip (error ±half-residual) instead of
-			// the systematic ~residual-low it is at Lo. Zero extra traces; iterations then just tighten the spread.
-			LipSum += ColLip + WallUp * ((Hi - Lo) * 0.5f);
+			LipSum += ColLip;
 			++LipCount;
 		}
 	}

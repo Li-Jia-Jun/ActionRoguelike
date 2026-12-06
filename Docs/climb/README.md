@@ -8,13 +8,13 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 
 | Doc | Covers |
 |---|---|
-| [Grab, hold & the climb frame](climb-enter-detection.md) | two seed rows (the hands first) + the lip search, per-sample vs body rules, the climb frame from the map, grab / stay / move, the entry phase (approach, brace, IK arming, input dead zone), the standoff controller, the climb capsule and the standoff |
+| [Grab, hold & the climb frame](climb-enter-detection.md) | two seed rows (the hands first) + the lip search, per-sample vs body rules, the climb frame from the map, the grab (detect far, fire on contact or time-to-contact), stay / move, the entry phase (approach, brace, IK arming, input dead zone), the standoff controller, the climb capsule (the torso: half height + vertical offset, growing back by the smallest push-out, the root ease), further reading on body swing |
 | [Surface map & warp](surface-warp.md) | the marched surface map (seed rows, a geometry-only march, who reads it), the warp formula, per-joint, reach rule, pins + leash through the map |
 | [Hang](hang.md) | hang states, a hanging foot letting go, the procedural dead hang, the hang anim recipe, hang-move experiments, the planned tuck |
 | [Limb IK](limb-ik.md) | pins (where + how much: predictive placement, IK follow, corner pins, foot probes) and the Climb Limb IK swivel solver |
 | [Stopping well: the idle retreat](idle-retreat.md) | bad-segment skip, sequenced retreat, re-grip swing, weight shift, reach leash + cap, clip-switch blend |
 | [Climb locomotion](climb-locomotion.md) | the body follows the clip: the ClimbDistance curve, speed blending (the math), the 8-direction input settle, the ring-walk blendspace input, round → square, the move direction along the surface, the stride check, scalar vs full root motion |
-| [Mantle up & down](mantle.md) | the shared skeleton, the top-out probe + lip scan + steep tilts, the always-succeed mantle down, the retarget fix, the start- and end-pose seams |
+| [Mantle up & down](mantle.md) | the shared skeleton, the top-out's lip march + landing + rim rest, steep tilts, the always-succeed mantle down, the retarget fix, the start- and end-pose seams |
 | [Corner turns](corner-turns.md) | climb on, climb over, or turn (the rolling ball's curve / step / corner checks and what to tweak; the **depth bands**: climb over ≤ 25 cm, blocked 25–75 cm, turn ≥ 75 cm), the corner probe, blocked → turn, the input-driven turn, predicted pins (clip corner → real crease), the custom playhead warp |
 
 ## Architecture
@@ -43,7 +43,7 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 - **Anim** (component, game-thread): the surface map (`ClimbSurfaceMap`) + the `IsLowerBodyHanging()` / `CanMoveWhileClimbing()` bools, the per-foot `LeftFootProbe`/`RightFootProbe` (`bHanging` + foothold `TargetLocation`/`TargetNormal`), the limb pins + weight shift + `ClimbLimbIKPlanes` for the Control Rig.
 
 ## Tuning knobs
-`ClimbSampleReach` (how far from the wall a grab starts), `MinHorizontalDegreesToStartClimbing`, `ClimbHandWindowHalfWidth` + `ClimbHandRowMinCells` (grab/cling) / `ClimbHandRowMinCellsToMove` (traverse), `ClimbHandRowLipSearch`, `MaxWallTiltFromVerticalDegrees` (the body's overhang) / `ClimbSurfaceCeilingDegrees` (per sample), `ClimbFitSkin`, `ClimbWallStandoff` (the body's distance from the wall) + `ClimbCapsuleRadius` (the climb capsule), `bClimbFrameShapeNormals`, the map's extent + `ClimbSurfaceMapMaxTurnPerCell` (a curve vs a corner), `ClimbFrameNormalSmoothingSpeed`, `ClimbMoveLookahead`, the entry (`ClimbEntry*`), `CornerBlockedMaxReach`, per-foot IK search radius + interp/hysteresis, tuck offset. (Hang-blend smoothing lives in the AnimBP now, not a C++ knob.)
+`ClimbEntryContactGap` / `ClimbEntryLeadTime` / `ClimbEntryMaxGap` (when the grab fires), `MinHorizontalDegreesToStartClimbing`, `ClimbHandWindowHalfWidth` + `ClimbHandRowMinCells` (grab/cling) / `ClimbHandRowMinCellsToMove` (traverse), `ClimbHandRowLipSearch`, `MaxWallTiltFromVerticalDegrees` (the body's overhang) / `ClimbSurfaceCeilingDegrees` (per sample), `ClimbFitSkin`, `ClimbWallStandoff` (the body's distance from the wall) + `ClimbCapsuleRadius` / `ClimbCapsuleHalfHeight` / `ClimbCapsuleVerticalOffset` (the climb capsule), `ClimbVisualEaseHalfLife` + `bClimbCameraKeepsWalkingHeight` (the root ease), `bClimbFrameShapeNormals`, the map's extent + `ClimbSurfaceMapMaxTurnPerCell` (a curve vs a corner), `ClimbFrameNormalSmoothingSpeed`, `ClimbMoveLookahead`, the entry (`ClimbEntry*`), `CornerBlockedMaxReach`, `MantleMinLedgeHeightFromFeet` / `MantleMaxLedgeHeightFromFeet` + `MantleLipMarchStep` (when the top-out arms), `MantleMaxWalkableSlopeDegrees` (walkable vs face: the mantle's probes and landing, and the climb's hand-off to walking), per-foot IK search radius + interp/hysteresis, tuck offset. (Hang-blend smoothing lives in the AnimBP now, not a C++ knob.)
 
 ## Debug draw legend
 
@@ -63,13 +63,14 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 **Grab, entry and stride** ([Grab & hold](climb-enter-detection.md), [Locomotion](climb-locomotion.md#stride-check))
 | Draw | Colors |
 |---|---|
-| Grab fit capsule | green = fits, so the grab is available · red = blocked |
+| Grab predicted capsule | gray = waiting for the body · green = the grab fires · red = arrived, but it doesn't fit |
+| Grab gap line and label | yellow = waiting · green = fired; `gap N / fires at M` |
 | Entry label | orange, over the head: the distance to the wall, the limb IK's wait (pose curve or delay), the stick's dead zone |
 | Stride ghost capsule | green = clear · red = doesn't fit · orange = fits, but the holds, lean or turn fail |
 | Stride predicted holds | green = surface · red = none |
 | Stride blocked label | green = a corner turn is offered · silver = no corner to turn |
 
-Logs: `[ClimbSurface] the climb can't hold: …` (why the climb dropped), `[ClimbEntry] timed out …`, `[ClimbStride] direction … BLOCKED: …`.
+Logs: `[ClimbSurface] the climb can't hold: …` (why the climb dropped), `[ClimbEntry] timed out …`, `[ClimbStride] direction … BLOCKED: …`, `[ClimbCapsule] out of the climb: … pushed out N cm …`.
 
 **Feet and pins** ([Limb IK](limb-ik.md))
 | Draw | Colors |
@@ -111,12 +112,17 @@ Logs: `[ClimbSurface] the climb can't hold: …` (why the climb dropped), `[Clim
 **Mantle up** ([Mantle](mantle.md))
 | Draw | Colors |
 |---|---|
-| Overhead ray | green = no face, so a lip · red = the face continues |
+| Lip march probes | teal = the face · green = walkable (past a rounded lip) · gray = miss (past a sharp lip) |
+| Yellow sphere | the lip. With none, a gray label instead: `face goes on past N` (out of reach) / `past the lip (no face from N up)` |
 | Landing down-trace | green = walkable · orange = not walkable · cyan point = the landing hit |
-| Rest capsule | green = fits and in the height window · red = not |
+| Rest capsule + label | green = ready · red = not. The label names every failing check (`rounded lip 172 cm (145-180)`, `no walkable top`, `starts inside X (N cm)`, `rests on N deg (max M)`), or reads `ready: sharp lip N cm` |
+| Rest contact | dot + normal arrow: green = walkable · red = too steep. A green line from the centre to the ground = accepted as a rim rest |
+| Magenta capsule + arrow | the fit sweep started inside something; the arrow is its push-out |
 | Yellow arrow | the mantle is available |
 | Purple sphere | landing target (`MantleForward`) |
-| Spheres at commit (3 s) | cyan = precise lip (`MantleUp`) · white = raw averaged lip hit |
+| Spheres at commit (3 s) | cyan = precise lip (`MantleUp`) · white = raw averaged lip |
+
+Log: `[MantleProbe] ledge ready: …` / `lip in reach, can't mantle: …`, with every failing check in full, once the verdict has held 0.15 s.
 
 **Mantle down** ([Mantle](mantle.md#mantle-down))
 | Draw | Colors |
@@ -131,6 +137,7 @@ Logs: `[ClimbSurface] the climb can't hold: …` (why the climb dropped), `[Clim
 ### `game.climbing.DebugSurfaceMap` ([Surface map & warp](surface-warp.md))
 | Draw | Colors |
 |---|---|
+| Grab probe miss | orange line: the hand row's body-column trace out to its reach (no map drawn) |
 | Wireframe | teal = marched from the hand seed · olive = from the feet seed (past a ledge or gap) · the seed rows drawn thicker |
 | Cell dots | the wireframe colour = a wall · sky blue = a walkable lean · pink = a ceiling (both recorded, not stops) |
 | Flat-wall spot → cell | orange = the cell is behind the flat wall · blue = in front (around a curve it also slides sideways) |

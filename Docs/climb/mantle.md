@@ -6,9 +6,9 @@ A mantle is an authored **root-motion montage**, motion-warped onto probed targe
 probe → two warp targets (trace the corner, don't cut it) → root motion in its own mode → hand off
 ```
 
-Both work on walls tilted up to ±40°. The one formula to remember there: the landing is found `Reach` inland of the lip, so **along the wall it sits `Reach·sin(tilt)` from the lip**. Part of the [Climbing docs](README.md).
+Both work on walls tilted up to ±40°. The one rule to remember for the top-out: **it reads the lip, not the landing**. Probes march up the wall until they stop hitting the face, and the mantle arms when `Min ≤ lip rise ≤ Max`: the lip's height along the wall from the feet. The same rule finds a sharp edge and a rounded top. Part of the [Climbing docs](README.md).
 
-![Mantle side views: up and over with the overhead ray, landing sweep, lip scan and two warp targets; down with the arm capsule, backward rays, clearance corridor and two warp targets; a tilted wall where the landing sits Reach·sin(tilt) along the wall from the lip](images/mantle.svg)
+![Mantle side views: up and over with the lip march up the face, the landing down-trace and capsule sweep, and two warp targets; down with the arm capsule, backward rays, clearance corridor and two warp targets](images/mantle.svg)
 
 ## Up vs down
 | | Mantle up (top-out) | Mantle down |
@@ -28,12 +28,12 @@ Both work on walls tilted up to ±40°. The one formula to remember there: the l
 - **Two SkewWarp windows**, because one landing target cuts a diagonal through the wall corner.
   - SkewWarp warps the **endpoint, not the path**: the in-between is the clip's own root motion, skewed. An early enough window split is the main lever.
   - A very short window with no speed clamp overshoots (all remaining travel crammed into little time). Fix: a longer window or a clamp.
-- **Face vs top:** `dot(normal, Up) < MantleMinWalkableDot` = a wall face, else a walkable top. The same walkable gate is used everywhere: the climb's body rule (`IsClimbableLean`) hands off to walking at it too. The mantle probes use the strict face rule (`IsSurfaceClimbable`: leans ≤ `MaxWallTiltFromVerticalDegrees` either way), not the climb's looser per-sample rule ([Grab & hold](climb-enter-detection.md#2-per-sample-vs-the-body-two-rules)).
+- **Face vs top:** steeper than `MantleMaxWalkableSlopeDegrees` (30°; `dot(normal, Up) < cos 30°`) = a wall face, else a walkable top. The same walkable gate is used everywhere: the climb's body rule (`IsClimbableLean`) hands off to walking at it too. The mantle down's face rays use the strict face rule (`IsSurfaceClimbable`: leans ≤ `MaxWallTiltFromVerticalDegrees` either way), not the climb's looser per-sample rule ([Grab & hold](climb-enter-detection.md#2-per-sample-vs-the-body-two-rules)). The mantle up's lip march needs only steep vs walkable: the climb already judged the face it's on.
 - **Fit tests** are shrunk by the shared `ClimbFitSkin` (3 cm): resting one radius off a face, or a minor penetration the move resolves on its own, still fits.
   - The mantle up's landing tests the **walking** capsule (`GetWalkingCapsuleSize`), because it ends standing.
   - The mantle down's corridor tests the climb capsule ([the climb capsule](climb-enter-detection.md#the-climb-capsule-and-the-standoff)).
 - **Probe the face wall-relative, the landing world-space:**
-  - rays into the face go along `−WallNormal`, with origins at the tilted capsule's real bottom (`center − WallUp·CapHH`);
+  - rays into the face go along `−WallNormal`, with origins at the tilted body's real bottom (`center − WallUp·(CapHH + ClimbCapsuleShift)`);
   - the landing and the capsule fit stay world-vertical, because the character stands upright on top.
 - **Event-gated rotation:** the capsule keeps its entry rotation until the montage fires its blend event, then eases (`QInterpTo`), so the change lands on the authored frame instead of snapping at entry.
 - **Gotcha: custom action system, not stock GAS.** A montage "gameplay event" notify must go through `URogueActionSystemBlueprintLibrary::SendGameplayEventToActor`. Stock "Send Gameplay Event to Actor" targets `UAbilitySystemComponent` and does nothing here.
@@ -41,33 +41,75 @@ Both work on walls tilted up to ±40°. The one formula to remember there: the l
 ## Mantle up
 
 ### Arming probe (`RefreshMantleProbe`, every climbing tick)
-- **Overhead ray:** perpendicular into the face (`−WallNormal`) at the top of the ledge band.
-  - A steep hit = the face continues (no lip).
-  - Empty, or a walkable hit = the face ended into a lip.
-  - Perpendicular, not horizontal: the clearance stays ~one capsule radius at any tilt, and a horizontal ray would shoot under an overhang.
-- **Landing:** a down-trace finds the walkable top, then a **downward capsule sweep** (FindFloor-style) takes where the capsule rests.
+The probe first asks one question: have the hands reached the lip? It marches short probes up the wall, and the lip is where they stop reading the face. Above a sharp edge they miss; over a rounded top they hit a slope gentle enough to walk on. Only then does it look for somewhere to stand:
+
+```
+lip       = above the highest probe that still hits the face   (face = steeper than MantleMaxWalkableSlopeDegrees)
+mantle if   MantleMinLedgeHeightFromFeet ≤ lip rise ≤ MantleMaxLedgeHeightFromFeet   (along WallUp, from the feet)
+      and   a walkable top MantleForwardReach inland of the lip
+      and   the walking capsule rests on it
+```
+
+![Three side views. Sharp lip on a wall: perpendicular probes hit the face (teal), one hits a hold's walkable top lower down (green), the face resumes, then probes miss (gray dashed); the lip sits above the highest face hit, and its rise from the feet is measured against the Min–Max band. Rounded top on a 40° slab: the probes stay teal while the curve is steeper than 30° and turn green where it's walkable; the lip is between them, and its rise is measured along WallUp; the landing is found ForwardReach inland of the lip by a world-down trace. Rim rest: the landing capsule rests on a steep rock rim off its axis, but a line down from its centre finds walkable ground within FloorSweepDistance, so it's accepted.](images/mantle-lip-march.svg)
+
+- **The lip march (`FindMantleLip`):**
+  - Probes go **perpendicular into the face** (`−WallNormal`) from `Feet + WallUp·H`, every `MantleLipMarchStep` (10 cm), from one step under Min up to Max. Each reaches `CapR + MantleForwardReach`.
+  - Each probe reads one of three things: a steep hit is still the face; a walkable hit is past a rounded lip; a miss is past a sharp lip.
+  - The lip sits above the **highest** face hit. A hold's walkable top lower down doesn't end the face, and a face that resumes higher up (a taller wall behind a shelf) means the face goes on.
+  - Two bisections between that hit and the probe above it place the lip, to about ±1 cm.
+  - The face still hit at the top probe means **the face goes on**: the lip is out of reach. No face hit at all means **past the lip**: it's below the band.
+  - Perpendicular, not horizontal: the probes start one standoff off the face at any tilt, so they hit a flat face at the same short range on a wall, a slab or an overhang. A horizontal ray drifts away from a slab and passes under an overhang.
+  - Cost: `(Max − Min) / step + 2` traces a tick, plus the two bisections, the landing trace and the sweep.
+- **Why the lip, not the landing.** The old gate read the landing's rise along the wall.
+  - On a tilt, that rise includes how far inland the landing is (`Reach·sin(tilt)` along the wall), which needed two corrections (below).
+  - On a rounded top it never settled at all: the landing trace hit just under its own start, so its reading rode up with the body (228–247 cm against a 180 cm max). The climb crawled on until the slope handed it to walking.
+  - The lip is fixed in the world, so its rise falls steadily as the body climbs, on a wall and a slab alike.
+- **The landing:** `MantleForwardReach` inland of the lip (horizontally), found by a world-down trace.
+  - It starts `MantleForwardReach·tan(max walkable slope) + 10 cm` above the lip, which clears a top rising inland as steeply as is still walkable. It reaches `MantleDownReach` below the lip, for a top that falls away.
+  - A trace that starts inside something (a roof low over the top) is no landing.
+  - On a rounded top it lands on the crown.
+- **The fit:** a **downward capsule sweep** (FindFloor-style) of the walking capsule takes where it rests.
+  - It starts `MantleFitSweepClearance` above the landing hit, in free space, so a start-penetration can't read as a blocker.
   - It settles onto a sloped top without a static overlap's false self-hit, and still stops on real obstacles.
   - The sweep's capsule is shrunk by `ClimbFitSkin`; it settles `Skin` lower than the real one would, so the real capsule rests `Skin` above where it stops.
-- **Height gate:** the rest's rise is measured **along the wall** (`WallUp`), so the trigger window is the same span at any tilt.
+- **Rim rest:** on bumpy, rounded rock the sweep's bottom sphere often rests on a steep facet off its axis. That alone would reject a landing that walking would stand on fine.
+  - So it copies Mover's floor query, where either the sweep contact or a line down from the centre may be walkable.
+  - A steep contact still fits if a line down from the rest centre hits walkable ground within the walking settings' `FloorSweepDistance` below the feet.
+- **One walkable threshold:** `MantleMaxWalkableSlopeDegrees` (30°) is the probes' face-vs-walkable rule, the landing's and its contact's slope limit, and the climb's hand-off to walking (`IsClimbableLean`). Shared on purpose.
+  - A stricter value moves a rounded top's lip higher, since the slope must flatten more before a probe reads walkable.
+  - It also makes the climb hold on to flatter slopes.
+- **Readout:** with `game.climbing.DebugDraw` on, a label over the rest capsule names every check that failed. The log line `[MantleProbe] ledge ready: …` / `lip in reach, can't mantle: …` gives the same reasons in full, logged once a verdict has held 0.15 s, so a reading on a threshold doesn't log every tick.
 
 ### Precise lip at commit (`ComputePreciseMantleEdge`)
-- Binary-searches up the face with perpendicular rays, a few lateral samples, midpoint-corrected. This gives the `MantleUp` target.
+- The same lip march on `MantleLipLateralSamples` (3) columns across `±MantleLipScanHalfWidth`. Each column is refined with `MantleLipScanIterations` (6) bisections (error `step / 2ⁿ`), and the lips are averaged; a column with no lip is dropped. Run once, at commit.
+- **The `MantleUp` target:** the lip, nudged up `MantleEdgeUp` and back `MantleEdgeBackward`, so the first window goes mostly straight up rather than diagonally out over the corner.
+  - The arming probe writes the same target from its own lip as a fallback; the commit overrides it.
 - Independent of the landing, so a lip **higher** than the walk surface works.
-- Knobs: `MantleLipScanIterations` (each halves the error) × `MantleLipLateralSamples`, run once.
-- Uses the same `Feet` origin as the arming probe (with `GetClimbSampleUpBias`), or the band misaligns.
+- Uses the same `Feet` origin as the arming probe (with `GetClimbSampleUpBias`), or the columns' lips don't line up with the one that armed.
 
-### Steep tilts (the 30–40° fix)
-Before the fix, on 30–40° walls leaning away, the lip scan failed (no cyan or white sphere) and the character mantled into the air. Three world-up assumptions caused it; each fix is a no-op on a vertical wall.
-- **A. Feet = `center − WallUp·CapHH`, not `Up·CapHH`.**
-  - With world-up, ray origins sit `CapR − CapHH·sin(tilt)` off the face. That crosses 0 near 40°, so the rays started behind the face.
-  - Applied in both the arming probe and the lip scan.
-- **B. Widen the lip scan by `Reach·sin(tilt)`** (the main bug, and why 30° failed "sometimes").
-  - The landing is `Reach` (≈ `CapR + MantleForwardReach`) inland of the lip, so the scan band, centred on the landing, missed the lip.
-  - This one doesn't depend on capsule size; it only widens the bracket, so it's safe.
-- **C. Fallback edge:** subtract the same `Reach·sin(tilt)` from `MantleEdgeTransformCache`'s rise, or `MantleUp` floats over the ledge.
-- **Follow-ups:**
-  - A drops `Feet` by `CapHH·(1 − cos tilt)` (~16 cm at 40°). Nudge `MantleMinLedgeHeightFromFeet` if arming shifts.
-  - Watch: the landing capsule centre still assumes the upright blend has finished before the forward warp pins the feet. Tune `MantleUprightBlendSpeed` and the event timing if steep top-outs sit high or sink into the ground.
+### Steep tilts
+On 30–40° walls leaning away, world-up assumptions break: the probes started behind the face and the character mantled into the air. Each fix is a no-op on a vertical wall.
+- **Feet along the wall:** `Feet = center − WallUp·(CapHH + ClimbCapsuleShift) + UpBias`, not `Up·CapHH`.
+  - With world-up, probe origins sit `CapR − CapHH·sin(tilt)` off the face. That crosses 0 near 40°, so the probes started behind the face.
+  - Applied in both the arming probe and the commit scan.
+  - It lowers `Feet` by `CapHH·(1 − cos tilt)` (~16 cm at 40°), so a lip reads that much higher on a steep slab. Nudge the band if arming shifts.
+- **The band is along the wall:** the lip's rise is measured along `WallUp`, so the trigger window is the same span at any tilt.
+- **Gone with the lip gate:** widening the lip scan by `Reach·sin(tilt)`, and subtracting it from the fallback edge. Both corrected for measuring at the landing; the march measures at the lip.
+- **Watch:**
+  - The landing capsule centre still assumes the upright blend has finished before the forward warp pins the feet. Tune `MantleUprightBlendSpeed` and the event timing if steep top-outs sit high or sink into the ground.
+  - On a rounded top the mantle-up clip can brush the slope on the way up. That's accepted for now. Warping the clip's rotation to the slope was tried and made no visible difference.
+
+### Knobs (`Mover|Climbing|Mantle`)
+| Setting | Default | What it does |
+|---|---|---|
+| `MantleMinLedgeHeightFromFeet` / `MantleMaxLedgeHeightFromFeet` | 170 / 220 cm | The band for the lip's rise along the wall. Min rejects a lip already passed; Max one still out of reach. Also the march's range |
+| `MantleLipMarchStep` | 10 cm | The march's step. Smaller finds a thin lip more surely; the bisections set the precision either way |
+| `MantleForwardReach` | 55 cm | How far inland of the lip the landing is searched. The probes reach this plus the walking capsule radius |
+| `MantleDownReach` | 100 cm | How far below the lip the landing may be |
+| `MantleMaxWalkableSlopeDegrees` | 30° | Walkable vs face, everywhere above; shared with the climb's hand-off to walking |
+| `MantleFitSweepClearance` | 40 cm | How far above the landing the fit sweep starts (and how far below it reaches) |
+| `MantleLipScanIterations` / `MantleLipLateralSamples` / `MantleLipScanHalfWidth` | 6 / 3 / 20 cm | The commit scan: bisections per column, columns, their spread |
+| `MantleEdgeUp` / `MantleEdgeBackward` | 10 / 10 cm | The `MantleUp` target's nudge off the lip |
 
 ### Capsule tilt
 - While climbing, the capsule lies against the wall (`MakeFromZX(WallUp, −WallNormal)`, `bAlignToClimbSurface`, from the climb frame), and the mantle probes shift **along the wall** (`OnClimbAdditionalOffset` through `GetClimbSampleUpBias`).

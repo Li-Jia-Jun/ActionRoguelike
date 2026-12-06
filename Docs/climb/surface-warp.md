@@ -179,7 +179,7 @@ warped = lerp(flat, warped, weight)        (the rotation the same way)
 | `ClimbSurfaceMapColumns` × `Rows` | Component | 7 × 9 | Cells |
 | `ClimbSurfaceMapHalfWidth` | Component | 70 cm | Along the surface, to each side of the body |
 | `ClimbSurfaceMapBottom` / `Top` | Component | −110 / +90 cm | Along the surface, the wall's up. Keep both seed rows inside (a row outside is traced at the edge row, logged once) |
-| `ClimbSurfaceMapFrontReach` / `BackReach` | Component | 40 / 80 cm | Seed traces, in front of / behind the plane (the grab probe: 0 / `ClimbSampleReach`) |
+| `ClimbSurfaceMapFrontReach` / `BackReach` | Component | 40 / 80 cm | Seed traces, in front of / behind the plane (the grab probe: 0 / its derived reach, [Grab](climb-enter-detection.md#4-grab-off-the-wall); the frameless probe while climbing: 0 / `ClimbSampleReach`) |
 | `ClimbSurfaceMapMaxTurnPerCell` | Component | 50° | Sharper = an edge or corner: the march stops |
 | `ClimbSurfaceMapSnapCells` | Component | 1 cell | Snap radius past the wall's edge; the warp fades out from half of it |
 | Seed rows, the lip search, the frame | Component | | See [Grab & hold](climb-enter-detection.md#settings) |

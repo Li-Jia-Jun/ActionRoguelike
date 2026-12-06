@@ -262,6 +262,14 @@ struct FClimbBallCornerReading
 	FString Verdict;
 };
 
+/** Outcome of the mantle's lip march up the wall (URogueCharacterMoverComponent::FindMantleLip). */
+enum class ERogueMantleLip : uint8
+{
+	Found,        // the face ends inside the march: the lip (a sharp edge or where a rounded top turns walkable)
+	FaceGoesOn,   // still the face at the top of the band: the lip is higher
+	PastLip       // no face anywhere in the march: the lip is below it (or there's no wall)
+};
+
 /** Outcome of one corner-turn tick (URogueCharacterMoverComponent::AdvanceCornerTurn). */
 enum class ERogueCornerTurnStep : uint8
 {
@@ -404,6 +412,17 @@ public:
 		OutMinSpeed = ClimbEntryMinApproachSpeed;
 		OutMaxSpeed = ClimbEntryMaxApproachSpeed;
 	}
+
+	// THE GRAB'S GAP: how far the capsule is from touching the wall it would climb (cm) - from its nearest point to the climb
+	// frame's plane (the surface the climb pose rests on, fitted to both seed rows): the nearer end of its axis, less its radius.
+	// 0 = touching, whichever way the wall leans - an upright body meets a slab with its bottom, an overhang with its top. Max
+	// without a frame. OutNearPoint = that axis end.
+	double ComputeClimbEntryGap(FVector* OutNearPoint = nullptr) const;
+
+	// How far ahead the grab's hand-row probe looks (cm): far enough to see the wall at the hand row's height (HandHeight above
+	// the capsule centre) while the body's nearest point is the trigger's farthest gap off a slab leaning back as far as
+	// MaxWallTiltFromVerticalDegrees - (gap + radius) / cos + (the hand row's height over the bottom of the axis) x tan.
+	double GetClimbEntryProbeReach(double HandHeight) const;
 
 	// True when the WHOLE lower body should hang (drives the dead-hang upper body): BOTH feet lack a reachable foothold
 	// (per the per-foot probes). A single foot over a void does NOT trigger this - it stays braced and is resolved
@@ -645,6 +664,12 @@ protected:
 
 	UFUNCTION()
 	void HandlePreSimulationTick(const FMoverTimeStep& TimeStep, const FMoverInputCmdContext& InputCmd);
+
+	// Every frame once Mover has finalized it (OnPostFinalize, after it put the mesh back on its base visual transform): eases
+	// the root offset out, catches the capsule's orientation snap on the climb's grab and exit, and lays the offset over the
+	// mesh and the camera boom.
+	UFUNCTION()
+	void HandlePostFinalize(const FMoverSyncState& SyncState, const FMoverAuxStateContext& AuxState);
 
 	// Action-system listener (bound in BeginPlay): starts the mantle upright blend when the montage fires
 	// MantleUprightBlendEventTag. Sets bMantleUprightBlendRequested; consumed by ShouldMantleBlendUpright().
@@ -894,10 +919,23 @@ protected:
 	// Pre-sim: in any climb mode the capsule takes the climb radius and half height, round its centre (shrinking never
 	// collides), moved up its axis by the climb offset (a teleport effect) with the mesh lowered by as much (Mover's visual-
 	// component offset - the mesh doesn't move); out of them it grows back to the walking size with no offset - only where
-	// the walking capsule fits (letting go, it may still be up against the wall): where the mesh stays put, else keeping its
-	// bottom (the body moves up by the height it gains - the short capsule stood on a floor).
+	// the walking capsule fits (letting go, it may still be up against the wall): where the mesh stays put, else moved out by
+	// the smallest push that frees it (FindCapsulePushOut), which the root ease hides.
 	void RefreshClimbCapsuleSize();
 	void CacheWalkingCapsuleSize();
+
+	// The smallest move that frees a capsule from the blocking geometry it overlaps at Start: each round moves it out of its
+	// deepest overlap (the primitive's penetration, ComputePenetration), up to four rounds. False when it isn't free within
+	// MaxDistance of Start.
+	bool FindCapsulePushOut(const FVector& Start, const FQuat& Rotation, const FCollisionShape& Shape, double MaxDistance, FVector& OutLocation) const;
+
+	// THE EASED ROOT OFFSET: a jump of the capsule that the mesh and the camera shouldn't show - a push-out, the climb's vertical
+	// offset (for the camera; the mesh already takes it back), an orientation snap - is added as its opposite: MeshLocal in the
+	// capsule's local space (applied after the base visual transform: it pivots on the capsule's centre), CameraWorld to the
+	// camera boom's origin. Both ease out at ClimbVisualEaseHalfLife.
+	void AddClimbVisualEase(const FTransform& MeshLocal, const FVector& CameraWorld);
+	// Lays the root offset over the mesh (its base visual transform x ClimbMeshEase) and the camera boom.
+	void ApplyClimbVisualEase();
 
 	// The seed rows' heights from the capsule centre along its up (cm): the average of ClimbIdleClip's two baked hand holds /
 	// foot holds; the fallback heights without contact data. Pose-independent (rigid with the body). True = from the idle clip.
@@ -1002,13 +1040,22 @@ protected:
 	bool FindHandFallbackGrip(const FVector& VoidTarget, const FVector& LastGrip, const FVector& WallNormal,
 		FVector& OutLocation, FVector& OutNormal) const;
 
-	// Up-and-over probe (run while climbing): confirms the wall face has ended, finds the walkable top, checks
-	// capsule fit, and caches the landing transform. Populates bMantleLedgeAvailable / MantleLandingTransformCache.
+	// Up-and-over probe (run while climbing): finds the lip (FindMantleLip), gates on its height up the wall, finds the
+	// walkable top inland of it, checks the capsule fits there, and caches the landing and edge transforms. Populates
+	// bMantleLedgeAvailable / MantleLandingTransformCache / MantleEdgeTransformCache.
 	void RefreshMantleProbe();
 
-	// Precisely localizes the lip (top of the near face) at mantle COMMIT, decoupled from the landing: a binary-searched,
-	// laterally-sampled forward-ray scan up the wall face. Writes a feet warp transform for the "up" phase. Returns false
-	// if no lip is found (caller falls back to the cheap probe's cached edge). Cost = Iterations x LateralSamples traces, once.
+	// The lip march: probes PERPENDICULAR into the frame, stepped up the wall from just under the band's min to its max
+	// (MantleLipMarchStep). A steep hit is still the face; a walkable hit or a miss is past the lip. The lip sits above the
+	// highest face hit - a sharp edge (the next probe misses) or where a rounded top turns walkable (the next probe hits a
+	// walkable slope) - refined by RefineSteps bisections. OutLipRise is along the wall from Feet; OutLipPoint is on the
+	// surface; bOutRoundedTop says the probe past the lip hit a walkable slope rather than nothing.
+	ERogueMantleLip FindMantleLip(const FVector& Feet, const FVector& WallUp, const FVector& WallNormal, float Reach, int32 RefineSteps,
+		bool bDraw, float& OutLipRise, FVector& OutLipPoint, bool& bOutRoundedTop) const;
+
+	// Precisely localizes the lip at mantle COMMIT: the lip march (FindMantleLip) on a few lateral columns, refined
+	// further and averaged. Writes a feet warp transform for the "up" phase. Returns false if no column finds a lip (the
+	// caller falls back to the probe's cached edge).
 	bool ComputePreciseMantleEdge(FTransform& OutEdge) const;
 
 	// Mantle-DOWN probe (run while grounded): a cheap "is there an edge?" gate (a lower-front capsule that must be
@@ -1083,13 +1130,16 @@ protected:
 	FTransform ComputeCornerClipCapsule(int32 Strike, double Time) const;
 
 	// The strict FACE rule the mantle probes keep: leans no more than MaxWallTiltFromVerticalDegrees either way, and isn't a
-	// walkable top (dot < MantleMinWalkableDot). SteepnessDotProduct = dot(normal, up).
+	// walkable top (steeper than MantleMaxWalkableSlopeDegrees). SteepnessDotProduct = dot(normal, up).
 	bool IsSurfaceClimbable(float SteepnessDotProduct) const;
 
 	// A lean the BODY can climb at - judged once, on the climb frame (and on a corner turn's new face): not walkable
-	// (dot(n, up) < MantleMinWalkableDot - past that the climb hands off to walking) and no steeper an overhang than
+	// (steeper than MantleMaxWalkableSlopeDegrees - flatter, the climb hands off to walking) and no steeper an overhang than
 	// MaxWallTiltFromVerticalDegrees.
 	bool IsClimbableLean(const FVector& Normal) const;
+
+	// cos(MantleMaxWalkableSlopeDegrees): a surface whose dot(normal, up) is at least this is walkable.
+	float GetMantleWalkableDot() const { return FMath::Cos(FMath::DegreesToRadians(MantleMaxWalkableSlopeDegrees)); }
 
 	// A surface one SAMPLE may touch (a map cell, a hand / foot hold): anything but a ceiling - facing down no more than
 	// ClimbSurfaceCeilingDegrees past vertical. The body's lean is judged once, on the frame (IsClimbableLean), so a steep facet
@@ -1106,8 +1156,9 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "degrees"))
 	float MinHorizontalDegreesToStartClimbing = 25.0f;
 
-	// ENTRY reach: how far ahead of the capsule centre the entry probe looks for the wall at the hands (cm) - so how far from the
-	// wall a grab starts: too far and the brace blends in while the body is still flying at the wall.
+	// FRAMELESS climb probe reach: when a climb starts with no frame and no caches to build from (the rare hand-off without
+	// either), the hand row is looked for this far ahead of the capsule centre (cm). The grab from the air doesn't use it - it
+	// looks as far as GetClimbEntryProbeReach and grabs on the Mover|Climbing|Entry trigger (ClimbEntryContactGap, LeadTime, MaxGap).
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm"))
 	float ClimbSampleReach = 70.0f;
 
@@ -1146,7 +1197,7 @@ protected:
 
 	// THE BODY'S OVERHANG LIMIT (IsClimbableLean, on the climb frame): the most the climb may lean INTO an overhang, from
 	// vertical. A stride whose destination frame leans further is blocked; a frame already past it can't hold (fall). The slab
-	// side needs no limit of its own: a frame that turns walkable (MantleMinWalkableDot) hands off to walking. Also the mantle
+	// side needs no limit of its own: a frame that turns walkable (MantleMaxWalkableSlopeDegrees) hands off to walking. Also the mantle
 	// probes' strict face rule (IsSurfaceClimbable: this either way).
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "89.0"))
 	float MaxWallTiltFromVerticalDegrees = 40.0f;
@@ -1179,8 +1230,8 @@ protected:
 
 	// THE CLIMB CAPSULE's half height in any climb mode (cm; at least its radius, at most the walking half height). It shrinks
 	// round the capsule's centre - the body and the mesh stay put, both ends come in - and grows back to the walking half height
-	// once out of the climb, where that fits: round the centre, or, when only the bottom is in the way (standing on a floor), by
-	// keeping the bottom where it is and moving the body up. Every climb fit (the grab, the stride check, the corner turn's
+	// once out of the climb, where that fits: where the mesh stands, or else moved out of what it overlaps (a floor the legs
+	// dipped into, a slab's foot) by the smallest push that frees it, eased (ClimbVisualEaseHalfLife). Every climb fit (the grab, the stride check, the corner turn's
 	// poses, the mantles) and the step clearance's footprint use it. 0 = keep the walking half height.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float ClimbCapsuleHalfHeight = 0.0f;
@@ -1194,6 +1245,19 @@ protected:
 	// stay measured from the walking body's centre, so they keep their tuning.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm"))
 	float ClimbCapsuleVerticalOffset = 0.0f;
+
+	// THE ROOT EASE: the half-life (s) over which the mesh and the camera catch up with a jump of the capsule they shouldn't
+	// show - the capsule's orientation snapping to the wall on the grab and back upright on letting go (the mesh turns from its
+	// old rotation round the capsule's centre), the walking capsule pushed out of a floor or a wall on growing back, and the
+	// camera's share of the climb's vertical offset. Collision is unaffected: only the mesh and the camera boom are offset. Like
+	// inertialization, for the root. 0 = off (they jump with the capsule).
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "s", ClampMin = "0.0"))
+	float ClimbVisualEaseHalfLife = 0.08f;
+
+	// THE CAMERA while the climb capsule carries its vertical offset (ClimbCapsuleVerticalOffset): off = the camera boom rises
+	// with the capsule, eased (ClimbVisualEaseHalfLife); on = it stays at the walking body's centre, as if there were no offset.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection")
+	bool bClimbCameraKeepsWalkingHeight = false;
 
 	// STRIDE CHECK: the most the frame may turn between the body now and the stride's destination (degrees; 0 = off, the
 	// default). Off because the map already draws the line: a bend it marches across is climbed, one it stops at is a corner.
@@ -1708,6 +1772,25 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "cm", ClampMin = "0.1"))
 	float ClimbEntryArriveTolerance = 1.0f;
 
+	// THE GRAB'S TRIGGER - WHEN, not whether. The hand-row probe finds the wall far out (GetClimbEntryProbeReach), every gate
+	// judges it (facing, the stick, the frame's lean, the holds), but the grab waits for the BODY: until then the jump flies on
+	// its own arc, so the entry's driven approach only closes the last of the gap. The gap: ComputeClimbEntryGap (the capsule's
+	// nearest point to the climb frame's plane; 0 = touching, at any lean).
+	// TOUCHING: the grab fires once the gap is within this (cm), however slowly the body moves - a jump straight up against
+	// the wall, a drift into it.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float ClimbEntryContactGap = 10.0f;
+
+	// ARRIVING: ... or once the body will close the gap within this (s) at its speed toward the wall (along the frame's normal) -
+	// a fast jump starts the brace a moment before it lands. 0 = touching only.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "s", ClampMin = "0.0"))
+	float ClimbEntryLeadTime = 0.15f;
+
+	// ... but never from farther than this (cm): a sprint jump doesn't grab from across the room. It also sizes how far the
+	// probe looks (GetClimbEntryProbeReach).
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float ClimbEntryMaxGap = 40.0f;
+
 	// THE POSE, from the AnimBP: a curve that is 1 on what the climb plays while it braces (the climb idle) and absent from
 	// everything else - its value in the final pose is then the climb branch's blend weight, whatever blends it in (a Blend
 	// Poses by Bool, a state machine). The limb IK arms once it reaches ClimbEntryIKPoseWeight. The idle's own stance curves
@@ -1843,23 +1926,29 @@ protected:
 	FName ClimbStrikeEndMarkerName = FName("StrikeEnd");
 
 	// --- Mantle (climb top-out) ---
-	// The ledge-height BAND below is the single authority for BOTH the gameplay gate and the probe's vertical reach:
-	// RefreshMantleProbe derives the overhead/down traces from it, so detection reach and the height policy can't
-	// drift apart (retuning the band moves the trigger window; there is no separate probe-height knob to keep in sync).
+	// The lip-height BAND below is the single authority for BOTH the gameplay gate and the probe's reach: the lip march
+	// (FindMantleLip) runs from just under its min to its max, so detection and the height policy can't drift apart.
 
-	// Ledge height (top of the ledge above the character's FEET) must be within [min, max] to allow a mantle.
-	// Min rejects trivial steps / surfaces at or below the feet; max rejects ledges too high to top out onto.
+	// The LIP's height up the wall (along the climb frame's up) from the feet must be within [min, max] to mantle - "the
+	// hands have reached the lip", the same reading on a wall and a slab. The lip is a sharp edge, or where a rounded top
+	// turns walkable (MantleMaxWalkableSlopeDegrees). Min rejects a lip already passed; max one still out of reach.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "cm"))
 	float MantleMinLedgeHeightFromFeet = 170.0f;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "cm"))
 	float MantleMaxLedgeHeightFromFeet = 220.0f;
 
-	// How far beyond the wall face (plus capsule radius) to search for the top surface.
+	// The lip march's step up the wall (FindMantleLip): (max - min) / step + 2 traces a tick while climbing, plus two
+	// bisections. Smaller finds a thin lip more surely; the bisections set the precision either way.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "cm", ClampMin = "2.0"))
+	float MantleLipMarchStep = 10.0f;
+
+	// How far inland of the lip (horizontally) the landing is searched. The lip probes reach this plus the walking capsule
+	// radius into the wall.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "cm"))
 	float MantleForwardReach = 55.0f;
 
-	// How far below the ledge to search for the landing surface.
+	// How far below the lip to search for the landing surface (a top that falls away inland).
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "cm"))
 	float MantleDownReach = 100.0f;
 	
@@ -1872,13 +1961,13 @@ protected:
 	float MantleEdgeUp = 10.0f;
 
 	// --- Precise lip scan (runs ONCE when the mantle commits, not per-frame) ---
-	// Perf<->precision: binary-search iterations that localize the lip height along the wall face. Each iteration
-	// halves the remaining error (band / 2^n), at one extra trace per lateral sample. Lower = cheaper/coarser.
+	// Perf<->precision: bisections after each column's lip march. Each halves the remaining error (MantleLipMarchStep / 2^n),
+	// at one extra trace per lateral sample. Lower = cheaper/coarser.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ClampMin = "1", ClampMax = "12"))
 	int32 MantleLipScanIterations = 6;
 
-	// Perf<->precision: lateral rays across the grab width; the lip is averaged over them (smooths a ragged/slanted
-	// lip and rejects a single stray hit). 1 = one centre ray (cheapest). Total scan = Iterations x LateralSamples traces.
+	// Perf<->precision: lateral columns across the grab width; the lip is averaged over them (smooths a ragged/slanted
+	// lip and rejects a single stray hit). 1 = one centre column (cheapest). Each column = a lip march + Iterations traces.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ClampMin = "1", ClampMax = "9"))
 	int32 MantleLipLateralSamples = 3;
 
@@ -1886,9 +1975,11 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float MantleLipScanHalfWidth = 20.0f;
 
-	// Min dot(landingNormal, up) for the top to count as walkable (cosine of the max landing slope).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float MantleMinWalkableDot = 0.7f;
+	// The steepest slope (from horizontal) that counts as WALKABLE - one threshold, shared on purpose: the mantle's landing
+	// and resting contact, the lip (where a rounded top turns walkable), and the climb's body rule (a frame this flat hands
+	// off to walking, IsClimbableLean). Code compares against its cosine, GetMantleWalkableDot().
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "89.0"))
+	float MantleMaxWalkableSlopeDegrees = 30.0f;
 
 	// Fit test: how high above the landing the capsule starts before sweeping straight down to find its rest. Must clear
 	// the walk surface's uphill slope rise within the capsule footprint (~CapR*tan(maxSlope)) so the sweep starts in free
@@ -2337,6 +2428,22 @@ protected:
 	float PendingClimbCapsuleShift = 0.0f;
 	bool bClimbCapsuleShiftPending = false;
 
+	// THE EASED ROOT OFFSET (AddClimbVisualEase): the mesh's in the capsule's local space (its relative transform = the base
+	// visual transform x this), the camera boom origin's in world space. Both ease to nothing (HandlePostFinalize).
+	FTransform ClimbMeshEase = FTransform::Identity;
+	FVector ClimbCameraEase = FVector::ZeroVector;
+	double ClimbVisualEaseLastTime = -1.0;
+	// The capsule's rotation and climb state at the last finalize: the orientation snap's "before".
+	FQuat ClimbEaseLastCapsuleQuat = FQuat::Identity;
+	bool bClimbEaseLastSustained = false;
+	bool bClimbEaseLastInClimbState = false;
+	bool bClimbEaseHasLast = false;
+	// The camera boom (the owner's spring arm, found in BeginPlay), its authored relative location, and whether it's off it now
+	// (put back once, when nothing is left to offset).
+	TWeakObjectPtr<USceneComponent> ClimbCameraBoom;
+	FVector ClimbCameraBoomBaseLocation = FVector::ZeroVector;
+	bool bClimbCameraBoomOffset = false;
+
 	// LogClimbShake's last tick.
 	bool bShakeLastValid = false;
 	FVector ShakeLastLocation = FVector::ZeroVector;
@@ -2445,6 +2552,11 @@ protected:
 
 	// --- Cached mantle-probe state (refreshed each pre-sim-tick while climbing) ---
 	bool bMantleLedgeAvailable = false;
+	// Why the lip in reach can or can't be mantled (RefreshMantleProbe's readout): the verdict last logged, and the one
+	// waiting to hold for a moment before it is (a reading hovering on a threshold would log every tick).
+	uint8 MantleProbeLastVerdict = 0;
+	uint8 MantleProbePendingVerdict = 0;
+	double MantleProbePendingSince = 0.0;
 	FTransform MantleLandingTransformCache = FTransform::Identity;   // "forward" warp target: the landing on top
 	FTransform MantleEdgeTransformCache = FTransform::Identity;      // "up" warp target: the lip/edge at the wall face
 
