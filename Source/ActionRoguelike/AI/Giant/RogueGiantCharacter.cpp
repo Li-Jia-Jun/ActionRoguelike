@@ -1,0 +1,131 @@
+// Fill out your copyright notice in the Description page of Project Settings.
+
+
+#include "AI/Giant/RogueGiantCharacter.h"
+#include "AI/Giant/RogueGiantAIController.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/CharacterMovementComponent.h"
+
+
+ARogueGiantCharacter::ARogueGiantCharacter()
+{
+	PrimaryActorTick.bCanEverTick = false;
+
+	AIControllerClass = ARogueGiantAIController::StaticClass();
+	AutoPossessAI = EAutoPossessAI::PlacedInWorldOrSpawned;
+
+	// The movement component turns the giant toward its travel direction; the controller's rotation must not.
+	bUseControllerRotationPitch = false;
+	bUseControllerRotationYaw = false;
+	bUseControllerRotationRoll = false;
+
+	// The capsule only stands the giant on the ground. It must not block or push the player (Pawn),
+	// and the player's camera boom must not collide with a 20 m invisible pill.
+	UCapsuleComponent* Capsule = GetCapsuleComponent();
+	Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+	Capsule->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+
+	USkeletalMeshComponent* MeshComp = GetMesh();
+	// Mannequin-skeleton meshes face +Y; the actor's forward is +X.
+	MeshComp->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+	// Never skip or interpolate an animation frame, and refresh bones even when off-screen:
+	// the climb pieces attached to the bones must move every frame, or a climber on them jitters/freezes.
+	// (ACharacter defaults to AlwaysTickPose, which stops refreshing bones when the mesh isn't rendered.)
+	MeshComp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	MeshComp->bEnableUpdateRateOptimizations = false;
+
+	UCharacterMovementComponent* MoveComp = GetCharacterMovement();
+	MoveComp->bOrientRotationToMovement = true;
+	MoveComp->bUseControllerDesiredRotation = false;
+	// Without this the movement component won't rotate the character while root motion plays,
+	// and the giant could only walk in a straight line.
+	MoveComp->bAllowPhysicsRotationDuringAnimRootMotion = true;
+
+	// Out-of-the-box back and forth: 40 m ahead of where it's placed, then back.
+	PatrolPoints = { FVector(4000.0f, 0.0f, 0.0f), FVector::ZeroVector };
+
+	ApplyGiantScale(/*bFromConstructor*/ true);
+}
+
+
+void ARogueGiantCharacter::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+
+	// Editor preview: see the scaled giant and its capsule while placing and tuning it.
+	ApplyGiantScale();
+}
+
+
+void ARogueGiantCharacter::PostInitializeComponents()
+{
+	// Before Super: ACharacter caches the mesh's relative offset in PostInitializeComponents
+	// (used for mesh smoothing), so the scaled offset must already be in place.
+	ApplyGiantScale();
+
+	Super::PostInitializeComponents();
+}
+
+
+void ARogueGiantCharacter::BeginPlay()
+{
+	Super::BeginPlay();
+
+	// The edit-widget points are local to the actor, so they'd travel with the giant. Freeze them in world space.
+	const FTransform StartTransform = GetActorTransform();
+	PatrolPointsWorld.Reset(PatrolPoints.Num());
+	for (const FVector& LocalPoint : PatrolPoints)
+	{
+		PatrolPointsWorld.Add(StartTransform.TransformPosition(LocalPoint));
+	}
+}
+
+
+float ARogueGiantCharacter::GetAnimRate() const
+{
+	if (AnimRateOverride > 0.0f)
+	{
+		return AnimRateOverride;
+	}
+
+	// Constant Froude number (v^2 / gL): stride grows with size L, speed with sqrt(L),
+	// so step frequency, i.e. playback rate, goes as 1/sqrt(L).
+	return 1.0f / FMath::Sqrt(FMath::Max(GiantScale, 0.1f));
+}
+
+
+void ARogueGiantCharacter::ApplyGiantScale(bool bFromConstructor)
+{
+	const float Scale = FMath::Max(GiantScale, 0.1f);
+	const float AnimRate = GetAnimRate();
+
+	const float HalfHeight = BaseCapsuleHalfHeight * Scale;
+	// A capsule's radius can't exceed its half height.
+	const float Radius = FMath::Min(BaseCapsuleRadius * Scale, HalfHeight);
+	if (bFromConstructor)
+	{
+		// SetCapsuleSize builds a body setup (NewObject), which isn't allowed inside a constructor.
+		GetCapsuleComponent()->InitCapsuleSize(Radius, HalfHeight);
+	}
+	else
+	{
+		GetCapsuleComponent()->SetCapsuleSize(Radius, HalfHeight, /*bUpdateOverlaps*/ false);
+	}
+
+	USkeletalMeshComponent* MeshComp = GetMesh();
+	MeshComp->SetRelativeScale3D(FVector(Scale));
+	// The mesh origin is at its feet; put the feet on the capsule bottom.
+	MeshComp->SetRelativeLocation(FVector(0.0f, 0.0f, -HalfHeight));
+	// Slows the whole AnimBP, and with it the root motion, since root motion is extracted from animation time.
+	MeshComp->GlobalAnimRateScale = AnimRate;
+
+	UCharacterMovementComponent* MoveComp = GetCharacterMovement();
+	MoveComp->MaxStepHeight = BaseMaxStepHeight * Scale;
+	MoveComp->RotationRate = FRotator(0.0f, TurnRateDegrees, 0.0f);
+	if (!bUseRootMotion)
+	{
+		// Fallback: match the in-place clip's stride by hand. Root motion ignores MaxWalkSpeed.
+		MoveComp->MaxWalkSpeed = InPlaceWalkSpeed * Scale * AnimRate;
+	}
+}

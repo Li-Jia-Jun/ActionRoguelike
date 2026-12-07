@@ -80,5 +80,6 @@ DerivedDataCache/*
 # VS plugin
 Plugins/VisualStudioTools
 
-# Maps
+# Purchased assets
 Content/SoStylized/*
+Content/GiantMountainTroll/*
