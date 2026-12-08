@@ -1,0 +1,175 @@
+// Fill out your copyright notice in the Description page of Project Settings.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DataAsset.h"
+#include "RogueClimbSurfaceData.generated.h"
+
+class USkeletalMesh;
+
+/** A bone the climb surface is skinned with: matched by name on the driving mesh at runtime. */
+USTRUCT()
+struct ACTIONROGUELIKE_API FRogueClimbSurfaceBone
+{
+	GENERATED_BODY()
+
+	UPROPERTY(VisibleAnywhere, Category = "Climb Surface")
+	FName Name;
+
+	/** The bone's bind pose in the source mesh's component space (the skin's inverse bind comes from this). */
+	UPROPERTY()
+	FTransform BindPose;
+};
+
+/**
+ * One body region: a group of triangles that queries cull together. A region is named by ONE bone (its "root"), but
+ * covers that bone's whole subtree, down to (not including) the next region root:
+ *  - Fold: every bone that isn't a region root belongs to its nearest ancestor that is. E.g. with the default list,
+ *    finger bones -> hand_l, lowerarm_twist_01_l -> lowerarm_l, spine_04/05, neck, clavicles -> spine_03.
+ *  - Triangle -> region: sum the three corners' skin weights per region (after the fold); the largest wins. An elbow
+ *    triangle weighted 60% forearm / 40% upper arm goes to lowerarm_l. Small stray patches then join the region
+ *    around them (MinIslandTriangles).
+ *  - Regions are for culling and naming only (the hit's BoneName). Skinning ignores them: every vertex still blends
+ *    its own real bones and weights (fingers, twist bones and all), so the elbow triangle follows both arm bones.
+ *  - Culling: a query tests a region's triangles only if it touches the region's box. The box is rebuilt from the
+ *    skinned vertices on every update, so it always contains them, joint-blend triangles included (a box fixed to the
+ *    region bone wouldn't: those triangles would slip out when the joint bends, and a probe would fall through).
+ * Why roots + fold rather than listing every bone per region: no bone can be forgotten or land in two regions, extra
+ * or added bones (helpers, IK, correctives) find a region by themselves, and 15 names cover a ~170-bone skeleton.
+ */
+USTRUCT()
+struct ACTIONROGUELIKE_API FRogueClimbSurfaceRegion
+{
+	GENERATED_BODY()
+
+	UPROPERTY(VisibleAnywhere, Category = "Climb Surface")
+	FName Bone;
+
+	UPROPERTY(VisibleAnywhere, Category = "Climb Surface")
+	int32 NumTriangles = 0;
+
+	/** Unique vertices of this region's triangles (a vertex on a region border is in both regions' lists). */
+	UPROPERTY(VisibleAnywhere, Category = "Climb Surface")
+	int32 NumVertices = 0;
+
+	/** Into Triangles: this region's triangles are [FirstTriangle, FirstTriangle + NumTriangles). */
+	UPROPERTY()
+	int32 FirstTriangle = 0;
+
+	/** Into RegionVertices. */
+	UPROPERTY()
+	int32 FirstVertex = 0;
+};
+
+/**
+ * A deforming climb surface, baked from a simplified skeletal mesh (e.g. a reduced copy of the creature's body):
+ * welded bind-pose vertices with their skin weights, triangles, and body regions. URogueClimbSurfaceComponent skins
+ * it every frame from the creature's own animated mesh, so it follows the skin across the joints (no rigid cracks).
+ *
+ * Bake runs in the editor (ActionRoguelikeEditor module). Re-bake after changing the mesh, the slots or the regions.
+ */
+UCLASS(BlueprintType)
+class ACTIONROGUELIKE_API URogueClimbSurfaceData : public UPrimaryDataAsset
+{
+	GENERATED_BODY()
+
+public:
+
+	// ---- Source ----
+
+	/** The climb mesh: a simplified body on the same skeleton (bone names) as the creature's animated mesh. */
+	UPROPERTY(EditAnywhere, Category = "Source")
+	TObjectPtr<USkeletalMesh> SourceMesh;
+
+	UPROPERTY(EditAnywhere, Category = "Source", meta = (ClampMin = "0"))
+	int32 SourceLOD = 0;
+
+	/** Material slots left out (eyes, teeth, hair...). The bake logs every slot with its triangle count. */
+	UPROPERTY(EditAnywhere, Category = "Source")
+	TArray<FName> ExcludedMaterialSlots;
+
+	// ---- Regions ----
+
+	/**
+	 * Region roots: one region per bone listed here (see FRogueClimbSurfaceRegion for the fold rule).
+	 * Every other bone folds into its nearest listed ancestor (fingers -> hand, twist bones -> their limb bone), so
+	 * list only where a region STARTS, top-down; each region ends where a listed descendant begins. To move a part
+	 * into its own region (e.g. the clavicles out of the upper torso), list that bone. Bones above every root (root,
+	 * IK bones) go to the top-most root. Empty = the UE5 mannequin default (GetDefaultRegionBones, 15 regions).
+	 * The bake log prints each region's triangle and vertex counts.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Regions")
+	TArray<FName> RegionBones;
+
+	/** A connected patch of triangles smaller than this joins the region around it (noisy weights). 0 = off. */
+	UPROPERTY(EditAnywhere, Category = "Regions", meta = (ClampMin = "0"))
+	int32 MinIslandTriangles = 30;
+
+	/** Reads SourceMesh and writes the baked arrays below. Save the asset afterwards. */
+	UFUNCTION(CallInEditor, Category = "Climb Surface")
+	void Bake();
+
+	// ---- Baked (summary) ----
+
+	UPROPERTY(VisibleAnywhere, Category = "Baked")
+	int32 NumVertices = 0;
+
+	UPROPERTY(VisibleAnywhere, Category = "Baked")
+	int32 NumTriangles = 0;
+
+	/** Most bone influences on one vertex. */
+	UPROPERTY(VisibleAnywhere, Category = "Baked")
+	int32 MaxInfluences = 0;
+
+	/** Triangles whose winding was flipped so their face normal points out of the body (agrees with the vertex normals). */
+	UPROPERTY(VisibleAnywhere, Category = "Baked")
+	int32 FlippedTriangles = 0;
+
+	UPROPERTY(VisibleAnywhere, Category = "Baked")
+	FString BakedFrom;
+
+	UPROPERTY(VisibleAnywhere, Category = "Baked")
+	TArray<FRogueClimbSurfaceRegion> Regions;
+
+	UPROPERTY(VisibleAnywhere, Category = "Baked")
+	TArray<FRogueClimbSurfaceBone> Bones;
+
+	// ---- Baked (bulk; hidden from the details panel, which would choke on tens of thousands of rows) ----
+
+	/** Welded vertices, bind pose, source component space, native size. */
+	UPROPERTY()
+	TArray<FVector3f> Positions;
+
+	/** Per vertex: its influences are [InfluenceStart[V], InfluenceStart[V + 1]). NumVertices + 1 entries. */
+	UPROPERTY()
+	TArray<int32> InfluenceStart;
+
+	/** Into Bones. */
+	UPROPERTY()
+	TArray<uint16> InfluenceBones;
+
+	/** Sum to 1 per vertex. */
+	UPROPERTY()
+	TArray<float> InfluenceWeights;
+
+	/** Vertex indices, wound so (B - A) x (C - A) points out of the body. Sorted by region. */
+	UPROPERTY()
+	TArray<FIntVector> Triangles;
+
+	/** Per region (see FRogueClimbSurfaceRegion::FirstVertex): the vertices its box is built from. */
+	UPROPERTY()
+	TArray<int32> RegionVertices;
+
+	bool IsBaked() const { return NumTriangles > 0 && Triangles.Num() == NumTriangles && Positions.Num() == NumVertices; }
+
+	/** RegionBones in effect: the list above, or the mannequin default when it's empty. */
+	TArray<FName> GetEffectiveRegionBones() const;
+
+	static TArray<FName> GetDefaultRegionBones();
+
+#if WITH_EDITOR
+	/** Set by the ActionRoguelikeEditor module at startup: the bake reads editor-only mesh data. */
+	static TFunction<void(URogueClimbSurfaceData&)> EditorBakeHandler;
+#endif
+};

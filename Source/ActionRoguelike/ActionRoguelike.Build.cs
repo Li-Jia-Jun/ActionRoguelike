@@ -17,6 +17,9 @@ public class ActionRoguelike : ModuleRules
 		// Climb limb IK: the custom Control Rig unit (FRigUnit_RogueClimbLimbIK) and the engine's two-bone solve it builds on.
 		PrivateDependencyModuleNames.AddRange(new string[] { "ControlRig", "RigVM", "AnimationCore" });
 
+		// Climb surfaces (skinned climb meshes on creatures): Chaos's per-triangle GJK sweep and overlap tests.
+		PrivateDependencyModuleNames.AddRange(new string[] { "Chaos", "ChaosCore", "PhysicsCore" });
+
 		// Uncomment if you are using Slate UI
 		// PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });
 		

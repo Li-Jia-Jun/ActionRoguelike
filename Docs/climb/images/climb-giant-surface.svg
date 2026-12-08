@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" viewBox="0 0 960 420" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif">
+<title>Climbing a giant: rigid per-bone pieces open a crack at a bent joint, a deforming climb mesh stays one surface, and a flat triangle across a curved limb sinks below the skin by about edge squared over eight times the radius</title>
+<defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.6"/></marker></defs>
+<rect x="0.5" y="0.5" width="959" height="419" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<line x1="320.0" y1="48.0" x2="320.0" y2="396.0" stroke="#d0d7de" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="640.0" y1="48.0" x2="640.0" y2="396.0" stroke="#d0d7de" stroke-width="1.2" stroke-linecap="round"/>
+<text x="20.0" y="32.0" fill="#1f2328" font-size="15" font-weight="600" text-anchor="start">Rigid per-bone pieces</text>
+<polygon points="34.0,176.0 150.0,176.0 150.0,244.0 34.0,244.0" fill="#f0f3f6" fill-opacity="1.0" stroke="#57606a" stroke-width="1.4" stroke-linejoin="round"/>
+<polygon points="122.1,190.5 191.0,92.2 246.7,131.2 177.9,229.5" fill="#f0f3f6" fill-opacity="0.85" stroke="#57606a" stroke-width="1.4" stroke-linejoin="round"/>
+<polygon points="150.0,210.0 150.0,244.0 177.9,229.5" fill="#ffebe9" fill-opacity="1.0" stroke="#cf222e" stroke-width="1.2" stroke-linejoin="round"/>
+<path d="M150.0 244.0 A34 34 0 0 0 177.9 229.5" fill="none" stroke="#0f9d8a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 3"/>
+<line x1="153.0" y1="256.0" x2="186.9" y2="237.5" stroke="#cf222e" stroke-width="1.2" stroke-linecap="round" marker-start="url(#arr)" marker-end="url(#arr)"/>
+<text x="172.0" y="278.0" fill="#cf222e" font-size="12" font-weight="700" text-anchor="start">crack</text>
+<circle cx="150.0" cy="210.0" r="3.5" fill="#1f2328"/>
+<text x="142.0" y="214.0" fill="#1f2328" font-size="11" font-weight="600" text-anchor="end">joint</text>
+<text x="40.0" y="166.0" fill="#57606a" font-size="11" font-weight="600" text-anchor="start">upper arm piece (bone A)</text>
+<text x="185.0" y="82.2" fill="#57606a" font-size="11" font-weight="600" text-anchor="middle">forearm piece (bone B)</text>
+<text x="20.0" y="316.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">Each piece moves with ONE bone. Bend the joint</text>
+<text x="20.0" y="332.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">and the seam's two copies split apart:</text>
+<text x="20.0" y="354.0" fill="#1f2328" font-size="13" font-weight="700" text-anchor="start">crack ≈ 2·r·sin(θ/2) × scale</text>
+<text x="20.0" y="376.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">6 cm elbow bent 60° at ×15 → 90 cm.</text>
+<text x="20.0" y="392.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">Measured on the troll: up to 3 m (torso).</text>
+<text x="20" y="408" font-size="11.5" xml:space="preserve"><tspan fill="#0f9d8a" font-weight="700">- -</tspan><tspan fill="#57606a"> the real (skinned) skin</tspan></text>
+<text x="340.0" y="32.0" fill="#1f2328" font-size="15" font-weight="600" text-anchor="start">Deforming climb mesh</text>
+<polygon points="354.0,176.0 452.3,176.0 511.0,92.2 566.7,131.2 497.9,229.5 495.3,232.7 492.4,235.6 489.2,238.1 485.7,240.2 482.0,241.8 478.1,243.0 474.1,243.8 470.0,244.0 354.0,244.0" fill="#f0f3f6" fill-opacity="1.0" stroke="#0f9d8a" stroke-width="1.6" stroke-linejoin="round"/>
+<line x1="354.0" y1="176.0" x2="354.0" y2="244.0" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="378.0" y1="176.0" x2="378.0" y2="244.0" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="402.0" y1="176.0" x2="402.0" y2="244.0" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="426.0" y1="176.0" x2="426.0" y2="244.0" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="450.0" y1="176.0" x2="450.0" y2="244.0" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="470.0" y2="244.0" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="474.1" y2="243.8" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="478.1" y2="243.0" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="482.0" y2="241.8" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="485.7" y2="240.2" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="489.2" y2="238.1" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="492.4" y2="235.6" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="495.3" y2="232.7" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="497.9" y2="229.5" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="455.9" y1="170.8" x2="511.6" y2="209.8" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="469.7" y1="151.2" x2="525.4" y2="190.2" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="483.4" y1="131.5" x2="539.1" y2="170.5" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="497.2" y1="111.9" x2="552.9" y2="150.9" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="511.0" y1="92.2" x2="566.7" y2="131.2" stroke="#8c959f" stroke-width="0.9" stroke-linecap="round"/>
+<line x1="354.0" y1="176.0" x2="378.0" y2="244.0" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="378.0" y1="176.0" x2="402.0" y2="244.0" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="402.0" y1="176.0" x2="426.0" y2="244.0" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="426.0" y1="176.0" x2="450.0" y2="244.0" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="450.0" y1="176.0" x2="470.0" y2="244.0" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="474.1" y2="243.8" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="478.1" y2="243.0" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="482.0" y2="241.8" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="485.7" y2="240.2" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="489.2" y2="238.1" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="492.4" y2="235.6" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="495.3" y2="232.7" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="497.9" y2="229.5" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="452.3" y1="176.0" x2="511.6" y2="209.8" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="455.9" y1="170.8" x2="525.4" y2="190.2" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="469.7" y1="151.2" x2="539.1" y2="170.5" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="483.4" y1="131.5" x2="552.9" y2="150.9" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<line x1="497.2" y1="111.9" x2="566.7" y2="131.2" stroke="#8c959f" stroke-width="0.7" stroke-linecap="round"/>
+<circle cx="470.0" cy="210.0" r="3.5" fill="#1f2328"/>
+<text x="354.0" y="270.0" fill="#0f9d8a" font-size="11" font-weight="600" text-anchor="start">one surface across the joint</text>
+<text x="340.0" y="316.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">A separate low-poly mesh, skinned every frame</text>
+<text x="340.0" y="332.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">with the same bones and weights as the skin.</text>
+<text x="340.0" y="354.0" fill="#1f2328" font-size="13" font-weight="700" text-anchor="start">Shadow of the Colossus: "deforming collision"</text>
+<text x="340.0" y="376.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">Our climb mesh: ~14k triangles, P95 2.2 cm</text>
+<text x="340.0" y="392.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">from the skin over the idle + walk clips.</text>
+<text x="660.0" y="32.0" fill="#1f2328" font-size="15" font-weight="600" text-anchor="start">Why it can't be coarse</text>
+<circle cx="800.0" cy="240.0" r="112" fill="#f0f3f6" stroke="#8c959f" stroke-width="1" stroke-dasharray="3 3"/>
+<path d="M725.1 156.8 A112 112 0 0 1 874.9 156.8" fill="none" stroke="#0f9d8a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<line x1="725.1" y1="156.8" x2="874.9" y2="156.8" stroke="#2f7fd6" stroke-width="2.4" stroke-linecap="round"/>
+<circle cx="725.1" cy="156.8" r="3" fill="#2f7fd6"/>
+<circle cx="874.9" cy="156.8" r="3" fill="#2f7fd6"/>
+<line x1="800.0" y1="130.0" x2="800.0" y2="154.8" stroke="#cf222e" stroke-width="1.3" stroke-linecap="round" marker-start="url(#arr)" marker-end="url(#arr)"/>
+<text x="808.0" y="146.4" fill="#cf222e" font-size="13" font-weight="700" text-anchor="start">s</text>
+<text x="800.0" y="174.8" fill="#2f7fd6" font-size="11.5" font-weight="600" text-anchor="middle">e  (one triangle's edge)</text>
+<line x1="800.0" y1="240.0" x2="897.0" y2="296.0" stroke="#57606a" stroke-width="1.1" stroke-linecap="round" marker-start="url(#arr)" marker-end="url(#arr)"/>
+<text x="852.0" y="256.0" fill="#57606a" font-size="12" font-weight="700" text-anchor="start">R</text>
+<circle cx="800.0" cy="240.0" r="2.5" fill="#57606a"/>
+<text x="706.0" y="94.0" fill="#8c959f" font-size="11" font-weight="600" text-anchor="start">limb cross-section</text>
+<text x="660.0" y="354.0" fill="#1f2328" font-size="13" font-weight="700" text-anchor="start">gap  s ≈ e² / (8R)</text>
+<text x="660.0" y="376.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">Forearm at ×15: R ≈ 75 cm.</text>
+<text x="660.0" y="392.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">e = 30 cm (~14k tris) → 1.5 cm</text>
+<text x="660.0" y="408.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">e = 1.1 m (~1k tris) → 20 cm</text>
+</svg>

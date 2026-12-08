@@ -6,6 +6,8 @@
 #include "GameFramework/Character.h"
 #include "RogueGiantCharacter.generated.h"
 
+class URogueClimbSurfaceComponent;
+
 /**
  * A climbable giant: a normal-sized character mesh scaled up, walking a patrol driven by
  * ARogueGiantAIController (the brain) and URogueGiantAnimInstance (Idle <-> Walk).
@@ -18,9 +20,10 @@
  *  - Only the MESH is scaled; the actor stays at scale 1. Movement settings such as step height are
  *    world units, and Mover's moving-base maths ignores scale.
  *  - The mesh never skips an animation frame (no URO) and refreshes bones even off-screen, so
- *    anything attached to its bones (the climb pieces) moves every frame.
- *  - The capsule ignores Pawn and Camera: it only exists to stand the giant on the ground, and must
- *    not shove the player or pop their camera.
+ *    the climb surface skinned from its pose (ClimbSurface) moves every frame.
+ *  - The capsule ignores Pawn, Camera and Climb: it only exists to stand the giant on the ground, and must
+ *    not shove the player, pop their camera, or be grabbed. The render mesh's physics bodies ignore Camera
+ *    and Climb too (see ApplyClimbCollisionRules).
  *
  * Not derived from ARogueAICharacter on purpose: that class turns URO on through the significance
  * manager, which would make the bones (and a climber on them) step at a reduced rate.
@@ -128,6 +131,17 @@ protected:
 	 * The mesh's relative location and scale are driven from here; set them through these properties, not on the mesh.
 	 */
 	void ApplyGiantScale(bool bFromConstructor = false);
+
+	/**
+	 * The capsule and the render mesh's physics bodies ignore Camera and Climb (the capsule also ignores Pawn).
+	 * Run in the constructor and again at BeginPlay, so a collision preset set in the Blueprint can't undo it.
+	 * The climb mesh is what climbers grab, and what should keep the camera out of the body.
+	 */
+	void ApplyClimbCollisionRules();
+
+	/** What climbers grab: a baked climb mesh skinned from this mesh's pose. Set its Surface Data in the Blueprint. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Giant")
+	TObjectPtr<URogueClimbSurfaceComponent> ClimbSurface;
 
 	UPROPERTY(Transient)
 	TArray<FVector> PatrolPointsWorld;

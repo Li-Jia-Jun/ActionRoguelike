@@ -20,6 +20,11 @@ public class ActionRoguelikeEditor : ModuleRules
 			"ActionRoguelike",        // runtime metadata class URogueClimbContactMetaData
 			"AnimationModifiers",     // UAnimationModifier base class (editor-only)
 			"AnimationBlueprintLibrary", // UAnimPoseExtensions / FAnimPose (component-space pose sampling)
+			// Climb shell baker: writes static mesh assets from a skeletal mesh's skin.
+			"MeshDescription",
+			"StaticMeshDescription",
+			"AssetRegistry",
+			"PhysicsCore",
 		});
 	}
 }

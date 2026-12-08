@@ -3,6 +3,8 @@
 
 #include "AI/Giant/RogueGiantCharacter.h"
 #include "AI/Giant/RogueGiantAIController.h"
+#include "AI/Giant/RogueClimbSurfaceComponent.h"
+#include "RogueGameTypes.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -20,17 +22,15 @@ ARogueGiantCharacter::ARogueGiantCharacter()
 	bUseControllerRotationYaw = false;
 	bUseControllerRotationRoll = false;
 
-	// The capsule only stands the giant on the ground. It must not block or push the player (Pawn),
-	// and the player's camera boom must not collide with a 20 m invisible pill.
-	UCapsuleComponent* Capsule = GetCapsuleComponent();
-	Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
-	Capsule->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	ApplyClimbCollisionRules();
+
+	ClimbSurface = CreateDefaultSubobject<URogueClimbSurfaceComponent>(TEXT("ClimbSurface"));
 
 	USkeletalMeshComponent* MeshComp = GetMesh();
 	// Mannequin-skeleton meshes face +Y; the actor's forward is +X.
 	MeshComp->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
 	// Never skip or interpolate an animation frame, and refresh bones even when off-screen:
-	// the climb pieces attached to the bones must move every frame, or a climber on them jitters/freezes.
+	// the climb surface is skinned from this pose every frame, or a climber on it jitters/freezes.
 	// (ACharacter defaults to AlwaysTickPose, which stops refreshing bones when the mesh isn't rendered.)
 	MeshComp->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
 	MeshComp->bEnableUpdateRateOptimizations = false;
@@ -72,6 +72,9 @@ void ARogueGiantCharacter::BeginPlay()
 {
 	Super::BeginPlay();
 
+	// Again here: a collision preset picked in the Blueprint (or on the placed giant) would override the constructor's.
+	ApplyClimbCollisionRules();
+
 	// The edit-widget points are local to the actor, so they'd travel with the giant. Freeze them in world space.
 	const FTransform StartTransform = GetActorTransform();
 	PatrolPointsWorld.Reset(PatrolPoints.Num());
@@ -79,6 +82,27 @@ void ARogueGiantCharacter::BeginPlay()
 	{
 		PatrolPointsWorld.Add(StartTransform.TransformPosition(LocalPoint));
 	}
+}
+
+
+void ARogueGiantCharacter::ApplyClimbCollisionRules()
+{
+	// A climber lives INSIDE both of these: the capsule (radius ~7 m at scale 15) and the physics asset's
+	// bodies, which float off the skin. A query that starts inside a blocking body hits at distance zero:
+	//  - Camera: the player's boom probe would collapse the camera onto the player.
+	//  - Climb: the climb probes would grab the pill instead of the skin (ClimbSurface is the surface).
+	// The capsule still blocks WorldStatic: that is how it stands on floors (its response to the floor's
+	// object type), which is why climbing has its own channel rather than reusing WorldStatic.
+	UCapsuleComponent* Capsule = GetCapsuleComponent();
+	// It only stands the giant on the ground; it must not block or push the player either.
+	Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+	Capsule->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	Capsule->SetCollisionResponseToChannel(CLIMB_CHANNEL, ECR_Ignore);
+
+	// The physics asset keeps answering every other channel (weapon and projectile hits).
+	USkeletalMeshComponent* MeshComp = GetMesh();
+	MeshComp->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	MeshComp->SetCollisionResponseToChannel(CLIMB_CHANNEL, ECR_Ignore);
 }
 
 
