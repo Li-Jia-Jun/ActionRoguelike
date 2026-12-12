@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif">
+<title>A region tree on a strip of eight triangles. Left top: the bake splits the triangles at the median in the bind pose into nested boxes, root 0, inner nodes 1 and 4, leaves 2, 3, 5 and 6. Left bottom: the same tree when the joint in the middle bends; every box is recomputed from the skinned corners, and the leaves at the joint grow. Right: the nodes stored flat with parents before children, the first child being the next node and the second child stored as an index, and the refit walking the array backwards so both children are done before their parent; with the giant numbers for the upper torso region.</title>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#57606a"/></marker><marker id="ahp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8250df"/></marker></defs>
+<rect x="0.5" y="0.5" width="959" height="539" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<line x1="470" y1="20" x2="470" y2="520" stroke="#d0d7de" stroke-width="1.2"/>
+<line x1="20" y1="222" x2="450" y2="222" stroke="#d0d7de" stroke-width="1.0" stroke-dasharray="4 4"/>
+<text x="20.0" y="32.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">1. Bake, bind pose: split at the median</text>
+<text x="20.0" y="50.0" fill="#57606a" font-size="11.5" font-weight="normal" text-anchor="start">Leaves of up to 2 triangles here, to fit (4 in the bake).</text>
+<polygon points="60.0,92.0 80.0,154.0 140.0,92.0" fill="#fff1e5" stroke="#d1680f" stroke-width="0.9" stroke-linejoin="round"/>
+<polygon points="80.0,154.0 160.0,154.0 140.0,92.0" fill="#fff1e5" stroke="#d1680f" stroke-width="0.9" stroke-linejoin="round"/>
+<polygon points="140.0,92.0 160.0,154.0 220.0,92.0" fill="#fff1e5" stroke="#d1680f" stroke-width="0.9" stroke-linejoin="round"/>
+<polygon points="160.0,154.0 240.0,154.0 220.0,92.0" fill="#fff1e5" stroke="#d1680f" stroke-width="0.9" stroke-linejoin="round"/>
+<polygon points="220.0,92.0 240.0,154.0 300.0,92.0" fill="#fff1e5" stroke="#d1680f" stroke-width="0.9" stroke-linejoin="round"/>
+<polygon points="240.0,154.0 320.0,154.0 300.0,92.0" fill="#fff1e5" stroke="#d1680f" stroke-width="0.9" stroke-linejoin="round"/>
+<polygon points="300.0,92.0 320.0,154.0 380.0,92.0" fill="#fff1e5" stroke="#d1680f" stroke-width="0.9" stroke-linejoin="round"/>
+<polygon points="320.0,154.0 400.0,154.0 380.0,92.0" fill="#fff1e5" stroke="#d1680f" stroke-width="0.9" stroke-linejoin="round"/>
+<rect x="44.0" y="76.0" width="372.0" height="94.0" rx="2" fill="none" stroke="#8c959f" stroke-width="1.3" stroke-dasharray="5 4"/>
+<rect x="51.0" y="83.0" width="198.0" height="80.0" rx="2" fill="none" stroke="#2f7fd6" stroke-width="1.5"/>
+<rect x="211.0" y="83.0" width="198.0" height="80.0" rx="2" fill="none" stroke="#2f7fd6" stroke-width="1.5"/>
+<rect x="57.0" y="89.0" width="106.0" height="68.0" rx="2" fill="none" stroke="#0f9d8a" stroke-width="1.6"/>
+<rect x="137.0" y="89.0" width="106.0" height="68.0" rx="2" fill="none" stroke="#0f9d8a" stroke-width="1.6"/>
+<rect x="217.0" y="89.0" width="106.0" height="68.0" rx="2" fill="none" stroke="#0f9d8a" stroke-width="1.6"/>
+<rect x="297.0" y="89.0" width="106.0" height="68.0" rx="2" fill="none" stroke="#0f9d8a" stroke-width="1.6"/>
+<circle cx="46.0" cy="78.0" r="8" fill="#ffffff" stroke="#57606a" stroke-width="1.4"/>
+<text x="46.0" y="82.0" fill="#57606a" font-size="10" font-weight="600" text-anchor="middle">0</text>
+<circle cx="63.0" cy="83.0" r="8" fill="#ffffff" stroke="#2f7fd6" stroke-width="1.4"/>
+<text x="63.0" y="87.0" fill="#2f7fd6" font-size="10" font-weight="600" text-anchor="middle">1</text>
+<circle cx="397.0" cy="83.0" r="8" fill="#ffffff" stroke="#2f7fd6" stroke-width="1.4"/>
+<text x="397.0" y="87.0" fill="#2f7fd6" font-size="10" font-weight="600" text-anchor="middle">4</text>
+<circle cx="110.0" cy="157.0" r="8" fill="#ffffff" stroke="#0f9d8a" stroke-width="1.4"/>
+<text x="110.0" y="161.0" fill="#0f9d8a" font-size="10" font-weight="600" text-anchor="middle">2</text>
+<circle cx="190.0" cy="157.0" r="8" fill="#ffffff" stroke="#0f9d8a" stroke-width="1.4"/>
+<text x="190.0" y="161.0" fill="#0f9d8a" font-size="10" font-weight="600" text-anchor="middle">3</text>
+<circle cx="270.0" cy="157.0" r="8" fill="#ffffff" stroke="#0f9d8a" stroke-width="1.4"/>
+<text x="270.0" y="161.0" fill="#0f9d8a" font-size="10" font-weight="600" text-anchor="middle">5</text>
+<circle cx="350.0" cy="157.0" r="8" fill="#ffffff" stroke="#0f9d8a" stroke-width="1.4"/>
+<text x="350.0" y="161.0" fill="#0f9d8a" font-size="10" font-weight="600" text-anchor="middle">6</text>
+<text x="20.0" y="248.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">2. Same tree, the joint bent: every box refit</text>
+<text x="20.0" y="266.0" fill="#57606a" font-size="11.5" font-weight="normal" text-anchor="start">Shape unchanged; boxes from the skinned corners. The joint leaves grow.</text>
+<polygon points="60.0,300.0 80.0,362.0 140.0,300.0" fill="#fff1e5" stroke="#d1680f" stroke-width="0.9" stroke-linejoin="round"/>
+<polygon points="80.0,362.0 160.0,362.0 140.0,300.0" fill="#fff1e5" stroke="#d1680f" stroke-width="0.9" stroke-linejoin="round"/>
+<polygon points="140.0,300.0 160.0,362.0 229.5,298.4" fill="#fff1e5" stroke="#d1680f" stroke-width="0.9" stroke-linejoin="round"/>
+<polygon points="160.0,362.0 230.5,363.6 229.5,298.4" fill="#fff1e5" stroke="#d1680f" stroke-width="0.9" stroke-linejoin="round"/>
+<polygon points="229.5,298.4 230.5,363.6 305.4,344.4" fill="#fff1e5" stroke="#d1680f" stroke-width="0.9" stroke-linejoin="round"/>
+<polygon points="230.5,363.6 287.3,407.0 305.4,344.4" fill="#fff1e5" stroke="#d1680f" stroke-width="0.9" stroke-linejoin="round"/>
+<polygon points="305.4,344.4 287.3,407.0 371.7,389.2" fill="#fff1e5" stroke="#d1680f" stroke-width="0.9" stroke-linejoin="round"/>
+<polygon points="287.3,407.0 353.6,451.8 371.7,389.2" fill="#fff1e5" stroke="#d1680f" stroke-width="0.9" stroke-linejoin="round"/>
+<rect x="44.0" y="282.4" width="343.7" height="185.3" rx="2" fill="none" stroke="#8c959f" stroke-width="1.3" stroke-dasharray="5 4"/>
+<rect x="51.0" y="289.4" width="188.5" height="83.1" rx="2" fill="none" stroke="#2f7fd6" stroke-width="1.5"/>
+<rect x="220.5" y="289.4" width="160.2" height="171.3" rx="2" fill="none" stroke="#2f7fd6" stroke-width="1.5"/>
+<rect x="57.0" y="297.0" width="106.0" height="68.0" rx="2" fill="none" stroke="#0f9d8a" stroke-width="1.6"/>
+<rect x="137.0" y="295.4" width="96.5" height="71.1" rx="2" fill="none" stroke="#0f9d8a" stroke-width="1.6"/>
+<rect x="226.5" y="295.4" width="81.9" height="114.6" rx="2" fill="none" stroke="#0f9d8a" stroke-width="1.6"/>
+<rect x="284.3" y="341.4" width="90.4" height="113.3" rx="2" fill="none" stroke="#0f9d8a" stroke-width="1.6"/>
+<circle cx="46.0" cy="284.4" r="8" fill="#ffffff" stroke="#57606a" stroke-width="1.4"/>
+<text x="46.0" y="288.4" fill="#57606a" font-size="10" font-weight="600" text-anchor="middle">0</text>
+<circle cx="63.0" cy="289.4" r="8" fill="#ffffff" stroke="#2f7fd6" stroke-width="1.4"/>
+<text x="63.0" y="293.4" fill="#2f7fd6" font-size="10" font-weight="600" text-anchor="middle">1</text>
+<circle cx="368.7" cy="289.4" r="8" fill="#ffffff" stroke="#2f7fd6" stroke-width="1.4"/>
+<text x="368.7" y="293.4" fill="#2f7fd6" font-size="10" font-weight="600" text-anchor="middle">4</text>
+<circle cx="110.0" cy="365.0" r="8" fill="#ffffff" stroke="#0f9d8a" stroke-width="1.4"/>
+<text x="110.0" y="369.0" fill="#0f9d8a" font-size="10" font-weight="600" text-anchor="middle">2</text>
+<circle cx="185.2" cy="366.6" r="8" fill="#ffffff" stroke="#0f9d8a" stroke-width="1.4"/>
+<text x="185.2" y="370.6" fill="#0f9d8a" font-size="10" font-weight="600" text-anchor="middle">3</text>
+<circle cx="267.4" cy="410.0" r="8" fill="#ffffff" stroke="#0f9d8a" stroke-width="1.4"/>
+<text x="267.4" y="414.0" fill="#0f9d8a" font-size="10" font-weight="600" text-anchor="middle">5</text>
+<circle cx="329.5" cy="454.8" r="8" fill="#ffffff" stroke="#0f9d8a" stroke-width="1.4"/>
+<text x="329.5" y="458.8" fill="#0f9d8a" font-size="10" font-weight="600" text-anchor="middle">6</text>
+<rect x="20.0" y="508.0" width="14.0" height="12.0" rx="2" fill="none" stroke="#8c959f" stroke-width="1.3" stroke-dasharray="5 4"/>
+<text x="40.0" y="518.0" fill="#57606a" font-size="11" font-weight="normal" text-anchor="start">root = region box</text>
+<rect x="160.0" y="508.0" width="14.0" height="12.0" rx="2" fill="none" stroke="#2f7fd6" stroke-width="1.5"/>
+<text x="180.0" y="518.0" fill="#57606a" font-size="11" font-weight="normal" text-anchor="start">inner node</text>
+<rect x="262.0" y="508.0" width="14.0" height="12.0" rx="2" fill="none" stroke="#0f9d8a" stroke-width="1.6"/>
+<text x="282.0" y="518.0" fill="#57606a" font-size="11" font-weight="normal" text-anchor="start">leaf: its triangles</text>
+<text x="490.0" y="32.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">3. Stored flat, parents before children</text>
+<text x="490.0" y="50.0" fill="#57606a" font-size="11.5" font-weight="normal" text-anchor="start">An inner node's first child is the next node; its second child is at Index.</text>
+<text x="490.0" y="67.0" fill="#57606a" font-size="11.5" font-weight="normal" text-anchor="start">8 bytes a node. No boxes: the runtime refits them.</text>
+<rect x="494.0" y="150.0" width="56.0" height="56.0" rx="4" fill="#ffffff" stroke="#57606a" stroke-width="1.5"/>
+<text x="522.0" y="168.0" fill="#57606a" font-size="15" font-weight="700" text-anchor="middle">0</text>
+<text x="522.0" y="184.0" fill="#57606a" font-size="10.5" font-weight="normal" text-anchor="middle">inner</text>
+<text x="522.0" y="199.0" fill="#1f2328" font-size="10.5" font-weight="600" text-anchor="middle">Index 4</text>
+<rect x="556.0" y="150.0" width="56.0" height="56.0" rx="4" fill="#ffffff" stroke="#2f7fd6" stroke-width="1.5"/>
+<text x="584.0" y="168.0" fill="#2f7fd6" font-size="15" font-weight="700" text-anchor="middle">1</text>
+<text x="584.0" y="184.0" fill="#57606a" font-size="10.5" font-weight="normal" text-anchor="middle">inner</text>
+<text x="584.0" y="199.0" fill="#1f2328" font-size="10.5" font-weight="600" text-anchor="middle">Index 3</text>
+<rect x="618.0" y="150.0" width="56.0" height="56.0" rx="4" fill="#ffffff" stroke="#0f9d8a" stroke-width="1.5"/>
+<text x="646.0" y="168.0" fill="#0f9d8a" font-size="15" font-weight="700" text-anchor="middle">2</text>
+<text x="646.0" y="184.0" fill="#57606a" font-size="10.5" font-weight="normal" text-anchor="middle">leaf</text>
+<text x="646.0" y="199.0" fill="#1f2328" font-size="10.5" font-weight="600" text-anchor="middle">t0-1</text>
+<rect x="680.0" y="150.0" width="56.0" height="56.0" rx="4" fill="#ffffff" stroke="#0f9d8a" stroke-width="1.5"/>
+<text x="708.0" y="168.0" fill="#0f9d8a" font-size="15" font-weight="700" text-anchor="middle">3</text>
+<text x="708.0" y="184.0" fill="#57606a" font-size="10.5" font-weight="normal" text-anchor="middle">leaf</text>
+<text x="708.0" y="199.0" fill="#1f2328" font-size="10.5" font-weight="600" text-anchor="middle">t2-3</text>
+<rect x="742.0" y="150.0" width="56.0" height="56.0" rx="4" fill="#ffffff" stroke="#2f7fd6" stroke-width="1.5"/>
+<text x="770.0" y="168.0" fill="#2f7fd6" font-size="15" font-weight="700" text-anchor="middle">4</text>
+<text x="770.0" y="184.0" fill="#57606a" font-size="10.5" font-weight="normal" text-anchor="middle">inner</text>
+<text x="770.0" y="199.0" fill="#1f2328" font-size="10.5" font-weight="600" text-anchor="middle">Index 6</text>
+<rect x="804.0" y="150.0" width="56.0" height="56.0" rx="4" fill="#ffffff" stroke="#0f9d8a" stroke-width="1.5"/>
+<text x="832.0" y="168.0" fill="#0f9d8a" font-size="15" font-weight="700" text-anchor="middle">5</text>
+<text x="832.0" y="184.0" fill="#57606a" font-size="10.5" font-weight="normal" text-anchor="middle">leaf</text>
+<text x="832.0" y="199.0" fill="#1f2328" font-size="10.5" font-weight="600" text-anchor="middle">t4-5</text>
+<rect x="866.0" y="150.0" width="56.0" height="56.0" rx="4" fill="#ffffff" stroke="#0f9d8a" stroke-width="1.5"/>
+<text x="894.0" y="168.0" fill="#0f9d8a" font-size="15" font-weight="700" text-anchor="middle">6</text>
+<text x="894.0" y="184.0" fill="#57606a" font-size="10.5" font-weight="normal" text-anchor="middle">leaf</text>
+<text x="894.0" y="199.0" fill="#1f2328" font-size="10.5" font-weight="600" text-anchor="middle">t6-7</text>
+<path d="M522.0,150.0 C522.0,124.0 584.0,124.0 584.0,148.0" fill="none" stroke="#57606a" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M522.0,150.0 C522.0,80.0 770.0,80.0 770.0,148.0" fill="none" stroke="#57606a" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M584.0,150.0 C584.0,110.0 708.0,110.0 708.0,148.0" fill="none" stroke="#8c959f" stroke-width="1.4" marker-end="url(#ah)"/>
+<path d="M770.0,150.0 C770.0,110.0 894.0,110.0 894.0,148.0" fill="none" stroke="#8c959f" stroke-width="1.4" marker-end="url(#ah)"/>
+<line x1="894.0" y1="230.0" x2="522.0" y2="230.0" stroke="#8250df" stroke-width="2" marker-end="url(#ahp)"/>
+<text x="708.0" y="248.0" fill="#8250df" font-size="11" font-weight="600" text-anchor="middle">Refit: walk 6 → 0, the first time a query enters the region after a re-skin</text>
+<text x="494.0" y="274.0" fill="#1f2328" font-size="11.5" font-weight="normal" text-anchor="start">• Leaf (6, 5, 3, 2): min / max of its triangles' skinned corners.</text>
+<text x="494.0" y="293.0" fill="#1f2328" font-size="11.5" font-weight="normal" text-anchor="start">• Inner (4, 1, 0): union of its two children, both already done.</text>
+<text x="494.0" y="312.0" fill="#1f2328" font-size="11.5" font-weight="normal" text-anchor="start">• The root's box = the region box, so entry needs no refit.</text>
+<text x="494.0" y="341.0" fill="#1f2328" font-size="12" font-weight="600" text-anchor="start">Giant, upper torso (spine_03): 1,256 triangles</text>
+<text x="494.0" y="360.0" fill="#57606a" font-size="11.5" font-weight="normal" text-anchor="start">975 nodes, 488 leaves (2-4 triangles each), 9 levels deep</text>
+<text x="494.0" y="378.0" fill="#57606a" font-size="11.5" font-weight="normal" text-anchor="start">Refit: 3,768 corner reads + 487 unions, est. ~5 µs, once a frame</text>
+<text x="494.0" y="396.0" fill="#57606a" font-size="11.5" font-weight="normal" text-anchor="start">A trace: ~20-40 box tests + ~6-12 triangles, est. ~0.3-0.5 µs</text>
+<text x="494.0" y="414.0" fill="#57606a" font-size="11.5" font-weight="normal" text-anchor="start">   (brute force: all 1,256 triangles, ~12 µs)</text>
+</svg>

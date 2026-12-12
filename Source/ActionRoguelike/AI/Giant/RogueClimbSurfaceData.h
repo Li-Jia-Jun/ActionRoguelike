@@ -60,6 +60,74 @@ struct ACTIONROGUELIKE_API FRogueClimbSurfaceRegion
 	/** Into RegionVertices. */
 	UPROPERTY()
 	int32 FirstVertex = 0;
+
+	/** This region's tree: Nodes[FirstNode, FirstNode + NumNodes), the root first. 0 = baked before trees (brute force). */
+	UPROPERTY(VisibleAnywhere, Category = "Climb Surface")
+	int32 NumNodes = 0;
+
+	/** Levels from the root to the deepest leaf (a lone leaf = 1). */
+	UPROPERTY(VisibleAnywhere, Category = "Climb Surface")
+	int32 TreeDepth = 0;
+
+	UPROPERTY()
+	int32 FirstNode = 0;
+
+	/** Into BoneBoxes: this region's [FirstBoneBox, FirstBoneBox + NumBoneBoxes). 0 = baked before them (skin every region). */
+	UPROPERTY()
+	int32 FirstBoneBox = 0;
+
+	UPROPERTY()
+	int32 NumBoneBoxes = 0;
+};
+
+/**
+ * Per region and per bone weighted to any of its vertices: the box around those vertices in that bone's bind space.
+ * It bounds the region without skinning it. A skinned vertex is a weighted average (weights summing to 1) of where
+ * each of its bones alone would put it, so it lies inside the hull of those positions; each of them lies inside its
+ * bone's box moved by the bone's current pose. So the union of a region's bone boxes, each moved by its bone, contains
+ * every skinned vertex of the region: looser than the skinned box, but a handful of box transforms instead of hundreds
+ * of vertices. Queries test it first and skin the region only if they reach it.
+ */
+USTRUCT()
+struct ACTIONROGUELIKE_API FRogueClimbSurfaceBoneBox
+{
+	GENERATED_BODY()
+
+	/** Into Bones. */
+	UPROPERTY()
+	int32 Bone = 0;
+
+	/** In the bone's bind space, native size. */
+	UPROPERTY()
+	FVector3f Min = FVector3f::ZeroVector;
+
+	UPROPERTY()
+	FVector3f Max = FVector3f::ZeroVector;
+};
+
+/**
+ * One node of a region's tree (a bounding volume hierarchy over the region's triangles). The tree is built once, at
+ * bake time, in the bind pose; only its boxes change at runtime, rebuilt from the skinned corners (a refit), so they
+ * aren't stored here.
+ *  - Flat, parents before children (depth first): an inner node's first child is the next node, its second child is
+ *    at Index. Walking a region's nodes backwards therefore finishes both children before their parent (the refit).
+ *  - A leaf (NumTriangles > 0) holds Triangles[Index, Index + NumTriangles): the bake reorders each region's
+ *    triangles so every leaf's are contiguous.
+ */
+USTRUCT()
+struct ACTIONROGUELIKE_API FRogueClimbSurfaceNode
+{
+	GENERATED_BODY()
+
+	/** Inner node: its second child (into Nodes). Leaf: its first triangle (into Triangles). */
+	UPROPERTY()
+	int32 Index = 0;
+
+	/** 0 = inner node. */
+	UPROPERTY()
+	int32 NumTriangles = 0;
+
+	bool IsLeaf() const { return NumTriangles > 0; }
 };
 
 /**
@@ -106,6 +174,19 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Regions", meta = (ClampMin = "0"))
 	int32 MinIslandTriangles = 30;
 
+	// ---- Trees ----
+
+	/**
+	 * Most triangles in one leaf of a region's tree. The bake halves a region at the median until a part holds this many
+	 * or fewer, so leaves end up ~60% full (2-4 triangles at 4).
+	 * Why 4: a ray-triangle test costs 2-3x a ray-box test, so a deeper tree that trades triangle tests for box tests is
+	 * slightly cheaper, and 4 matches a later 4-wide SIMD triangle test. The curve is flat: 8 or 16 cost only
+	 * hundredths of a millisecond more over a frame's ~230 traces; 32-64 start to show. Refit time barely changes
+	 * (it reads every corner whatever the leaf size).
+	 */
+	UPROPERTY(EditAnywhere, Category = "Trees", meta = (ClampMin = "1", ClampMax = "64"))
+	int32 MaxLeafTriangles = 4;
+
 	/** Reads SourceMesh and writes the baked arrays below. Save the asset afterwards. */
 	UFUNCTION(CallInEditor, Category = "Climb Surface")
 	void Bake();
@@ -125,6 +206,10 @@ public:
 	/** Triangles whose winding was flipped so their face normal points out of the body (agrees with the vertex normals). */
 	UPROPERTY(VisibleAnywhere, Category = "Baked")
 	int32 FlippedTriangles = 0;
+
+	/** Tree nodes over all regions (0 = baked before trees: queries test every triangle of a region). */
+	UPROPERTY(VisibleAnywhere, Category = "Baked")
+	int32 NumNodes = 0;
 
 	UPROPERTY(VisibleAnywhere, Category = "Baked")
 	FString BakedFrom;
@@ -153,9 +238,17 @@ public:
 	UPROPERTY()
 	TArray<float> InfluenceWeights;
 
-	/** Vertex indices, wound so (B - A) x (C - A) points out of the body. Sorted by region. */
+	/** Vertex indices, wound so (B - A) x (C - A) points out of the body. Sorted by region, then by tree leaf. */
 	UPROPERTY()
 	TArray<FIntVector> Triangles;
+
+	/** Every region's tree, one after another (see FRogueClimbSurfaceRegion::FirstNode). */
+	UPROPERTY()
+	TArray<FRogueClimbSurfaceNode> Nodes;
+
+	/** Every region's bone boxes, one after another (see FRogueClimbSurfaceRegion::FirstBoneBox). */
+	UPROPERTY()
+	TArray<FRogueClimbSurfaceBoneBox> BoneBoxes;
 
 	/** Per region (see FRogueClimbSurfaceRegion::FirstVertex): the vertices its box is built from. */
 	UPROPERTY()

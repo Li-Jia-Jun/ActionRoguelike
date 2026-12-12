@@ -5,7 +5,7 @@ The goal is to climb a **walking giant**, Shadow of the Colossus style: the Gian
 - **Rigid per-bone pieces crack at every bent joint**, by `≈ 2·r·sin(θ/2) × scale`. We measured cracks of up to 3 m (at ×16).
 - **A flat triangle sinks below a curved limb** by `≈ e² / (8R)`. So the climb surface has to be a **deforming mesh** with enough triangles to follow the curves: ~14–16k, which stays within ~2 cm (P95) of the skin.
 
-At that size, the engine's per-poly collision costs **22.5 ms per giant per frame** (measured), so we skin and query the mesh ourselves: **1.5–6.2 ms** per frame for all of a climber's queries, the giant's skinning included, depending on where on the body (measured; brute force inside each body region so far). This doc records that approach and how we got there, with the measurements. Part of the [Climbing docs](README.md).
+At that size, the engine's per-poly collision costs **22.5 ms per giant per frame** (measured), so we skin and query the mesh ourselves: **0.3–0.8 ms** per frame for all of a climber's queries, the giant's skinning included, anywhere on the body (measured, with a tree per body region and only the regions reached skinned; 1.5–6.2 ms with brute force inside each region). This doc records that approach and how we got there, with the measurements. Part of the [Climbing docs](README.md).
 
 ![Three panels. Rigid per-bone pieces: an upper-arm piece and a forearm piece meet at a bent joint, and a red wedge-shaped crack opens on the outer side where the real skin (dashed) curves around; crack ≈ 2·r·sin(θ/2) × scale. Deforming climb mesh: the same bend drawn as one triangulated surface wrapping around the joint. Why it can't be coarse: a limb cross-section with one triangle edge e as a chord under the skin arc, the gap s between them; s ≈ e²/(8R), forearm at ×15 R ≈ 75 cm, e = 30 cm gives 1.5 cm, e = 1.1 m gives 20 cm.](images/climb-giant-surface.svg)
 
@@ -18,7 +18,9 @@ At that size, the engine's per-poly collision costs **22.5 ms per giant per fram
 | Rigid per-bone pieces | Measured and **rejected** |
 | Per-poly climb mesh (engine) | Tested: the feel works, **too slow** (22.5 ms) |
 | Own skinned collision (climb surface) + climb query wrapper | Built, measured in PIE: **1.5 ms** (legs) to **6.2 ms** (shoulder, diagonal moves) for all climb queries (per-poly's update alone was 22.5 ms) |
-| Query speed-ups | Proposals written (see Making the queries cheaper), **to decide**: brute-force line traces are 62–88% of the cost |
+| Per-region trees (BVH, proposal B) | Built, measured in PIE: **0.4 ms** (straight moves) to **0.7 ms** (diagonal) for all climb queries, shoulder included (was up to 6.2 ms) |
+| Skin only the regions reached (proposal G) | Built, measured in PIE: skin **0.15 → 0.01 ms** on a leg; all climb queries **0.3 ms** (straight) to **0.6 ms** (diagonal) on the legs, **0.7–0.8 ms** at the shoulder |
+| Other query speed-ups | Not needed: E would save ~0.01 ms (see Per-region trees → Measured) |
 | Base-relative climbing (a walking giant) | Not started; climb a standing giant until then |
 
 ## The giant
@@ -165,18 +167,24 @@ Keep what per-poly proved (a deforming surface feels right) and drop what made i
   - give each triangle to a **body region**: the region bone that carries most of its weight, after folding every other bone into its nearest listed ancestor (fingers → hand, twist bones → their limb). Default: 15 regions (pelvis, upper torso, head, and per side upper arm, lower arm, hand, thigh, calf, foot).
 - **Runtime** (`URogueClimbSurfaceComponent`, on the giant as `ClimbSurface`):
   - skins from the giant mesh's final component-space bone transforms (linear blend, like the render skin), into world space;
-  - **lazily:** only when a query arrives and the mesh has a new pose (the component ticks after the mesh) or has moved. A giant nobody climbs costs nothing;
-  - rebuilds each **region's box from its skinned vertices** on every update. That's free (skinning touches every vertex anyway), and it always contains the region's triangles, joint-blend triangles included. A box fixed to a bone would let those triangles slip out when the joint bends, and a probe would fall through.
+  - **lazily, twice:** when a query arrives and the mesh has a new pose (the component ticks after the mesh) or has moved, it refreshes the bone transforms and each region's **loose box** (from the bones, see [Skinning only the regions reached](#skinning-only-the-regions-reached)); a region is **skinned only when a query reaches its loose box**, once per pose. A giant nobody climbs costs nothing, and a region nobody reaches isn't skinned;
+  - builds a skinned **region's exact box from its skinned vertices**. That's free (skinning touches those vertices anyway), and it always contains the region's triangles, joint-blend triangles included. A box fixed to a bone would let those triangles slip out when the joint bends, and a probe would fall through.
 - **Queries** (`RogueClimbQuery`, used by all 16 climb queries):
   - the physics world on `Climb`, then the climb surfaces near the query (a world subsystem lists them; each surface's first check is the giant mesh's bounds), nearest hit wins;
-  - regions whose box the query misses are skipped; inside a region, every triangle is tested (**brute force for now**);
+  - regions whose box the query misses are skipped; inside a region, the query walks the region's **tree** down to the few leaves it touches and tests only their triangles (see [Per-region trees](#per-region-trees-bvh));
   - line traces: ray–triangle (Möller–Trumbore), outside faces only;
   - sphere and capsule sweeps, capsule overlaps: Chaos's own per-triangle GJK (`GJKRaycast2`, `GJKIntersectionSimd` on a `FTriangleRegister`), the same calls Chaos's triangle mesh makes, behind cheap box, facing and plane rejects. So hits look like Chaos hits: `Time`, `ImpactNormal` = the face, `bStartPenetrating` with depth and push-out normal;
   - a hit's `Component` is the giant's mesh, `BoneName` its region, `FaceIndex` its triangle.
-- **Stat counters from day one** (`stat RogueClimbSurface`): skin time and vertices, queries by type, regions tested, triangles visited and fully tested, and the physics world's share of the climb queries.
-- **A per-region BVH** (built at bake, refit per frame, never rebuilt) slots in behind "test this region's triangles" if the counters show the brute force costs too much. My estimate: the surface map alone fires ~126 short line traces per climbing tick (7 × 9 cells × ~2), so ~0.6–2.5 ms brute force vs ~0.1 ms with a tree. To be measured.
+- **Stat counters from day one** (`stat RogueClimbSurface`): pose, skin and refit time, regions skinned and vertices skinned, regions refit, queries by type, regions tested, tree boxes tested and leaves visited, triangles visited and fully tested, and the physics world's share of the climb queries.
 - **Limits** (the same as any triangle mesh): a query that starts fully inside the body touches no triangle and finds nothing; boxes aren't supported (the climb code uses lines, spheres and capsules).
-- **Debug:** `game.climbing.DebugClimbSurface 1` draws the region boxes (with their triangle counts) and every triangle a query hits (yellow = line, cyan = sweep, red = overlapped); `2` adds the whole mesh.
+- **Debug:** `game.climbing.DebugClimbSurface 1` draws:
+  - **the regions the climb queries entered** since the last frame: bold boxes drawn over the giant, labelled `<bone>: <queries> queries, <triangles tested> tris (of <the region's triangles>)`. That's the per-region version of `stat RogueClimbSurface`, so you can see which region a move pays for;
+  - the other regions as thin grey boxes with their triangle counts: their **loose** boxes, what a query tests before skinning the region;
+  - every triangle a query hits (yellow = line, cyan = sweep, red = overlapped).
+
+  `2` adds the whole mesh; `3` adds, instead, the tree's leaf boxes in the regions the queries entered (tight where the region moves rigidly, stretched at a bending joint).
+- **`game.climbing.ClimbSurfaceBvh`:** `1` = the trees (default), `0` = brute force, `2` = both, with a warning on any difference.
+- **`game.climbing.ClimbSurfaceSkinAll`:** `0` = skin a region only when a query reaches it (default), `1` = skin every region on every update, as before (for comparison).
 
 ### Measured
 One standing giant, one climber on it, PIE in the development editor (AI logging on), `stat RogueClimbSurface`. First on a leg (the cheap case):
@@ -210,7 +218,7 @@ Climb queries: total                 6.17 ms   246 queries a frame (230 line tra
 ```
 
 - **By body part, diagonal moves** (observed in PIE): arms and legs 1–2 ms, torso 2–3 ms, shoulder up to 6 ms.
-- **Why the shoulder:** its traces land in the upper-torso region, the biggest one (spine_03 takes in spine_04/05, the neck and both clavicles), and often in the upper arm's too. Each trace tests ~2,430 triangles there, vs ~550 on the leg.
+- **Why the shoulder:** its traces average ~2,430 triangles, vs ~550 on the leg. The upper torso (spine_03, which takes in spine_04/05, the neck and both clavicles) is 1,256 triangles and the upper arm 414, so many shoulder traces must also enter a bigger region's box, most likely the head's (5,192 triangles, teeth and eyes included) where it reaches over the shoulders. `game.climbing.DebugClimbSurface 1` shows which. (An earlier version of this doc called the upper torso the biggest region; it isn't.)
 - **Why diagonal moves:** they need a bigger surface map, so more cells and more traces (230 vs 185).
 - **The cost per triangle didn't change** (9.2 vs 9.7 ns): the whole difference is how many triangles each trace sees. A trace is ~1 m long and crosses a handful of triangles, but brute force tests the whole region. That's exactly what a tree removes: a per-region BVH would test ~log₂(2,430) ≈ 11 levels of boxes plus a few triangles, so an estimated ~0.3–0.5 µs per trace, ~0.1 ms for all of them.
 - **Everything runs on the game thread, in order,** inside the climber's movement tick: no task system, no ParallelFor. Cutting the work (a tree) comes before spreading it over cores.
@@ -223,18 +231,19 @@ The climb queries cost about `traces × triangles per trace × ~10 ns`. At the s
 | Option | Cuts | Shoulder (line traces now 5.4 ms) | Code | Catch |
 |---|---|---|---|---|
 | **A. Finer regions** | triangles per trace | maybe 2–3× | none: Region Bones + re-bake | boxes overlap at joints; depends on how the torso splits |
-| **B. Per-region BVH** | triangles per trace | ~0.1–0.2 ms | bake a tree, refit, three traversals | boxes loosen where joints stretch triangles |
+| **B. Per-region BVH** (**built**) | triangles per trace | ~0.1–0.2 ms | bake a tree, refit, three traversals | boxes loosen where joints stretch triangles |
 | **C. Gather the map's patch** | triangles per trace (map only) | ~0.3 ms | a query scope + the map's box | only the map's traces; mostly redundant with B |
 | **D. Ray packets** | per-triangle setup and loads | ~1.5–2× | a batch call for the map | small on its own; little left after B |
 | **E. SIMD float triangle test** | ns per triangle | ~3–4× | 4-wide Möller–Trumbore on float copies | more code to keep exact at triangle edges |
 | **F. Task system** | wall time, not work | up to ~4–8× wall time | the map runs its traces in a ParallelFor | same CPU total; restructures the map's march |
+| **G. Skin only the regions entered** (**built**) | skinning, not tracing | none on the traces; skin 0.15 → ~0.04 ms | per-bone bind boxes at bake, a two-step region test | looser first-step boxes; only worth it after B |
 
 **A. Finer regions (no code).** List more bones in **Region Bones**: split `spine_03` into `spine_03`, `spine_04`, `spine_05`, `neck_01`, `clavicle_l` and `clavicle_r`, and re-bake.
 - Smaller regions have tighter boxes, so a shoulder trace tests a clavicle region and a spine region instead of the whole upper torso.
 - Box tests are nearly free (~10 ns each), so more regions cost almost nothing.
 - The limit: a trace near a joint touches every region whose box reaches it, and regions still grow with the mesh. It's a cheap experiment that shows how much B has left to win.
 
-**B. Per-region BVH (recommended).** A tree of boxes inside each region, so a trace visits ~log₂(triangles) boxes and tests one leaf's triangles.
+**B. Per-region BVH (built: see [Per-region trees](#per-region-trees-bvh)).** A tree of boxes inside each region, so a trace visits ~log₂(triangles) boxes and tests one leaf's triangles.
 - **Bake:** per region, split the triangles at the median of their centroids along the longest axis until a leaf holds ≤ 4. Store the nodes as one flat array, parents before children, and reorder the region's triangles so each leaf's are contiguous. Built in the bind pose, once.
 - **Refit every frame, never rebuild:** after skinning, each leaf's box = its triangles' skinned corners, then each parent = its two children, walking the array backwards. The triangles never change, so the tree stays valid. Rebuilding is what cost per-poly ~16 ms; a refit is one pass, est. ~0.05 ms for ~16k triangles. The region box becomes the tree's root box.
 - **Traverse:** rays with a stack, nearest child first, skipping boxes that start beyond the best hit so far; sweeps against boxes grown by the shape; overlaps box against box. The triangle tests stay the same (Möller–Trumbore, Chaos GJK).
@@ -258,11 +267,116 @@ The climb queries cost about `traces × triangles per trace × ~10 ns`. At the s
 - It needs the map to collect its traces first and run them together, which restructures its march.
 - It spreads the work instead of removing it, and it competes with other work for the cores. Do it last, if at all. Skinning (0.15 ms) isn't worth threading.
 
-**Suggested order:** A (free, and it measures the problem) → B (the structural fix, every query) → E if the numbers still ask → F last. C and D only make sense without B.
+**G. Skin only the regions the queries enter** (built: see [Skinning only the regions reached](#skinning-only-the-regions-reached)). Before it, the first query of a frame skinned all 8,336 welded vertices (0.15 ms), including regions nothing touches. (A giant no climber is near skins nothing: the subsystem's coarse check uses the mesh's own bounds.)
+- **The catch:** the region boxes come from the skinned vertices, and that's how a query picks its regions. To skip a region, its box has to come from somewhere else.
+- **A box from the bones:** a skinned vertex is a weighted average of where each of its bones alone would put it, so it stays inside the hull of those positions. At bake, per region and per bone that influences it, store a box around the region's vertices in that bone's bind space. Per frame, move each box by its bone and merge them: a guaranteed, looser region box for a handful of box transforms instead of ~550 vertices.
+- **Two steps per query:** test the loose box; on the first entry in a frame, skin that region (and refit its tree, with B) and build its exact box, then go on as now. Vertices on a region border get skinned twice, which is harmless.
+- **What it saves:** a move enters maybe 2–4 of the 15 regions, so ~70–80% of the skinning, about 0.1 ms. After B, the skin was 22% of the total.
+
+**Suggested order:** B (the structural fix, every query) is built and measured: 0.4–0.7 ms. After it, E would save ~0.01 ms (the triangle tests are ~0.015 ms in all), so it's off the list; G (~0.1 ms) was the biggest giant-side item left, and is built and measured (0.13 ms saved on a leg). F last, if ever. With trees, A (finer regions) barely matters for the traces; C and D only made sense without B.
+
+### Per-region trees (BVH)
+Brute force costs `Q × N × ~10 ns` per region per frame, where `Q` is the queries that enter the region and `N` its triangles: every query tests every triangle. A tree is built once, at bake time, and refit once per frame: `N × (a box update, ~1–3 ns) + Q × (~30 box tests + a few triangles)`. So `Q × N` becomes `Q + N`. At the shoulder: 230 × ~2,430 ray–triangle tests (5.4 ms) become one refit plus ~30 boxes and ~8 triangles per trace, an estimated ~0.1 ms.
+
+![A region tree on a strip of eight triangles. Left top: the bake splits the triangles at the median in the bind pose into nested boxes: root 0, inner nodes 1 and 4, leaves 2, 3, 5 and 6. Left bottom: the same tree with the joint in the middle bent; every box is recomputed from the skinned corners, and the leaves at the joint grow. Right: the nodes stored flat, parents before children, the first child being the next node and the second child stored as an index; the refit walks the array backwards, so both children are done before their parent; with the numbers for the giant's upper torso.](images/climb-surface-bvh.svg)
+
+- **Bake** (editor, in the bind pose), worked through for the upper torso (spine_03, 1,256 triangles, 705 vertices):
+  - one node holds all 1,256 triangles; sort them by centre along the longest axis of the centres' box, and halve: 628 | 628;
+  - repeat on each half: 628 → 314 → 157 → 78/79 → 39 → 19/20 → 9/10 → 4/5 → 2/3, and stop at **4 triangles or fewer** (a leaf);
+  - result: 975 nodes, 488 leaves (232 of 2 triangles, 232 of 3, 24 of 4), 9 levels. Whole giant: 11,177 nodes, 5,596 leaves; the head is deepest (11). The bake log prints every region's nodes and depth.
+- **Stored flat, parents before children** (`URogueClimbSurfaceData::Nodes`): an inner node's first child is the next node, and it stores where its second child is; a leaf stores where its triangles start and how many. 8 bytes a node (~87 KB). The bake reorders each region's triangles so a leaf's are contiguous. No boxes are stored: they only mean something in the current pose.
+- **Refit, lazily** (runtime): the first query to enter a region after a re-skin rebuilds that region's boxes, walking its nodes **backwards** (children always come after their parent):
+  - a leaf: min / max of its triangles' skinned corners (padded by 0.01 cm, so a ray grazing a triangle in a box face can't round its way out);
+  - an inner node: the union of its two children.
+  - spine_03: 1,256 × 3 = 3,768 corner reads + 487 unions, est. ~5 µs. All 15 regions would be 48,261 reads + 5,581 unions, est. ~0.05 ms; a frame usually enters 2–4.
+  - Deciding entry needs no refit: the region box skinning builds is exactly the tree's root box. Regions nothing enters are never refit.
+- **Refit, not rebuild.** Per-poly collision rebuilt its tree every frame (sort the triangles, allocate the nodes): most of its ~16 ms. A refit keeps the tree's shape and recomputes only the boxes, one cheap pass. It's the same trade as skinning: one pass over a region's corners per frame, so that every query can skip most of its triangles.
+- **Why `Q × N` becomes `Q + N`:** brute force touches every triangle once per query; the refit touches every triangle once per frame, and the ~230 queries share it. Per triangle, a refit is also cheaper than a ray test: a min / max of three corners against cross products, a division and branches.
+- **Walking the tree:**
+  - line traces: at each node, test both children's boxes and go into the nearer one the ray crosses, keeping the other for later; at a leaf, test its 2–4 triangles; once there's a hit, skip any kept box the ray only enters beyond it;
+  - sweeps: the same, against boxes grown by the shape's extent (as the region test already did);
+  - overlaps: box against box, stopping at the first overlapping triangle;
+  - the triangle tests are unchanged (Möller–Trumbore, Chaos GJK).
+- **When the giant bends:** the tree's shape comes from the bind pose, but every box comes from the actual corners at every refit, so a query can never miss a triangle because of it. Triangles stretched across a joint make their leaf boxes (and the parents') bigger, so a trace goes down more branches: slower, never wrong. `game.climbing.DebugClimbSurface 3` draws the leaf boxes.
+- **Checked:** a port of the bake, the refit and the ray walk, run against brute force on a deformed 3,200-triangle test mesh: 2,000 rays, 0 differences, ~38 box tests and ~10 triangle tests per ray (brute force: 3,200). In PIE, `game.climbing.ClimbSurfaceBvh 2` runs both and warns on any difference.
+
+**Leaf size: why 4** (`Max Leaf Triangles` on the data asset). Estimated for one spine_03 trace, with a ray–box test at ~4 ns, a ray–triangle test at ~10 ns (measured 9.7), 2–3 leaves reached per trace, and leaves ~60% full (halving never divides evenly):
+
+| Max per leaf | Depth | Avg per leaf | Box tests | Triangle tests | Per trace | × 230 traces |
+|---:|---:|---:|---:|---:|---:|---:|
+| **4** | 9 | 2.6 | ~26 | ~8 | ~0.18 µs | ~0.04 ms |
+| 8 | 8 | 4.9 | ~24 | ~15 | ~0.24 µs | ~0.06 ms |
+| 16 | 7 | 9.8 | ~20 | ~25 | ~0.33 µs | ~0.08 ms |
+| 32 | 6 | 19.6 | ~16 | ~39 | ~0.46 µs | ~0.11 ms |
+| 64 | 5 | 39 | ~14 | ~79 | ~0.84 µs | ~0.19 ms |
+| no tree | 0 | 1,256 | 0 | 1,256 | ~12.6 µs | ~2.9 ms |
+
+- **The curve is flat.** Doubling the leaf size removes one level (~2 box tests, ~8 ns) but doubles the triangles in each leaf reached (~25–100 ns). From 4 to 16 the whole frame moves by ~0.03 ms; only from ~32 up do the triangle tests take over. The big win is having a tree at all.
+- **Why 4:** a triangle test costs 2–3× a box test, so the cheapest tree trades triangle tests for box tests (CPU ray tracers land on ~1–4 triangles per leaf for this reason); 4 matches a 4-wide SIMD triangle test (E); and sweeps want small leaves even more, since every triangle a sweep keeps goes to Chaos GJK.
+- **Why not 1:** two more levels and ~2.5× the nodes, to save a couple of triangle tests per trace.
+- **Refit and memory barely care:** the corner reads (3,768 for spine_03) are the same at any leaf size; only the unions shrink (487 at 4, 127 at 16).
+- Every trace also pays ~1.6 µs for its physics-world query, so even 64 per leaf would cost less than that.
+
+**Measured** (same setup as above: one standing giant, PIE, AI logging on). Observed anywhere on the body, the shoulder included: **~0.4 ms** for straight moves, **~0.7 ms** diagonal, and no more spikes at the shoulder (was 6.17 ms there). The screenshot is a diagonal climb on a leg:
+
+![stat RogueClimbSurface in PIE with the region trees, diagonal climb on a leg: Climb queries total 0.69 ms over 246 calls, Surface line traces 0.33 ms inclusive / 0.17 ms exclusive over 226 calls, physics world 0.27 ms, skin 0.15 ms, sweeps 0.04 ms over 20 calls, refit 0.01 ms over 2 calls; counters: 5,576 tree boxes tested, 1,552 triangles visited, 1,439 fully tested, 444 tree leaves visited, 336 regions tested, 2 regions refit, 8,336 vertices skinned](images/giant-climb-surface-stat-bvh.webp)
+
+```
+Climb queries: total                 0.69 ms   246 queries a frame (226 line traces, 20 sweeps)
+├─ physics world                     0.27 ms   the level on Climb             ≈ 1.1 µs / query
+├─ surface line traces               0.17 ms   the tree walk                  ≈ 0.75 µs / trace (brute force: ≈ 5 µs on a leg)
+├─ surface skin                      0.15 ms   8,336 vertices, once a frame
+├─ surface sweeps                    0.04 ms   20 sweeps
+├─ surface refit                     0.01 ms   2 regions refit
+└─ the wrapper itself                0.05 ms
+```
+
+- **Per query** (246): ~1.4 regions, **~23 box tests, ~1.8 leaves, ~6 triangles** (brute force: ~550 triangles per trace on a leg, ~2,430 at the shoulder). The estimates were 20–40 box tests and 6–12 triangles.
+- **Refit:** 2 regions a frame, ~5 µs each, as estimated.
+- **A trace costs ~0.75 µs,** more than the ~0.2–0.5 µs estimated for the walk alone: the rest is fixed per-query cost (the 15 region boxes, the stat counters themselves, filling the hit).
+- **Where the time is now:** the physics world (39%), the skin (22%), the tree walks (25%). The triangle tests themselves are ~0.015 ms (1,439 × ~10 ns), so a SIMD triangle test (E) would save ~0.01 ms: not worth it. Skinning only the regions entered (G) would save ~0.1 ms (measured: 0.13 ms on a leg, see below). The physics world's share is the surface map's trace count against the level, not the giant.
+
+### Skinning only the regions reached
+After the trees, skinning was 0.15 of 0.7 ms (22%), and most of it went into regions no query touched. A region's box used to come from its skinned vertices, so the box needed the skin. Instead, each region gets a **loose box from its bones**: if bone `i` moves bind-pose point `v` to `Mᵢ·v`, a skinned vertex is `Σ wᵢ·Mᵢ·v` with `Σ wᵢ = 1`, a point inside the hull of its `Mᵢ·v`. So each bone's box, moved by the bone, bounds every vertex it touches, and their union bounds the region. Queries test that first and skin a region only when they reach it.
+
+![A forearm region around the elbow. Left, bind pose: one box per bone weighted to the region, in that bone's space: the forearm bone's box over the forearm vertices, the upper arm bone's box over the elbow vertices it still weights. Right, the arm bent: each bone box moved by its bone and the box around it, merged into the loose box; the exact box from the skinned vertices sits inside it. A query that misses the loose box skips the region without skinning it.](images/climb-surface-loose-box.svg)
+
+- **Bake:** per region and per bone weighted to any of its vertices, the box around those vertices in that bone's bind space (`URogueClimbSurfaceData::BoneBoxes`, padded by 0.01 cm). The log prints each region's count.
+- **Every update** (a new pose, or the giant moved): the bone transforms, then each region's loose box: each bone box moved by its bone (`center → M·center`, `extent → |M|·extent`), merged, plus 1 cm for float rounding in the weights. That's a few hundred box transforms, not 8,336 vertices.
+- **Per query, per region:** the loose box (a miss skips the region, unskinned) → skin the region if not yet this pose, building its exact box → the exact box → the tree (refit on first entry) → the triangles.
+- **A vertex on a region border** belongs to both regions and gets skinned by each: harmless, same result.
+- **Looser, never wrong:** the loose box is guaranteed to contain the region; it's bigger than the exact box (a bone box rotated by the pose has a bigger box), so a query sometimes skins a region and then misses its exact box. That costs one region's skin, never a missed hit.
+- **Why a 1 cm margin is enough:** the margin covers rounding, not motion.
+  - **No motion to cover:** every update rebuilds all the loose boxes from the current bones, and a region is skinned when a query first reaches it, with that same update's matrices. A region nothing reaches keeps old positions, but nothing reads them until it's skinned again.
+  - **The biggest rounding term is the weights:** the bake normalizes them in float, so with up to 8 influences they sum to 1 only within ~5e-7. A skinned vertex then sits that fraction of its distance from the world origin away from the hull: 0.05 cm at 1 km, 0.5 cm at 10 km, 1 cm at ~18 km (worst case; ~100 km typically).
+  - **The rest is far smaller:** the bone boxes stored in float (~1e-4 cm) are inside the bake's 0.01 padding (0.15 cm at ×15); the double maths is ~1e-10 cm.
+  - So 1 cm is safe anywhere a giant will stand. If one ever stands tens of km from the origin: renormalize the weights in double at BeginPlay (one multiply per vertex), and the hull guarantee holds to double precision anywhere.
+- **Expected:** a diagonal climb on a leg reaches the thigh, calf and foot (244 + 168 + 696 = 1,108 vertices, ~0.02 ms instead of 0.15); at the shoulder, the upper torso, upper arm and maybe the head (705 + 236 + 2,913 = 3,854, ~0.07 ms). The head is the expensive one to reach.
+- **Stats:** `Surface: pose` (bones + loose boxes), `Surface: skin` (one call per region skinned), `regions skinned`, `vertices skinned`. `game.climbing.ClimbSurfaceSkinAll 1` skins everything on every update, as before, to compare. A surface baked before the bone boxes skins everything (the component warns once).
+- **Debug:** with `game.climbing.DebugClimbSurface 1`, the thin grey boxes are now the loose boxes.
+
+**Measured** (same setup: one standing giant, PIE, AI logging on, re-baked). On the legs, **~0.3 ms** for straight moves (was 0.4) and **~0.6 ms** diagonal (was 0.7); at the shoulder, **~0.7–0.8 ms**. The screenshot is a diagonal climb on a leg:
+
+![stat RogueClimbSurface in PIE with region-lazy skinning, diagonal climb on a leg: Climb queries total 0.59 ms over 248 calls, physics world 0.29 ms, Surface line traces 0.21 ms inclusive / 0.18 ms exclusive over 228 calls, sweeps 0.04 ms over 19 calls, skin 0.01 ms over 2 calls, pose (bones + loose boxes) 0.01 ms once, refit 0.01 ms over 2 calls; counters: 5,885 tree boxes tested, 1,999 triangles visited, 1,818 fully tested, 415 vertices skinned, 595 tree leaves visited, 358 regions tested, 2 regions skinned, 2 regions refit](images/giant-climb-surface-stat-region-skin.webp)
+
+```
+Climb queries: total                 0.59 ms   248 queries a frame (228 line traces, 19 sweeps)
+├─ physics world                     0.29 ms   the level on Climb             ≈ 1.2 µs / query
+├─ surface line traces               0.18 ms   the tree walk                  ≈ 0.8 µs / trace
+├─ surface sweeps                    0.04 ms   19 sweeps
+├─ surface skin                      0.01 ms   2 regions, 415 vertices (all regions: 8,336, 0.15 ms)
+├─ surface pose                      0.01 ms   the bones + 15 loose boxes, once a frame
+├─ surface refit                     0.01 ms   2 regions refit
+└─ the wrapper itself                0.05 ms
+```
+
+- **The skin went from 0.15 to 0.01 ms,** plus 0.01 ms for the pose. The climb reached the right thigh and calf (244 + 171 = 415 vertices, 5% of the mesh); the loose boxes kept the other 13 regions unskinned. The ~0.13 ms saved is the whole difference: the tree walk (0.18 ms exclusive, was 0.17) and the refit are unchanged.
+- **Less saved at the shoulder:** the regions reached there are bigger (the upper torso 705 vertices, the head 2,913), est. ~0.07 ms of skin.
+- **Where the time is now:** the physics world is half of it (0.29 ms), then the tree walks (0.18 ms). Everything the giant itself costs per frame (pose, skin, refit) is ~0.03 ms. What's left to cut is the surface map's trace count against the level, not the giant.
 
 ### Setup
 1. Content Browser → Miscellaneous → Data Asset → `RogueClimbSurfaceData`. Set **Source Mesh** (the climb mesh, e.g. `SKM_Giant_Simplified`), **Source LOD**, **Excluded Material Slots** (the eyes). Leave **Region Bones** empty for the default 15.
-2. Click **Bake**, read the log (slots, regions with their triangle counts), and save the asset.
+2. Click **Bake**, read the log (slots, regions with their triangle counts, tree nodes and depth, bone boxes), and save the asset. **Max Leaf Triangles** (default 4) sets the trees' leaf size. An asset baked before the trees or the bone boxes still works (brute force, or skinning every region); the component warns once until it's re-baked.
 3. In `BP_Giant`, select **ClimbSurface** and set its **Surface Data**.
 4. Remove the per-poly test mesh from `BP_Giant` (or turn off its per-poly collision and set it to ignore `Climb`). Otherwise the physics world still answers for it, and it still costs ~22 ms.
 
@@ -272,7 +386,7 @@ The climb queries cost about `traces × triangles per trace × ~10 ns`. At the s
   - Mover's `FRelativeBaseInfo` supports a bone name; the limb pins and warp targets are world-space today.
   - The climber must tick after the giant: `AddTickDependency(GiantMesh, Before, SimulateMovement)`.
 - The capsule-fit and push-out checks don't see the giant (they're on the Pawn channel).
-- **Pick the query speed-ups** (see Making the queries cheaper): the shoulder spends 5.4 of 6.2 ms in brute-force line traces.
+- Query cost is no longer a blocker (0.3–0.8 ms measured). Left, if it's ever needed: fewer surface-map traces (the physics world's 0.29 ms, now half the total).
 - Parked, not counted on: a ~10k-triangle climb mesh at ×20. It would cut the brute force by ~40% but widen the gap (est. P95 ~4 cm); re-measure with Compare Meshes at Report Scale 20 if it comes back.
 - Holds as triangle + barycentric coordinates (`FaceIndex` is already in the hit), for base-relative climbing.
 

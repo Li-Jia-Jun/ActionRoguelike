@@ -17,60 +17,225 @@
 DEFINE_LOG_CATEGORY_STATIC(LogRogueClimbSurface, Log, All);
 
 
+DECLARE_CYCLE_STAT(TEXT("Surface: pose (bones + loose boxes)"), STAT_ClimbSurfacePose, STATGROUP_RogueClimbSurface);
 DECLARE_CYCLE_STAT(TEXT("Surface: skin"), STAT_ClimbSurfaceSkin, STATGROUP_RogueClimbSurface);
 DECLARE_CYCLE_STAT(TEXT("Surface: line traces"), STAT_ClimbSurfaceLineTrace, STATGROUP_RogueClimbSurface);
 DECLARE_CYCLE_STAT(TEXT("Surface: sweeps"), STAT_ClimbSurfaceSweep, STATGROUP_RogueClimbSurface);
 DECLARE_CYCLE_STAT(TEXT("Surface: overlaps"), STAT_ClimbSurfaceOverlap, STATGROUP_RogueClimbSurface);
-DECLARE_DWORD_COUNTER_STAT(TEXT("Surface: skins"), STAT_ClimbSurfaceSkins, STATGROUP_RogueClimbSurface);
+DECLARE_DWORD_COUNTER_STAT(TEXT("Surface: regions skinned"), STAT_ClimbSurfaceRegionsSkinned, STATGROUP_RogueClimbSurface);
 DECLARE_DWORD_COUNTER_STAT(TEXT("Surface: vertices skinned"), STAT_ClimbSurfaceVerticesSkinned, STATGROUP_RogueClimbSurface);
 DECLARE_DWORD_COUNTER_STAT(TEXT("Surface: line traces"), STAT_ClimbSurfaceNumLineTraces, STATGROUP_RogueClimbSurface);
 DECLARE_DWORD_COUNTER_STAT(TEXT("Surface: sweeps"), STAT_ClimbSurfaceNumSweeps, STATGROUP_RogueClimbSurface);
 DECLARE_DWORD_COUNTER_STAT(TEXT("Surface: overlaps"), STAT_ClimbSurfaceNumOverlaps, STATGROUP_RogueClimbSurface);
 DECLARE_DWORD_COUNTER_STAT(TEXT("Surface: regions tested"), STAT_ClimbSurfaceRegionsTested, STATGROUP_RogueClimbSurface);
-DECLARE_DWORD_COUNTER_STAT(TEXT("Surface: triangles in tested regions"), STAT_ClimbSurfaceTrianglesVisited, STATGROUP_RogueClimbSurface);
+DECLARE_CYCLE_STAT(TEXT("Surface: refit"), STAT_ClimbSurfaceRefit, STATGROUP_RogueClimbSurface);
+DECLARE_DWORD_COUNTER_STAT(TEXT("Surface: triangles visited (whole regions, or the leaves reached)"), STAT_ClimbSurfaceTrianglesVisited, STATGROUP_RogueClimbSurface);
 DECLARE_DWORD_COUNTER_STAT(TEXT("Surface: triangles fully tested"), STAT_ClimbSurfaceTrianglesTested, STATGROUP_RogueClimbSurface);
+DECLARE_DWORD_COUNTER_STAT(TEXT("Surface: regions refit"), STAT_ClimbSurfaceRegionsRefit, STATGROUP_RogueClimbSurface);
+DECLARE_DWORD_COUNTER_STAT(TEXT("Surface: tree boxes tested"), STAT_ClimbSurfaceTreeBoxes, STATGROUP_RogueClimbSurface);
+DECLARE_DWORD_COUNTER_STAT(TEXT("Surface: tree leaves visited"), STAT_ClimbSurfaceTreeLeaves, STATGROUP_RogueClimbSurface);
+DECLARE_DWORD_COUNTER_STAT(TEXT("Surface: tree vs brute force mismatches"), STAT_ClimbSurfaceTreeMismatches, STATGROUP_RogueClimbSurface);
 
 
 static TAutoConsoleVariable<int32> CVarClimbSurfaceDebug(TEXT("game.climbing.DebugClimbSurface"), 0,
-	TEXT("Climb surfaces (skinned climb meshes on creatures): 1 = region boxes + every triangle a climb query hits (yellow = line, cyan = sweep, red = start overlapped), 2 = also the whole mesh."),
+	TEXT("Climb surfaces (skinned climb meshes on creatures): 1 = region boxes (bold + label = entered by climb queries since the last frame, with their query and triangle counts; thin grey = not entered) ")
+	TEXT("and every triangle a query hits (yellow = line, cyan = sweep, red = start overlapped); 2 = also the whole mesh; 3 = instead, the tree's leaf boxes in the regions the queries entered. ")
+	TEXT("Grey boxes are loose (from the bones): what a query tests before skinning a region."),
+	ECVF_Cheat);
+
+static TAutoConsoleVariable<int32> CVarClimbSurfaceSkinAll(TEXT("game.climbing.ClimbSurfaceSkinAll"), 0,
+	TEXT("Climb surface skinning: 0 = a region is skinned only when a query reaches its loose box (from the bones), 1 = every region on every pose update (for comparison). ")
+	TEXT("Surfaces baked without bone boxes always skin every region."),
+	ECVF_Cheat);
+
+static TAutoConsoleVariable<int32> CVarClimbSurfaceBvh(TEXT("game.climbing.ClimbSurfaceBvh"), 1,
+	TEXT("Inside a climb surface region: 0 = brute force (every triangle), 1 = the region's tree (BVH), ")
+	TEXT("2 = both, warning on any difference (a check: slower, and the stats count both). Surfaces baked without trees always brute-force."),
 	ECVF_Cheat);
 
 
 namespace
 {
-	/** Ray (Start + Delta * t, t in [0, MaxTime]) against a box. OutEnter = where it enters (0 if it starts inside). */
-	bool RayHitsBox(const FVector& Start, const FVector& Delta, const FBox& Box, double MaxTime, double& OutEnter)
+	/** A ray prepared for many box tests: the per-axis division done once. */
+	struct FRayBoxTester
 	{
-		double Enter = 0.0;
-		double Exit = MaxTime;
-		for (int32 Axis = 0; Axis < 3; ++Axis)
+		FVector Start;
+		FVector InvDelta;
+		bool bMoves[3];
+
+		FRayBoxTester(const FVector& InStart, const FVector& Delta)
+			: Start(InStart)
 		{
-			const double From = Start[Axis];
-			const double Step = Delta[Axis];
-			if (FMath::Abs(Step) < UE_DOUBLE_SMALL_NUMBER)
+			for (int32 Axis = 0; Axis < 3; ++Axis)
 			{
-				if (From < Box.Min[Axis] || From > Box.Max[Axis])
+				bMoves[Axis] = FMath::Abs(Delta[Axis]) >= UE_DOUBLE_SMALL_NUMBER;
+				InvDelta[Axis] = bMoves[Axis] ? 1.0 / Delta[Axis] : 0.0;
+			}
+		}
+
+		/** Does Start + Delta * t, t in [0, MaxTime], touch the box [Min, Max]? OutEnter = where it enters (0 if it starts inside). */
+		FORCEINLINE bool Hits(const FVector& Min, const FVector& Max, double MaxTime, double& OutEnter) const
+		{
+			double Enter = 0.0;
+			double Exit = MaxTime;
+			for (int32 Axis = 0; Axis < 3; ++Axis)
+			{
+				if (!bMoves[Axis])
+				{
+					if (Start[Axis] < Min[Axis] || Start[Axis] > Max[Axis])
+					{
+						return false;
+					}
+					continue;
+				}
+				double Near = (Min[Axis] - Start[Axis]) * InvDelta[Axis];
+				double Far = (Max[Axis] - Start[Axis]) * InvDelta[Axis];
+				if (Near > Far)
+				{
+					Swap(Near, Far);
+				}
+				Enter = FMath::Max(Enter, Near);
+				Exit = FMath::Min(Exit, Far);
+				if (Enter > Exit)
 				{
 					return false;
 				}
-				continue;
 			}
-			const double InvStep = 1.0 / Step;
-			double Near = (Box.Min[Axis] - From) * InvStep;
-			double Far = (Box.Max[Axis] - From) * InvStep;
-			if (Near > Far)
+			OutEnter = Enter;
+			return true;
+		}
+	};
+
+	FORCEINLINE bool BoxesTouch(const FRogueClimbSurfaceNodeBounds& Node, const FBox& Box)
+	{
+		return Node.Min.X <= Box.Max.X && Node.Max.X >= Box.Min.X
+			&& Node.Min.Y <= Box.Max.Y && Node.Max.Y >= Box.Min.Y
+			&& Node.Min.Z <= Box.Max.Z && Node.Max.Z >= Box.Min.Z;
+	}
+
+	/** Leaf boxes grow by this (cm) at refit, so a ray grazing a triangle that lies in a box face can't round its way out. */
+	constexpr double TreeBoxPadding = 0.01;
+
+	/** One query's costs, added to `stat RogueClimbSurface` at the end. */
+	struct FQueryCounters
+	{
+		uint32 Regions = 0;
+		uint32 TrianglesVisited = 0;
+		uint32 TrianglesTested = 0;
+		uint32 Boxes = 0;
+		uint32 Leaves = 0;
+
+		void Commit() const
+		{
+			INC_DWORD_STAT_BY(STAT_ClimbSurfaceRegionsTested, Regions);
+			INC_DWORD_STAT_BY(STAT_ClimbSurfaceTrianglesVisited, TrianglesVisited);
+			INC_DWORD_STAT_BY(STAT_ClimbSurfaceTrianglesTested, TrianglesTested);
+			INC_DWORD_STAT_BY(STAT_ClimbSurfaceTreeBoxes, Boxes);
+			INC_DWORD_STAT_BY(STAT_ClimbSurfaceTreeLeaves, Leaves);
+		}
+	};
+
+	/**
+	 * Walks a region's tree along a ray, nearer box first, calling VisitLeaf(FirstTriangle, NumTriangles) for each leaf
+	 * whose box (grown by Grow: the swept shape's extent, or zero) the ray enters no later than BestTime. BestTime is read
+	 * live: the visitor lowers it as it finds hits, and a deferred box that starts beyond it is skipped. The caller has
+	 * already tested the root's box (= the region box).
+	 */
+	template <typename TVisitLeaf>
+	void RayThroughTree(const TArray<FRogueClimbSurfaceNode>& Nodes, const TArray<FRogueClimbSurfaceNodeBounds>& Bounds, int32 Root,
+		const FRayBoxTester& Ray, const FVector& Grow, const double& BestTime, FQueryCounters& Counters, TVisitLeaf&& VisitLeaf)
+	{
+		struct FDeferred
+		{
+			int32 Node;
+			double Enter;
+		};
+		// At most one deferred node per level, and a region tree is ~log2(triangles) deep.
+		TArray<FDeferred, TInlineAllocator<64>> Deferred;
+		int32 NodeIndex = Root;
+		for (;;)
+		{
+			const FRogueClimbSurfaceNode& Node = Nodes[NodeIndex];
+			if (Node.IsLeaf())
 			{
-				Swap(Near, Far);
+				++Counters.Leaves;
+				VisitLeaf(Node.Index, Node.NumTriangles);
 			}
-			Enter = FMath::Max(Enter, Near);
-			Exit = FMath::Min(Exit, Far);
-			if (Enter > Exit)
+			else
 			{
-				return false;
+				const int32 Left = NodeIndex + 1;
+				const int32 Right = Node.Index;
+				const double Limit = FMath::Max(BestTime, 0.0);
+				double LeftEnter = 0.0;
+				double RightEnter = 0.0;
+				const bool bLeft = Ray.Hits(Bounds[Left].Min - Grow, Bounds[Left].Max + Grow, Limit, LeftEnter);
+				const bool bRight = Ray.Hits(Bounds[Right].Min - Grow, Bounds[Right].Max + Grow, Limit, RightEnter);
+				Counters.Boxes += 2;
+				if (bLeft && bRight)
+				{
+					const bool bLeftFirst = LeftEnter <= RightEnter;
+					Deferred.Add({ bLeftFirst ? Right : Left, bLeftFirst ? RightEnter : LeftEnter });
+					NodeIndex = bLeftFirst ? Left : Right;
+					continue;
+				}
+				if (bLeft || bRight)
+				{
+					NodeIndex = bLeft ? Left : Right;
+					continue;
+				}
+			}
+
+			// Back to the latest deferred box that the ray still enters before the best hit.
+			NodeIndex = INDEX_NONE;
+			while (!Deferred.IsEmpty())
+			{
+				const FDeferred Next = Deferred.Pop(EAllowShrinking::No);
+				if (Next.Enter <= FMath::Max(BestTime, 0.0))
+				{
+					NodeIndex = Next.Node;
+					break;
+				}
+			}
+			if (NodeIndex == INDEX_NONE)
+			{
+				return;
 			}
 		}
-		OutEnter = Enter;
-		return true;
+	}
+
+	/**
+	 * Calls VisitLeaf(FirstTriangle, NumTriangles) for each leaf of a region's tree whose box touches Box, until it
+	 * returns true. The caller has already tested the root's box (= the region box).
+	 */
+	template <typename TVisitLeaf>
+	void BoxThroughTree(const TArray<FRogueClimbSurfaceNode>& Nodes, const TArray<FRogueClimbSurfaceNodeBounds>& Bounds, int32 Root,
+		const FBox& Box, FQueryCounters& Counters, TVisitLeaf&& VisitLeaf)
+	{
+		TArray<int32, TInlineAllocator<64>> Pending;
+		Pending.Add(Root);
+		while (!Pending.IsEmpty())
+		{
+			const int32 NodeIndex = Pending.Pop(EAllowShrinking::No);
+			const FRogueClimbSurfaceNode& Node = Nodes[NodeIndex];
+			if (Node.IsLeaf())
+			{
+				++Counters.Leaves;
+				if (VisitLeaf(Node.Index, Node.NumTriangles))
+				{
+					return;
+				}
+				continue;
+			}
+			Counters.Boxes += 2;
+			if (BoxesTouch(Bounds[Node.Index], Box))
+			{
+				Pending.Add(Node.Index);
+			}
+			if (BoxesTouch(Bounds[NodeIndex + 1], Box))
+			{
+				Pending.Add(NodeIndex + 1);
+			}
+		}
 	}
 
 	/**
@@ -110,6 +275,25 @@ namespace
 			V.X * M.M[0][1] + V.Y * M.M[1][1] + V.Z * M.M[2][1] + M.M[3][1],
 			V.X * M.M[0][2] + V.Y * M.M[1][2] + V.Z * M.M[2][2] + M.M[3][2]);
 	}
+
+	/** Linear blend skinning, as the render skin does it: the vertex moved by each of its bones, blended by weight. */
+	FORCEINLINE FVector SkinVertex(const URogueClimbSurfaceData& Data, const TArray<FMatrix>& SkinToWorld, int32 Vertex)
+	{
+		const FVector Bind(Data.Positions[Vertex]);
+		FVector Skinned = FVector::ZeroVector;
+		const int32 End = Data.InfluenceStart[Vertex + 1];
+		for (int32 Influence = Data.InfluenceStart[Vertex]; Influence < End; ++Influence)
+		{
+			Skinned += TransformPositionFast(SkinToWorld[Data.InfluenceBones[Influence]], Bind) * double(Data.InfluenceWeights[Influence]);
+		}
+		return Skinned;
+	}
+
+	/**
+	 * Added around a region's loose box (cm). The bound is exact maths, but the weights sum to 1 only to float
+	 * precision, which moves a skinned vertex by ~1e-7 of its distance from the world origin (~0.01 cm at 1 km).
+	 */
+	constexpr double LooseBoxMargin = 1.0;
 
 	/** Chaos works in single precision: give it the triangle relative to the query, where the numbers are small. */
 	FORCEINLINE Chaos::FTriangleRegister MakeLocalTriangle(const FVector& A, const FVector& B, const FVector& C, const FVector& Origin)
@@ -168,6 +352,7 @@ void URogueClimbSurfaceComponent::BeginPlay()
 	MeshBoneIndices.SetNum(NumBones);
 	InverseBind.SetNum(NumBones);
 	SkinToWorld.SetNum(NumBones);
+	BoneToWorld.SetNum(NumBones);
 	TArray<FName> Missing;
 	for (int32 Bone = 0; Bone < NumBones; ++Bone)
 	{
@@ -189,7 +374,28 @@ void URogueClimbSurfaceComponent::BeginPlay()
 
 	WorldPositions.SetNumUninitialized(SurfaceData->NumVertices);
 	RegionBounds.Init(FBox(ForceInit), SurfaceData->Regions.Num());
+	RegionQueries.Init(0, SurfaceData->Regions.Num());
+	RegionTriangles.Init(0, SurfaceData->Regions.Num());
 	bHasUpdate = false;
+
+	bHasTrees = ValidateTrees();
+	NodeBounds.SetNumUninitialized(bHasTrees ? SurfaceData->Nodes.Num() : 0);
+	RegionRefitSkin.Init(0, SurfaceData->Regions.Num());
+	RegionLooseBounds.Init(FBox(ForceInit), SurfaceData->Regions.Num());
+	RegionSkinned.Init(0, SurfaceData->Regions.Num());
+	UpdateSerial = 0;
+	TreeMismatches = 0;
+	if (!bHasTrees)
+	{
+		UE_LOG(LogRogueClimbSurface, Warning, TEXT("ClimbSurface %s: %s %s; queries test every triangle of a region. Re-bake it."), *GetPathName(), *SurfaceData->GetName(),
+			SurfaceData->Nodes.IsEmpty() ? TEXT("has no region trees (baked before they existed)") : TEXT("has inconsistent region trees"));
+	}
+	bHasBoneBoxes = ValidateBoneBoxes();
+	if (!bHasBoneBoxes)
+	{
+		UE_LOG(LogRogueClimbSurface, Warning, TEXT("ClimbSurface %s: %s %s; every region is skinned on every update. Re-bake it."), *GetPathName(), *SurfaceData->GetName(),
+			SurfaceData->BoneBoxes.IsEmpty() ? TEXT("has no bone boxes (baked before they existed)") : TEXT("has inconsistent bone boxes"));
+	}
 
 	AddTickPrerequisiteComponent(Mesh);
 
@@ -217,16 +423,37 @@ void URogueClimbSurfaceComponent::TickComponent(float DeltaTime, ELevelTick Tick
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
-	// The animated mesh has ticked (prerequisite): its pose may be new. The next query re-skins; nothing to do until then.
+	// The animated mesh has ticked (prerequisite): its pose may be new. The next query updates; nothing to do until then.
 	++PoseSerial;
 
 #if ENABLE_DRAW_DEBUG
 	const int32 DebugLevel = CVarClimbSurfaceDebug.GetValueOnGameThread();
 	if (DebugLevel > 0 && EnsureUpdated())
 	{
+		// Drawn for the pose just updated: the regions the queries entered are skinned (and refit, for the leaf boxes);
+		// level 2 skins every region, to draw the whole mesh.
+		for (int32 Region = 0; Region < RegionQueries.Num(); ++Region)
+		{
+			const bool bEntered = RegionQueries[Region] > 0;
+			if (bEntered || DebugLevel == 2)
+			{
+				EnsureRegionSkinned(Region);
+			}
+			if (bEntered && DebugLevel >= 3 && bHasTrees)
+			{
+				EnsureRegionRefit(Region);
+			}
+		}
 		DrawDebug(DebugLevel);
 	}
 #endif
+
+	// One frame's worth per draw (and no overflow when nothing draws).
+	for (int32 Region = 0; Region < RegionQueries.Num(); ++Region)
+	{
+		RegionQueries[Region] = 0;
+		RegionTriangles[Region] = 0;
+	}
 }
 
 
@@ -271,14 +498,14 @@ bool URogueClimbSurfaceComponent::EnsureUpdated()
 	{
 		return true;
 	}
-	UpdateSkin();
+	UpdatePose();
 	return bHasUpdate;
 }
 
 
-void URogueClimbSurfaceComponent::UpdateSkin()
+void URogueClimbSurfaceComponent::UpdatePose()
 {
-	SCOPE_CYCLE_COUNTER(STAT_ClimbSurfaceSkin);
+	SCOPE_CYCLE_COUNTER(STAT_ClimbSurfacePose);
 
 	const USkeletalMeshComponent* Mesh = DrivingMesh.Get();
 	const TArray<FTransform>& ComponentSpace = Mesh->GetComponentSpaceTransforms();
@@ -287,33 +514,90 @@ void URogueClimbSurfaceComponent::UpdateSkin()
 		return;
 	}
 
-	// Per bone: bind-pose vertex -> world. UE matrices are row-vector: A * B applies A first.
+	// Per bone: bind space -> world, and bind-pose vertex -> world. UE matrices are row-vector: A * B applies A first.
 	const FTransform& ComponentToWorld = Mesh->GetComponentTransform();
 	const FMatrix ToWorld = ComponentToWorld.ToMatrixWithScale();
 	for (int32 Bone = 0; Bone < MeshBoneIndices.Num(); ++Bone)
 	{
 		const int32 MeshBone = MeshBoneIndices[Bone];
 		const FMatrix Pose = ComponentSpace.IsValidIndex(MeshBone) ? ComponentSpace[MeshBone].ToMatrixWithScale() : FMatrix::Identity;
-		SkinToWorld[Bone] = InverseBind[Bone] * Pose * ToWorld;
+		BoneToWorld[Bone] = Pose * ToWorld;
+		SkinToWorld[Bone] = InverseBind[Bone] * BoneToWorld[Bone];
 	}
 
-	// Linear blend skinning, as the render skin does it. One position per welded vertex, shared by all its triangles.
+	UpdatedPoseSerial = PoseSerial;
+	UpdatedComponentToWorld = ComponentToWorld;
+	bHasUpdate = true;
+	// Every region's skin and tree are stale now; each is redone when a query first reaches it.
+	++UpdateSerial;
+
 	const URogueClimbSurfaceData& Data = *SurfaceData;
-	const int32 NumVertices = Data.NumVertices;
-	for (int32 Vertex = 0; Vertex < NumVertices; ++Vertex)
+	if (!bHasBoneBoxes || CVarClimbSurfaceSkinAll.GetValueOnGameThread() != 0)
 	{
-		const FVector Bind(Data.Positions[Vertex]);
-		FVector Skinned = FVector::ZeroVector;
-		const int32 End = Data.InfluenceStart[Vertex + 1];
-		for (int32 Influence = Data.InfluenceStart[Vertex]; Influence < End; ++Influence)
-		{
-			Skinned += TransformPositionFast(SkinToWorld[Data.InfluenceBones[Influence]], Bind) * double(Data.InfluenceWeights[Influence]);
-		}
-		WorldPositions[Vertex] = Skinned;
+		SkinAllRegions();
+		// Every region is skinned already: its exact box is the first test too.
+		RegionLooseBounds = RegionBounds;
+		return;
 	}
 
-	// Region boxes straight from the skinned vertices: always contain their triangles, joints included.
-	SkinnedBounds = FBox(ForceInit);
+	// Loose boxes: each bone box moved by its bone (the box of the moved box), merged per region. See FRogueClimbSurfaceBoneBox.
+	for (int32 Region = 0; Region < Data.Regions.Num(); ++Region)
+	{
+		const FRogueClimbSurfaceRegion& Info = Data.Regions[Region];
+		FBox Box(ForceInit);
+		for (int32 Index = Info.FirstBoneBox; Index < Info.FirstBoneBox + Info.NumBoneBoxes; ++Index)
+		{
+			const FRogueClimbSurfaceBoneBox& BoneBox = Data.BoneBoxes[Index];
+			const FMatrix& M = BoneToWorld[BoneBox.Bone];
+			const FVector Center = FVector(BoneBox.Min + BoneBox.Max) * 0.5;
+			const FVector Extent = FVector(BoneBox.Max - BoneBox.Min) * 0.5;
+			const FVector WorldCenter = TransformPositionFast(M, Center);
+			const FVector WorldExtent(
+				FMath::Abs(M.M[0][0]) * Extent.X + FMath::Abs(M.M[1][0]) * Extent.Y + FMath::Abs(M.M[2][0]) * Extent.Z,
+				FMath::Abs(M.M[0][1]) * Extent.X + FMath::Abs(M.M[1][1]) * Extent.Y + FMath::Abs(M.M[2][1]) * Extent.Z,
+				FMath::Abs(M.M[0][2]) * Extent.X + FMath::Abs(M.M[1][2]) * Extent.Y + FMath::Abs(M.M[2][2]) * Extent.Z);
+			Box += FBox(WorldCenter - WorldExtent, WorldCenter + WorldExtent);
+		}
+		RegionLooseBounds[Region] = Box.ExpandBy(LooseBoxMargin);
+	}
+}
+
+
+void URogueClimbSurfaceComponent::SkinRegion(int32 Region)
+{
+	SCOPE_CYCLE_COUNTER(STAT_ClimbSurfaceSkin);
+
+	// One position per welded vertex, shared by all its triangles; a vertex on a region border is skinned by both regions.
+	const URogueClimbSurfaceData& Data = *SurfaceData;
+	const FRogueClimbSurfaceRegion& Info = Data.Regions[Region];
+	FBox Box(ForceInit);
+	for (int32 Index = Info.FirstVertex; Index < Info.FirstVertex + Info.NumVertices; ++Index)
+	{
+		const int32 Vertex = Data.RegionVertices[Index];
+		const FVector Skinned = SkinVertex(Data, SkinToWorld, Vertex);
+		WorldPositions[Vertex] = Skinned;
+		Box += Skinned;
+	}
+	// The exact box, straight from the skinned vertices: always contains the region's triangles, joints included.
+	RegionBounds[Region] = Box;
+	RegionSkinned[Region] = UpdateSerial;
+	WarnIfOutsideCoarseBounds(Box);
+
+	INC_DWORD_STAT(STAT_ClimbSurfaceRegionsSkinned);
+	INC_DWORD_STAT_BY(STAT_ClimbSurfaceVerticesSkinned, Info.NumVertices);
+}
+
+
+void URogueClimbSurfaceComponent::SkinAllRegions()
+{
+	SCOPE_CYCLE_COUNTER(STAT_ClimbSurfaceSkin);
+
+	const URogueClimbSurfaceData& Data = *SurfaceData;
+	for (int32 Vertex = 0; Vertex < Data.NumVertices; ++Vertex)
+	{
+		WorldPositions[Vertex] = SkinVertex(Data, SkinToWorld, Vertex);
+	}
+	FBox AllBounds(ForceInit);
 	for (int32 Region = 0; Region < Data.Regions.Num(); ++Region)
 	{
 		const FRogueClimbSurfaceRegion& Info = Data.Regions[Region];
@@ -323,22 +607,144 @@ void URogueClimbSurfaceComponent::UpdateSkin()
 			Box += WorldPositions[Data.RegionVertices[Index]];
 		}
 		RegionBounds[Region] = Box;
-		SkinnedBounds += Box;
+		RegionSkinned[Region] = UpdateSerial;
+		AllBounds += Box;
 	}
+	WarnIfOutsideCoarseBounds(AllBounds);
 
-	if (!bWarnedBounds && !GetCoarseBounds().IsInside(SkinnedBounds))
+	INC_DWORD_STAT_BY(STAT_ClimbSurfaceRegionsSkinned, Data.Regions.Num());
+	INC_DWORD_STAT_BY(STAT_ClimbSurfaceVerticesSkinned, Data.NumVertices);
+}
+
+
+void URogueClimbSurfaceComponent::WarnIfOutsideCoarseBounds(const FBox& SkinnedBox)
+{
+	if (!bWarnedBounds && !GetCoarseBounds().IsInside(SkinnedBox))
 	{
 		bWarnedBounds = true;
 		UE_LOG(LogRogueClimbSurface, Warning, TEXT("ClimbSurface %s: the skinned surface pokes out of %s's bounds + BoundsMargin (%.0f cm); climb queries near the edge may miss it. Raise BoundsMargin."),
-			*GetPathName(), *Mesh->GetName(), BoundsMargin);
+			*GetPathName(), *GetNameSafe(DrivingMesh.Get()), BoundsMargin);
 	}
+}
 
-	UpdatedPoseSerial = PoseSerial;
-	UpdatedComponentToWorld = ComponentToWorld;
-	bHasUpdate = true;
 
-	INC_DWORD_STAT(STAT_ClimbSurfaceSkins);
-	INC_DWORD_STAT_BY(STAT_ClimbSurfaceVerticesSkinned, NumVertices);
+bool URogueClimbSurfaceComponent::ValidateBoneBoxes() const
+{
+	const URogueClimbSurfaceData& Data = *SurfaceData;
+	if (Data.BoneBoxes.IsEmpty())
+	{
+		return false;
+	}
+	for (const FRogueClimbSurfaceRegion& Info : Data.Regions)
+	{
+		if (Info.NumBoneBoxes <= 0 || Info.FirstBoneBox < 0 || Info.FirstBoneBox + Info.NumBoneBoxes > Data.BoneBoxes.Num())
+		{
+			return false;
+		}
+		for (int32 Index = Info.FirstBoneBox; Index < Info.FirstBoneBox + Info.NumBoneBoxes; ++Index)
+		{
+			if (!Data.Bones.IsValidIndex(Data.BoneBoxes[Index].Bone))
+			{
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+
+bool URogueClimbSurfaceComponent::ValidateTrees() const
+{
+	const URogueClimbSurfaceData& Data = *SurfaceData;
+	if (Data.Nodes.IsEmpty())
+	{
+		return false;
+	}
+	for (const FRogueClimbSurfaceRegion& Info : Data.Regions)
+	{
+		const int32 EndNode = Info.FirstNode + Info.NumNodes;
+		if (Info.NumNodes <= 0 || Info.FirstNode < 0 || EndNode > Data.Nodes.Num())
+		{
+			return false;
+		}
+		const int32 EndTriangle = Info.FirstTriangle + Info.NumTriangles;
+		for (int32 NodeIndex = Info.FirstNode; NodeIndex < EndNode; ++NodeIndex)
+		{
+			const FRogueClimbSurfaceNode& Node = Data.Nodes[NodeIndex];
+			const bool bValid = Node.IsLeaf()
+				? (Node.Index >= Info.FirstTriangle && Node.Index + Node.NumTriangles <= EndTriangle)
+				: (NodeIndex + 1 < EndNode && Node.Index > NodeIndex + 1 && Node.Index < EndNode);
+			if (!bValid)
+			{
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+
+int32 URogueClimbSurfaceComponent::GetTreeMode() const
+{
+	return bHasTrees ? FMath::Clamp(CVarClimbSurfaceBvh.GetValueOnGameThread(), 0, 2) : 0;
+}
+
+
+void URogueClimbSurfaceComponent::RefitRegion(int32 Region)
+{
+	SCOPE_CYCLE_COUNTER(STAT_ClimbSurfaceRefit);
+	INC_DWORD_STAT(STAT_ClimbSurfaceRegionsRefit);
+
+	const URogueClimbSurfaceData& Data = *SurfaceData;
+	const FRogueClimbSurfaceRegion& Info = Data.Regions[Region];
+	const FVector Padding(TreeBoxPadding);
+
+	// Children always come after their parent, so walking backwards finishes both before the parent needs them.
+	for (int32 NodeIndex = Info.FirstNode + Info.NumNodes - 1; NodeIndex >= Info.FirstNode; --NodeIndex)
+	{
+		const FRogueClimbSurfaceNode& Node = Data.Nodes[NodeIndex];
+		FRogueClimbSurfaceNodeBounds& Bounds = NodeBounds[NodeIndex];
+		if (Node.IsLeaf())
+		{
+			// A leaf: its triangles' corners, as skinned this frame.
+			FVector Min(UE_BIG_NUMBER);
+			FVector Max(-UE_BIG_NUMBER);
+			for (int32 Triangle = Node.Index; Triangle < Node.Index + Node.NumTriangles; ++Triangle)
+			{
+				const FIntVector& Corners = Data.Triangles[Triangle];
+				for (int32 Corner = 0; Corner < 3; ++Corner)
+				{
+					const FVector& Position = WorldPositions[Corners[Corner]];
+					Min = Min.ComponentMin(Position);
+					Max = Max.ComponentMax(Position);
+				}
+			}
+			Bounds.Min = Min - Padding;
+			Bounds.Max = Max + Padding;
+		}
+		else
+		{
+			// An inner node: the union of its two children.
+			const FRogueClimbSurfaceNodeBounds& First = NodeBounds[NodeIndex + 1];
+			const FRogueClimbSurfaceNodeBounds& Second = NodeBounds[Node.Index];
+			Bounds.Min = First.Min.ComponentMin(Second.Min);
+			Bounds.Max = First.Max.ComponentMax(Second.Max);
+		}
+	}
+	RegionRefitSkin[Region] = UpdateSerial;
+}
+
+
+void URogueClimbSurfaceComponent::ReportTreeMismatch(const TCHAR* Query, int32 TreeTriangle, double TreeValue, int32 BruteTriangle, double BruteValue)
+{
+	INC_DWORD_STAT(STAT_ClimbSurfaceTreeMismatches);
+	++TreeMismatches;
+	// The first few, then one in a hundred: a systematic error would flood the log otherwise.
+	if (TreeMismatches <= 10 || TreeMismatches % 100 == 0)
+	{
+		UE_LOG(LogRogueClimbSurface, Warning, TEXT("ClimbSurface %s: tree and brute force disagree on a %s (#%u): tree triangle %d (%.6f), brute force triangle %d (%.6f)."),
+			*GetPathName(), Query, TreeMismatches, TreeTriangle, TreeValue, BruteTriangle, BruteValue);
+	}
 }
 
 
@@ -382,6 +788,66 @@ void URogueClimbSurfaceComponent::FillHitCommon(FHitResult& OutHit, int32 Triang
 }
 
 
+int32 URogueClimbSurfaceComponent::FindRayHit(const FVector& Start, const FVector& Delta, bool bUseTrees, double& InOutBestTime)
+{
+	const URogueClimbSurfaceData& Data = *SurfaceData;
+	const FRayBoxTester Ray(Start, Delta);
+	double& BestTime = InOutBestTime;
+	int32 BestTriangle = INDEX_NONE;
+	FQueryCounters Counters;
+
+	auto TestTriangles = [&](int32 First, int32 Count)
+	{
+		Counters.TrianglesVisited += uint32(Count);
+		for (int32 Triangle = First; Triangle < First + Count; ++Triangle)
+		{
+			const FIntVector& Corners = Data.Triangles[Triangle];
+			double Time = 0.0;
+			if (RayHitsTriangle(Start, Delta, WorldPositions[Corners.X], WorldPositions[Corners.Y], WorldPositions[Corners.Z], Time) && Time < BestTime)
+			{
+				BestTime = Time;
+				BestTriangle = Triangle;
+			}
+		}
+	};
+
+	for (int32 Region = 0; Region < Data.Regions.Num(); ++Region)
+	{
+		// The loose box (from the bones) first; the region is skinned only if the ray reaches it. Then the exact box.
+		double Enter = 0.0;
+		const FBox& Loose = RegionLooseBounds[Region];
+		if (!Ray.Hits(Loose.Min, Loose.Max, BestTime, Enter))
+		{
+			continue;
+		}
+		EnsureRegionSkinned(Region);
+		const FBox& Box = RegionBounds[Region];
+		if (!Ray.Hits(Box.Min, Box.Max, BestTime, Enter))
+		{
+			continue;
+		}
+		++Counters.Regions;
+		const uint32 VisitedBefore = Counters.TrianglesVisited;
+		const FRogueClimbSurfaceRegion& Info = Data.Regions[Region];
+		if (bUseTrees)
+		{
+			EnsureRegionRefit(Region);
+			RayThroughTree(Data.Nodes, NodeBounds, Info.FirstNode, Ray, FVector::ZeroVector, BestTime, Counters, TestTriangles);
+		}
+		else
+		{
+			TestTriangles(Info.FirstTriangle, Info.NumTriangles);
+		}
+		NoteRegionEntered(Region, int32(Counters.TrianglesVisited - VisitedBefore));
+	}
+
+	// A line trace gives every triangle it visits the full test.
+	Counters.TrianglesTested = Counters.TrianglesVisited;
+	Counters.Commit();
+	return BestTriangle;
+}
+
+
 bool URogueClimbSurfaceComponent::LineTrace(const FVector& Start, const FVector& End, float MaxTime, FHitResult& OutHit)
 {
 	SCOPE_CYCLE_COUNTER(STAT_ClimbSurfaceLineTrace);
@@ -392,41 +858,20 @@ bool URogueClimbSurfaceComponent::LineTrace(const FVector& Start, const FVector&
 		return false;
 	}
 
-	const URogueClimbSurfaceData& Data = *SurfaceData;
 	const FVector Delta = End - Start;
+	const int32 TreeMode = GetTreeMode();
 	double BestTime = MaxTime;
-	int32 BestTriangle = INDEX_NONE;
-	uint32 RegionsTested = 0;
-	uint32 TrianglesTested = 0;
-
-	for (int32 Region = 0; Region < Data.Regions.Num(); ++Region)
+	const int32 BestTriangle = FindRayHit(Start, Delta, TreeMode != 0, BestTime);
+	if (TreeMode == 2)
 	{
-		double Enter = 0.0;
-		if (!RayHitsBox(Start, Delta, RegionBounds[Region], BestTime, Enter))
+		double BruteTime = MaxTime;
+		const int32 BruteTriangle = FindRayHit(Start, Delta, false, BruteTime);
+		// The same time is enough: a ray through a shared edge may pick either triangle.
+		if ((BestTriangle == INDEX_NONE) != (BruteTriangle == INDEX_NONE) || FMath::Abs(BestTime - BruteTime) > 1.0e-6)
 		{
-			continue;
-		}
-		++RegionsTested;
-
-		// Brute force inside the region (the place a per-region BVH would go).
-		const FRogueClimbSurfaceRegion& Info = Data.Regions[Region];
-		const int32 Last = Info.FirstTriangle + Info.NumTriangles;
-		TrianglesTested += Info.NumTriangles;
-		for (int32 Triangle = Info.FirstTriangle; Triangle < Last; ++Triangle)
-		{
-			const FIntVector& Corners = Data.Triangles[Triangle];
-			double Time = 0.0;
-			if (RayHitsTriangle(Start, Delta, WorldPositions[Corners.X], WorldPositions[Corners.Y], WorldPositions[Corners.Z], Time) && Time < BestTime)
-			{
-				BestTime = Time;
-				BestTriangle = Triangle;
-			}
+			ReportTreeMismatch(TEXT("line trace"), BestTriangle, BestTime, BruteTriangle, BruteTime);
 		}
 	}
-
-	INC_DWORD_STAT_BY(STAT_ClimbSurfaceRegionsTested, RegionsTested);
-	INC_DWORD_STAT_BY(STAT_ClimbSurfaceTrianglesVisited, TrianglesTested);
-	INC_DWORD_STAT_BY(STAT_ClimbSurfaceTrianglesTested, TrianglesTested);
 
 	if (BestTriangle == INDEX_NONE)
 	{
@@ -453,7 +898,8 @@ bool URogueClimbSurfaceComponent::LineTrace(const FVector& Start, const FVector&
 
 
 template <typename TGeometry>
-bool URogueClimbSurfaceComponent::SweepGeometry(const TGeometry& Geometry, double BoundRadius, const FVector& Start, const FVector& End, const FQuat& Rotation, float MaxTime, FHitResult& OutHit)
+int32 URogueClimbSurfaceComponent::FindSweepHit(const TGeometry& Geometry, double BoundRadius, const FVector& Start, const FVector& End, const FQuat& Rotation, bool bUseTrees,
+	double& InOutBestDistance, FVector& OutPosition, FVector& OutNormal)
 {
 	const URogueClimbSurfaceData& Data = *SurfaceData;
 	const FVector Delta = End - Start;
@@ -466,30 +912,18 @@ bool URogueClimbSurfaceComponent::SweepGeometry(const TGeometry& Geometry, doubl
 	SweepBox += ShapeBounds(End, Rotation, Geometry.GetRadiusf(), HalfSegment);
 	const FVector ShapeExtent = SweepBox.GetExtent() - Delta.GetAbs() * 0.5;
 	const Chaos::FRigidTransform3 StartTM(Chaos::FVec3::ZeroVector, Rotation);
+	const FRayBoxTester Ray(Start, Delta);
 
-	double BestDistance = double(MaxTime) * Length;
+	double& BestDistance = InOutBestDistance;
+	// Box tests take a fraction of the sweep. An overlap at the start (negative distance) still lets boxes at 0 in.
+	double BestTime = FMath::Max(BestDistance / Length, 0.0);
 	int32 BestTriangle = INDEX_NONE;
-	FVector BestPosition = FVector::ZeroVector;
-	FVector BestNormal = FVector::ZeroVector;
-	uint32 RegionsTested = 0;
-	uint32 TrianglesVisited = 0;
-	uint32 TrianglesTested = 0;
+	FQueryCounters Counters;
 
-	for (int32 Region = 0; Region < Data.Regions.Num(); ++Region)
+	auto TestTriangles = [&](int32 First, int32 Count)
 	{
-		// The region box grown by the shape: a ray against it = the shape's centre against the region.
-		double Enter = 0.0;
-		const FBox Grown = RegionBounds[Region].ExpandBy(ShapeExtent);
-		if (!RayHitsBox(Start, Delta, Grown, FMath::Max(BestDistance / Length, 0.0), Enter))
-		{
-			continue;
-		}
-		++RegionsTested;
-
-		const FRogueClimbSurfaceRegion& Info = Data.Regions[Region];
-		const int32 Last = Info.FirstTriangle + Info.NumTriangles;
-		TrianglesVisited += Info.NumTriangles;
-		for (int32 Triangle = Info.FirstTriangle; Triangle < Last; ++Triangle)
+		Counters.TrianglesVisited += uint32(Count);
+		for (int32 Triangle = First; Triangle < First + Count; ++Triangle)
 		{
 			const FIntVector& Corners = Data.Triangles[Triangle];
 			const FVector& A = WorldPositions[Corners.X];
@@ -521,7 +955,7 @@ bool URogueClimbSurfaceComponent::SweepGeometry(const TGeometry& Geometry, doubl
 				continue;
 			}
 
-			++TrianglesTested;
+			++Counters.TrianglesTested;
 			const Chaos::FTriangleRegister Local = MakeLocalTriangle(A, B, C, Start);
 			Chaos::FReal Distance = 0.0;
 			Chaos::FVec3 Position;
@@ -531,16 +965,74 @@ bool URogueClimbSurfaceComponent::SweepGeometry(const TGeometry& Geometry, doubl
 				Distance, Position, HitNormal, 0.0, /*bComputeMTD*/ true) && Distance < BestDistance)
 			{
 				BestDistance = Distance;
+				BestTime = FMath::Max(BestDistance / Length, 0.0);
 				BestTriangle = Triangle;
-				BestPosition = Start + FVector(Position);
-				BestNormal = FVector(HitNormal);
+				OutPosition = Start + FVector(Position);
+				OutNormal = FVector(HitNormal);
 			}
 		}
+	};
+
+	for (int32 Region = 0; Region < Data.Regions.Num(); ++Region)
+	{
+		// The region's boxes grown by the shape: a ray against them = the shape's centre against the region. Same for the
+		// tree. The loose box (from the bones) first; the region is skinned only if the sweep reaches it.
+		double Enter = 0.0;
+		const FBox& Loose = RegionLooseBounds[Region];
+		if (!Ray.Hits(Loose.Min - ShapeExtent, Loose.Max + ShapeExtent, BestTime, Enter))
+		{
+			continue;
+		}
+		EnsureRegionSkinned(Region);
+		const FBox& Box = RegionBounds[Region];
+		if (!Ray.Hits(Box.Min - ShapeExtent, Box.Max + ShapeExtent, BestTime, Enter))
+		{
+			continue;
+		}
+		++Counters.Regions;
+		const uint32 VisitedBefore = Counters.TrianglesVisited;
+		const FRogueClimbSurfaceRegion& Info = Data.Regions[Region];
+		if (bUseTrees)
+		{
+			EnsureRegionRefit(Region);
+			RayThroughTree(Data.Nodes, NodeBounds, Info.FirstNode, Ray, ShapeExtent, BestTime, Counters, TestTriangles);
+		}
+		else
+		{
+			TestTriangles(Info.FirstTriangle, Info.NumTriangles);
+		}
+		NoteRegionEntered(Region, int32(Counters.TrianglesVisited - VisitedBefore));
 	}
 
-	INC_DWORD_STAT_BY(STAT_ClimbSurfaceRegionsTested, RegionsTested);
-	INC_DWORD_STAT_BY(STAT_ClimbSurfaceTrianglesVisited, TrianglesVisited);
-	INC_DWORD_STAT_BY(STAT_ClimbSurfaceTrianglesTested, TrianglesTested);
+	Counters.Commit();
+	return BestTriangle;
+}
+
+
+template <typename TGeometry>
+bool URogueClimbSurfaceComponent::SweepGeometry(const TGeometry& Geometry, double BoundRadius, const FVector& Start, const FVector& End, const FQuat& Rotation, float MaxTime, FHitResult& OutHit)
+{
+	const FVector Delta = End - Start;
+	const double Length = Delta.Size();
+	const FVector Direction = Delta / Length;
+
+	const int32 TreeMode = GetTreeMode();
+	double BestDistance = double(MaxTime) * Length;
+	FVector BestPosition = FVector::ZeroVector;
+	FVector BestNormal = FVector::ZeroVector;
+	const int32 BestTriangle = FindSweepHit(Geometry, BoundRadius, Start, End, Rotation, TreeMode != 0, BestDistance, BestPosition, BestNormal);
+	if (TreeMode == 2)
+	{
+		double BruteDistance = double(MaxTime) * Length;
+		FVector BrutePosition = FVector::ZeroVector;
+		FVector BruteNormal = FVector::ZeroVector;
+		const int32 BruteTriangle = FindSweepHit(Geometry, BoundRadius, Start, End, Rotation, false, BruteDistance, BrutePosition, BruteNormal);
+		// GJK runs in single precision: a hundredth of a centimetre either way is the same hit.
+		if ((BestTriangle == INDEX_NONE) != (BruteTriangle == INDEX_NONE) || FMath::Abs(BestDistance - BruteDistance) > 0.01)
+		{
+			ReportTreeMismatch(TEXT("sweep"), BestTriangle, BestDistance, BruteTriangle, BruteDistance);
+		}
+	}
 
 	if (BestTriangle == INDEX_NONE)
 	{
@@ -639,29 +1131,20 @@ bool URogueClimbSurfaceComponent::Sweep(const FVector& Start, const FVector& End
 
 
 template <typename TGeometry>
-int32 URogueClimbSurfaceComponent::FindOverlap(const TGeometry& Geometry, double BoundRadius, const FVector& Position, const FQuat& Rotation)
+int32 URogueClimbSurfaceComponent::FindOverlap(const TGeometry& Geometry, double BoundRadius, const FVector& Position, const FQuat& Rotation, bool bUseTrees)
 {
 	const URogueClimbSurfaceData& Data = *SurfaceData;
 	const FBox QueryBox = ShapeBounds(Position, Rotation, Geometry.GetRadiusf(), BoundRadius - double(Geometry.GetRadiusf()));
 	const VectorRegister4Float Translation = VectorZeroFloat();
 	const VectorRegister4Float RotationSimd = MakeVectorRegisterFloat(float(Rotation.X), float(Rotation.Y), float(Rotation.Z), float(Rotation.W));
-	uint32 RegionsTested = 0;
-	uint32 TrianglesVisited = 0;
-	uint32 TrianglesTested = 0;
+	FQueryCounters Counters;
 	int32 Found = INDEX_NONE;
 
-	for (int32 Region = 0; Region < Data.Regions.Num() && Found == INDEX_NONE; ++Region)
+	// True once it finds one, which ends the walk.
+	auto TestTriangles = [&](int32 First, int32 Count) -> bool
 	{
-		if (!RegionBounds[Region].Intersect(QueryBox))
-		{
-			continue;
-		}
-		++RegionsTested;
-
-		const FRogueClimbSurfaceRegion& Info = Data.Regions[Region];
-		const int32 Last = Info.FirstTriangle + Info.NumTriangles;
-		TrianglesVisited += Info.NumTriangles;
-		for (int32 Triangle = Info.FirstTriangle; Triangle < Last; ++Triangle)
+		Counters.TrianglesVisited += uint32(Count);
+		for (int32 Triangle = First; Triangle < First + Count; ++Triangle)
 		{
 			const FIntVector& Corners = Data.Triangles[Triangle];
 			const FVector& A = WorldPositions[Corners.X];
@@ -682,20 +1165,45 @@ int32 URogueClimbSurfaceComponent::FindOverlap(const TGeometry& Geometry, double
 				continue;
 			}
 
-			++TrianglesTested;
+			++Counters.TrianglesTested;
 			const Chaos::FTriangleRegister Local = MakeLocalTriangle(A, B, C, Position);
 			const VectorRegister4Float InitialDir = MakeVectorRegisterFloat(float(Normal.X), float(Normal.Y), float(Normal.Z), 0.0f);
 			if (Chaos::GJKIntersectionSimd(Local, Geometry, Translation, RotationSimd, 0.0f, InitialDir))
 			{
 				Found = Triangle;
-				break;
+				return true;
 			}
 		}
+		return false;
+	};
+
+	for (int32 Region = 0; Region < Data.Regions.Num() && Found == INDEX_NONE; ++Region)
+	{
+		if (!RegionLooseBounds[Region].Intersect(QueryBox))
+		{
+			continue;
+		}
+		EnsureRegionSkinned(Region);
+		if (!RegionBounds[Region].Intersect(QueryBox))
+		{
+			continue;
+		}
+		++Counters.Regions;
+		const uint32 VisitedBefore = Counters.TrianglesVisited;
+		const FRogueClimbSurfaceRegion& Info = Data.Regions[Region];
+		if (bUseTrees)
+		{
+			EnsureRegionRefit(Region);
+			BoxThroughTree(Data.Nodes, NodeBounds, Info.FirstNode, QueryBox, Counters, TestTriangles);
+		}
+		else
+		{
+			TestTriangles(Info.FirstTriangle, Info.NumTriangles);
+		}
+		NoteRegionEntered(Region, int32(Counters.TrianglesVisited - VisitedBefore));
 	}
 
-	INC_DWORD_STAT_BY(STAT_ClimbSurfaceRegionsTested, RegionsTested);
-	INC_DWORD_STAT_BY(STAT_ClimbSurfaceTrianglesVisited, TrianglesVisited);
-	INC_DWORD_STAT_BY(STAT_ClimbSurfaceTrianglesTested, TrianglesTested);
+	Counters.Commit();
 	return Found;
 }
 
@@ -721,16 +1229,31 @@ bool URogueClimbSurfaceComponent::OverlapAny(const FVector& Position, const FQua
 
 	const double Radius = Shape.IsSphere() ? Shape.GetSphereRadius() : Shape.GetCapsuleRadius();
 	const double HalfSegment = Shape.IsCapsule() ? Shape.GetCapsuleAxisHalfLength() : 0.0;
+	const int32 TreeMode = GetTreeMode();
 	int32 Found = INDEX_NONE;
+	int32 BruteFound = INDEX_NONE;
 	if (HalfSegment <= UE_KINDA_SMALL_NUMBER)
 	{
 		const Chaos::TSphere<Chaos::FReal, 3> Sphere(Chaos::FVec3::ZeroVector, Radius);
-		Found = FindOverlap(Sphere, Radius, Position, Rotation);
+		Found = FindOverlap(Sphere, Radius, Position, Rotation, TreeMode != 0);
+		if (TreeMode == 2)
+		{
+			BruteFound = FindOverlap(Sphere, Radius, Position, Rotation, false);
+		}
 	}
 	else
 	{
 		const Chaos::FCapsule Capsule(Chaos::FVec3(0.0, 0.0, -HalfSegment), Chaos::FVec3(0.0, 0.0, HalfSegment), Radius);
-		Found = FindOverlap(Capsule, Radius + HalfSegment, Position, Rotation);
+		Found = FindOverlap(Capsule, Radius + HalfSegment, Position, Rotation, TreeMode != 0);
+		if (TreeMode == 2)
+		{
+			BruteFound = FindOverlap(Capsule, Radius + HalfSegment, Position, Rotation, false);
+		}
+	}
+	// Any overlapping triangle answers "yes", and the two walks meet them in a different order: compare yes / no only.
+	if (TreeMode == 2 && (Found == INDEX_NONE) != (BruteFound == INDEX_NONE))
+	{
+		ReportTreeMismatch(TEXT("overlap"), Found, Found != INDEX_NONE ? 1.0 : 0.0, BruteFound, BruteFound != INDEX_NONE ? 1.0 : 0.0);
 	}
 
 #if ENABLE_DRAW_DEBUG
@@ -740,6 +1263,16 @@ bool URogueClimbSurfaceComponent::OverlapAny(const FVector& Position, const FQua
 	}
 #endif
 	return Found != INDEX_NONE;
+}
+
+
+void URogueClimbSurfaceComponent::NoteRegionEntered(int32 Region, int32 NumTriangles)
+{
+	if (RegionQueries.IsValidIndex(Region))
+	{
+		++RegionQueries[Region];
+		RegionTriangles[Region] += uint32(NumTriangles);
+	}
 }
 
 
@@ -766,13 +1299,27 @@ void URogueClimbSurfaceComponent::DrawDebug(int32 Level) const
 	for (int32 Region = 0; Region < Data.Regions.Num(); ++Region)
 	{
 		const FBox& Box = RegionBounds[Region];
-		const FColor Color = FColor::MakeRandomSeededColor(Region + 1);
-		DrawDebugBox(World, Box.GetCenter(), Box.GetExtent(), Color, false, -1.0f, SDPG_World, 2.0f);
-		DrawDebugString(World, Box.GetCenter(), FString::Printf(TEXT("%s (%d)"), *Data.Regions[Region].Bone.ToString(), Data.Regions[Region].NumTriangles),
-			nullptr, Color, 0.0f, true);
+		const FRogueClimbSurfaceRegion& Info = Data.Regions[Region];
+		const uint32 Queries = RegionQueries.IsValidIndex(Region) ? RegionQueries[Region] : 0;
+		if (Queries > 0)
+		{
+			// Entered by climb queries since the last draw: bold, over the giant, with what it cost.
+			const FColor Color = FColor::MakeRandomSeededColor(Region + 1);
+			DrawDebugBox(World, Box.GetCenter(), Box.GetExtent(), Color, false, -1.0f, SDPG_Foreground, 6.0f);
+			DrawDebugString(World, Box.GetCenter(), FString::Printf(TEXT("%s: %u queries, %s tris (of %d)"), *Info.Bone.ToString(), Queries,
+				*FString::FormatAsNumber(int32(RegionTriangles[Region])), Info.NumTriangles), nullptr, Color, 0.0f, true, 1.2f);
+		}
+		else
+		{
+			// Not entered: its loose box (from the bones), what a query tests before skinning the region.
+			const FBox& Loose = RegionLooseBounds[Region];
+			const FColor Grey(120, 120, 120);
+			DrawDebugBox(World, Loose.GetCenter(), Loose.GetExtent(), Grey, false, -1.0f, SDPG_World, 0.5f);
+			DrawDebugString(World, Loose.GetCenter(), FString::Printf(TEXT("%s (%d)"), *Info.Bone.ToString(), Info.NumTriangles), nullptr, Grey, 0.0f, false, 0.8f);
+		}
 	}
 
-	if (Level >= 2)
+	if (Level == 2)
 	{
 		for (int32 Region = 0; Region < Data.Regions.Num(); ++Region)
 		{
@@ -785,6 +1332,29 @@ void URogueClimbSurfaceComponent::DrawDebug(int32 Level) const
 				DrawDebugLine(World, A, B, Color, false, -1.0f, SDPG_World, 0.0f);
 				DrawDebugLine(World, B, C, Color, false, -1.0f, SDPG_World, 0.0f);
 				DrawDebugLine(World, C, A, Color, false, -1.0f, SDPG_World, 0.0f);
+			}
+		}
+	}
+
+	if (Level >= 3 && bHasTrees)
+	{
+		// The leaf boxes of the regions the queries entered (refit in the tick): tight where the region moves rigidly,
+		// stretched where triangles span a bending joint.
+		for (int32 Region = 0; Region < Data.Regions.Num(); ++Region)
+		{
+			if (RegionQueries[Region] == 0 || RegionRefitSkin[Region] != UpdateSerial)
+			{
+				continue;
+			}
+			const FColor Color = FColor::MakeRandomSeededColor(Region + 1);
+			const FRogueClimbSurfaceRegion& Info = Data.Regions[Region];
+			for (int32 NodeIndex = Info.FirstNode; NodeIndex < Info.FirstNode + Info.NumNodes; ++NodeIndex)
+			{
+				if (Data.Nodes[NodeIndex].IsLeaf())
+				{
+					const FRogueClimbSurfaceNodeBounds& Bounds = NodeBounds[NodeIndex];
+					DrawDebugBox(World, (Bounds.Min + Bounds.Max) * 0.5, (Bounds.Max - Bounds.Min) * 0.5, Color, false, -1.0f, SDPG_World, 0.0f);
+				}
 			}
 		}
 	}

@@ -4,6 +4,7 @@
 
 #include "AI/Giant/RogueClimbShell.h"
 #include "AI/Giant/RogueClimbSurfaceData.h"
+#include "Algo/Sort.h"
 #include "AnimPose.h"
 #include "Animation/AnimSequence.h"
 #include "Async/ParallelFor.h"
@@ -1376,6 +1377,47 @@ void RogueClimbShellBaker::Compare(URogueClimbShell& Shell)
 }
 
 
+namespace
+{
+	/**
+	 * Builds the tree node for Triangles[First, First + Count) and, below it, the whole subtree (see
+	 * FRogueClimbSurfaceNode), reordering those triangles so each leaf's are contiguous. Median split: sort the
+	 * triangles by their centre along the longest axis of the centres' box, and halve. Returns the subtree's depth.
+	 */
+	int32 BuildTreeNode(TArray<FIntVector>& Triangles, const TArray<FVector3f>& Positions, int32 First, int32 Count, int32 MaxLeaf,
+		TArray<FRogueClimbSurfaceNode>& OutNodes)
+	{
+		const int32 NodeIndex = OutNodes.AddDefaulted();
+		if (Count <= MaxLeaf)
+		{
+			OutNodes[NodeIndex].Index = First;
+			OutNodes[NodeIndex].NumTriangles = Count;
+			return 1;
+		}
+
+		// Three times the centre: only the order matters.
+		auto Centre = [&Positions](const FIntVector& Corners) { return Positions[Corners.X] + Positions[Corners.Y] + Positions[Corners.Z]; };
+		FBox3f Centres(ForceInit);
+		for (int32 Triangle = First; Triangle < First + Count; ++Triangle)
+		{
+			Centres += Centre(Triangles[Triangle]);
+		}
+		const FVector3f Size = Centres.GetSize();
+		const int32 Axis = (Size.X >= Size.Y && Size.X >= Size.Z) ? 0 : (Size.Y >= Size.Z ? 1 : 2);
+		Algo::Sort(MakeArrayView(Triangles.GetData() + First, Count),
+			[&Centre, Axis](const FIntVector& Left, const FIntVector& Right) { return Centre(Left)[Axis] < Centre(Right)[Axis]; });
+
+		const int32 LeftCount = Count / 2;
+		const int32 LeftDepth = BuildTreeNode(Triangles, Positions, First, LeftCount, MaxLeaf, OutNodes);
+		const int32 RightIndex = OutNodes.Num();
+		const int32 RightDepth = BuildTreeNode(Triangles, Positions, First + LeftCount, Count - LeftCount, MaxLeaf, OutNodes);
+		OutNodes[NodeIndex].Index = RightIndex;
+		OutNodes[NodeIndex].NumTriangles = 0;
+		return 1 + FMath::Max(LeftDepth, RightDepth);
+	}
+}
+
+
 void RogueClimbShellBaker::BakeSurface(URogueClimbSurfaceData& Surface)
 {
 	const double StartSeconds = FPlatformTime::Seconds();
@@ -1499,6 +1541,45 @@ void RogueClimbShellBaker::BakeSurface(URogueClimbSurfaceData& Surface)
 		return;
 	}
 
+	// One tree per region, built in the bind pose. Its shape never changes; the runtime only refits its boxes.
+	TArray<FRogueClimbSurfaceNode> Nodes;
+	const int32 MaxLeaf = FMath::Clamp(Surface.MaxLeafTriangles, 1, 64);
+	for (FRogueClimbSurfaceRegion& Region : Regions)
+	{
+		Region.FirstNode = Nodes.Num();
+		Region.TreeDepth = BuildTreeNode(Triangles, Positions, Region.FirstTriangle, Region.NumTriangles, MaxLeaf, Nodes);
+		Region.NumNodes = Nodes.Num() - Region.FirstNode;
+	}
+
+	// Per region, per bone weighted to its vertices: those vertices' box in the bone's bind space (see FRogueClimbSurfaceBoneBox).
+	TArray<FRogueClimbSurfaceBoneBox> BoneBoxes;
+	for (FRogueClimbSurfaceRegion& Region : Regions)
+	{
+		TMap<int32, FBox3f> ByBone;
+		for (int32 Index = Region.FirstVertex; Index < Region.FirstVertex + Region.NumVertices; ++Index)
+		{
+			const int32 Vertex = RegionVertices[Index];
+			const FVector Position(Positions[Vertex]);
+			for (int32 Influence = InfluenceStart[Vertex]; Influence < InfluenceStart[Vertex + 1]; ++Influence)
+			{
+				const int32 Bone = InfluenceBones[Influence];
+				const FVector Local = Bones[Bone].BindPose.InverseTransformPosition(Position);
+				ByBone.FindOrAdd(Bone, FBox3f(ForceInit)) += FVector3f(Local);
+			}
+		}
+		ByBone.KeySort(TLess<int32>());
+		Region.FirstBoneBox = BoneBoxes.Num();
+		for (const TPair<int32, FBox3f>& Entry : ByBone)
+		{
+			FRogueClimbSurfaceBoneBox& Box = BoneBoxes.AddDefaulted_GetRef();
+			Box.Bone = Entry.Key;
+			// A hair of padding for float rounding; the box is conservative by construction.
+			Box.Min = Entry.Value.Min - FVector3f(0.01f);
+			Box.Max = Entry.Value.Max + FVector3f(0.01f);
+		}
+		Region.NumBoneBoxes = BoneBoxes.Num() - Region.FirstBoneBox;
+	}
+
 	Surface.Modify();
 	Surface.Bones = MoveTemp(Bones);
 	Surface.Positions = MoveTemp(Positions);
@@ -1506,6 +1587,9 @@ void RogueClimbShellBaker::BakeSurface(URogueClimbSurfaceData& Surface)
 	Surface.InfluenceBones = MoveTemp(InfluenceBones);
 	Surface.InfluenceWeights = MoveTemp(InfluenceWeights);
 	Surface.Triangles = MoveTemp(Triangles);
+	Surface.Nodes = MoveTemp(Nodes);
+	Surface.NumNodes = Surface.Nodes.Num();
+	Surface.BoneBoxes = MoveTemp(BoneBoxes);
 	Surface.RegionVertices = MoveTemp(RegionVertices);
 	Surface.Regions = MoveTemp(Regions);
 	Surface.NumVertices = NumVertices;
@@ -1515,15 +1599,17 @@ void RogueClimbShellBaker::BakeSurface(URogueClimbSurfaceData& Surface)
 	Surface.BakedFrom = FString::Printf(TEXT("%s, LOD %d"), *Surface.SourceMesh->GetName(), Surface.SourceLOD);
 	Surface.MarkPackageDirty();
 
-	UE_LOG(LogRogueClimbShell, Display, TEXT("%s: baked %d triangles, %d vertices (welded), %d bones, up to %d influences per vertex, %d triangles rewound outward, in %.2f s. Save the asset."),
-		*Surface.GetName(), Surface.NumTriangles, NumVertices, Surface.Bones.Num(), MaxInfluences, Flipped, FPlatformTime::Seconds() - StartSeconds);
+	UE_LOG(LogRogueClimbShell, Display, TEXT("%s: baked %d triangles, %d vertices (welded), %d bones, up to %d influences per vertex, %d triangles rewound outward, %d tree nodes (leaves of up to %d triangles), %d bone boxes, in %.2f s. Save the asset."),
+		*Surface.GetName(), Surface.NumTriangles, NumVertices, Surface.Bones.Num(), MaxInfluences, Flipped, Surface.NumNodes, MaxLeaf, Surface.BoneBoxes.Num(),
+		FPlatformTime::Seconds() - StartSeconds);
 	for (const TPair<FName, FSlotStats>& Slot : Data.Slots)
 	{
 		UE_LOG(LogRogueClimbShell, Display, TEXT("  slot %-24s %6d triangles%s"), *Slot.Key.ToString(), Slot.Value.Triangles, Slot.Value.bExcluded ? TEXT("  (excluded)") : TEXT(""));
 	}
 	for (const FRogueClimbSurfaceRegion& Region : Surface.Regions)
 	{
-		UE_LOG(LogRogueClimbShell, Display, TEXT("  region %-16s %6d triangles %6d vertices"), *Region.Bone.ToString(), Region.NumTriangles, Region.NumVertices);
+		UE_LOG(LogRogueClimbShell, Display, TEXT("  region %-16s %6d triangles %6d vertices %6d tree nodes, depth %2d, %3d bone boxes"), *Region.Bone.ToString(), Region.NumTriangles,
+			Region.NumVertices, Region.NumNodes, Region.TreeDepth, Region.NumBoneBoxes);
 	}
 	if (Data.IslandTrianglesMoved > 0)
 	{
