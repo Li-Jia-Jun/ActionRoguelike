@@ -12,7 +12,7 @@
 #include "RogueCornerTurnTransition.h"
 #include "RogueSharedGameplayTags.h"
 #include "RogueClimbRollingBall.h"
-#include "RogueClimbQuery.h"
+#include "RogueSurfaceQuery.h"
 #include "RogueGameTypes.h"
 #include "AI/Giant/RogueClimbSurfaceComponent.h"
 #include "AI/Giant/RogueClimbSurfaceSubsystem.h"
@@ -1122,7 +1122,7 @@ bool URogueCharacterMoverComponent::DoesClimbCapsuleFit(const FVector& Center, c
 	const float Skin = FMath::Max(ClimbFitSkin, 0.0f);
 	const float Radius = FMath::Max(CapR - Skin, 1.0f);
 	const FCollisionShape Shape = FCollisionShape::MakeCapsule(Radius, FMath::Max(CapHH - Skin, Radius));
-	return !RogueClimbQuery::OverlapAnyTest(World, Center, Rotation, Shape, ClimbQueryParams);
+	return !RogueSurfaceQuery::OverlapAnyTest(World, Center, Rotation, CLIMB_CHANNEL, Shape, ClimbQueryParams);
 }
 
 FVector URogueCharacterMoverComponent::GetClimbSampleUpBias(const FVector& PlaneNormal) const
@@ -1570,7 +1570,7 @@ FClimbFootProbeResult URogueCharacterMoverComponent::ProbeFoot(const FVector& Fo
 
 	const FCollisionShape Sphere = FCollisionShape::MakeSphere(Radius);
 	FHitResult Hit;
-	const bool bHit = RogueClimbQuery::SweepSingle(GetWorld(), Hit, Origin, End, FQuat::Identity, Sphere, ClimbQueryParams);
+	const bool bHit = RogueSurfaceQuery::SweepSingle(GetWorld(), Hit, Origin, End, FQuat::Identity, CLIMB_CHANNEL, Sphere, ClimbQueryParams);
 
 	if (bHit && !Hit.bStartPenetrating)
 	{
@@ -1618,7 +1618,7 @@ FClimbHandGrip URogueCharacterMoverComponent::ProbeContactToward(const FVector& 
 
 	const FCollisionShape Sphere = FCollisionShape::MakeSphere(Radius);
 	FHitResult Hit;
-	if (RogueClimbQuery::SweepSingle(GetWorld(), Hit, Origin, End, FQuat::Identity, Sphere, ClimbQueryParams)
+	if (RogueSurfaceQuery::SweepSingle(GetWorld(), Hit, Origin, End, FQuat::Identity, CLIMB_CHANNEL, Sphere, ClimbQueryParams)
 		&& !Hit.bStartPenetrating)
 	{
 		const bool bSameFace = FVector::DotProduct(Hit.ImpactNormal, Normal) > 0.3f;
@@ -2418,7 +2418,7 @@ void URogueCharacterMoverComponent::BuildClimbSurfaceMap(FClimbSurfaceMap& OutMa
 	{
 		++ClimbMapTraceCount; // the rolling ball's cost log compares against it (game.climbing.DebugRollingBall)
 		FHitResult Hit;
-		if (!RogueClimbQuery::LineTraceSingle(World, Hit, Start, End, ClimbQueryParams) || Hit.bStartPenetrating)
+		if (!RogueSurfaceQuery::LineTraceSingle(World, Hit, Start, End, CLIMB_CHANNEL, ClimbQueryParams) || Hit.bStartPenetrating)
 		{
 			return false; // nothing there (a hole, past an edge), or the trace began inside geometry
 		}
@@ -3631,7 +3631,7 @@ FRogueCornerTurnState::FPredictedHold URogueCharacterMoverComponent::PredictCorn
 	const FVector TraceEnd = PlaneSpot - N * Reach;
 	FHitResult Hit;
 	FString TraceResult = TEXT("nothing");
-	if (RogueClimbQuery::LineTraceSingle(World, Hit, TraceStart, TraceEnd, ClimbQueryParams))
+	if (RogueSurfaceQuery::LineTraceSingle(World, Hit, TraceStart, TraceEnd, CLIMB_CHANNEL, ClimbQueryParams))
 	{
 		const FVector HitNormal = Hit.ImpactNormal.GetSafeNormal();
 		const double OwnDot = FVector::DotProduct(HitNormal, N);
@@ -5324,7 +5324,7 @@ bool URogueCharacterMoverComponent::FindHandFallbackGrip(const FVector& VoidTarg
 		const FVector Origin = Sample + WallNormal * HandProbeBackoff;
 		const FVector End = Origin - WallNormal * (HandProbeBackoff + HandProbeReach);
 		FHitResult Hit;
-		if (RogueClimbQuery::SweepSingle(GetWorld(), Hit, Origin, End, FQuat::Identity, Sphere, ClimbQueryParams)
+		if (RogueSurfaceQuery::SweepSingle(GetWorld(), Hit, Origin, End, FQuat::Identity, CLIMB_CHANNEL, Sphere, ClimbQueryParams)
 			&& !Hit.bStartPenetrating)
 		{
 			const bool bSameFace = FVector::DotProduct(Hit.ImpactNormal, WallNormal) > 0.3f;
@@ -5363,7 +5363,7 @@ namespace
 		const FVector& End, FClimbRollingBallHit& OutHit)
 	{
 		FHitResult Hit;
-		if (!RogueClimbQuery::SweepSingle(&World, Hit, Start, End, FQuat::Identity, Ball, Params))
+		if (!RogueSurfaceQuery::SweepSingle(&World, Hit, Start, End, FQuat::Identity, CLIMB_CHANNEL, Ball, Params))
 		{
 			return false;
 		}
@@ -5406,7 +5406,7 @@ bool URogueCharacterMoverComponent::FitClimbCapsulePushedOut(FVector& Location, 
 	for (float Push = 0.0f; Push <= MaxPushOut + KINDA_SMALL_NUMBER; Push += PushStep)
 	{
 		const FVector Candidate = Location + OutDirection * Push;
-		if (!RogueClimbQuery::OverlapAnyTest(World, Candidate, Rotation, FitCapsule, ClimbQueryParams))
+		if (!RogueSurfaceQuery::OverlapAnyTest(World, Candidate, Rotation, CLIMB_CHANNEL, FitCapsule, ClimbQueryParams))
 		{
 			Location = Candidate;
 			return true;
@@ -6626,7 +6626,7 @@ ERogueMantleLip URogueCharacterMoverComponent::FindMantleLip(const FVector& Feet
 		const FVector Start = Feet + WallUp * H;
 		const FVector End = Start - WallNormal * Reach;
 		FHitResult Hit;
-		const bool bHit = RogueClimbQuery::LineTraceSingle(World, Hit, Start, End, ClimbQueryParams);
+		const bool bHit = RogueSurfaceQuery::LineTraceSingle(World, Hit, Start, End, CLIMB_CHANNEL, ClimbQueryParams);
 		const uint8 Kind = !bHit ? ProbeMiss : (FVector::DotProduct(Hit.ImpactNormal, Up) < GetMantleWalkableDot() ? ProbeFace : ProbeWalkable);
 		OutPoint = bHit ? Hit.ImpactPoint : End;
 #if ENABLE_DRAW_DEBUG
@@ -6755,7 +6755,7 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 	const FVector DownStart = Inland + Up * MaxInlandRise;
 	const FVector DownEnd = Inland - Up * MantleDownReach;
 	FHitResult DownHit;
-	const bool bLandingHit = bLipFound && RogueClimbQuery::LineTraceSingle(World, DownHit, DownStart, DownEnd, ClimbQueryParams);
+	const bool bLandingHit = bLipFound && RogueSurfaceQuery::LineTraceSingle(World, DownHit, DownStart, DownEnd, CLIMB_CHANNEL, ClimbQueryParams);
 	// A trace starting inside something (a roof low over the top) reports a hit at its start: no landing.
 	const bool bWalkable = bLandingHit && !DownHit.bStartPenetrating && (FVector::DotProduct(DownHit.ImpactNormal, Up) >= GetMantleWalkableDot());
 
@@ -6787,7 +6787,7 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 		// Start above the slope in FREE space (a start-penetration would read as a false blocker), sweep straight DOWN.
 		SweepStart = DownHit.ImpactPoint + Up * (CapHH + MantleFitSweepClearance);
 		const FVector SweepEnd = DownHit.ImpactPoint + Up * (CapHH - MantleFitSweepClearance - Skin);
-		bSweepHit = RogueClimbQuery::SweepSingle(World, SweepHit, SweepStart, SweepEnd, FQuat::Identity, FitCapsule, ClimbQueryParams);
+		bSweepHit = RogueSurfaceQuery::SweepSingle(World, SweepHit, SweepStart, SweepEnd, FQuat::Identity, CLIMB_CHANNEL, FitCapsule, ClimbQueryParams);
 
 		if (bSweepHit && !SweepHit.bStartPenetrating)
 		{
@@ -6803,7 +6803,7 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 				// under the centre is walkable, within the walking mode's FloorSweepDistance below the feet.
 				const UCommonLegacyMovementSettings* Legacy = FindSharedSettings<UCommonLegacyMovementSettings>();
 				const float FloorReach = Legacy ? Legacy->FloorSweepDistance : 40.0f;
-				const bool bGroundHit = RogueClimbQuery::LineTraceSingle(World, GroundHit, RestCenter, RestFeet - Up * FloorReach, ClimbQueryParams);
+				const bool bGroundHit = RogueSurfaceQuery::LineTraceSingle(World, GroundHit, RestCenter, RestFeet - Up * FloorReach, CLIMB_CHANNEL, ClimbQueryParams);
 				bRestOnRim = bGroundHit && !GroundHit.bStartPenetrating && (FVector::DotProduct(GroundHit.ImpactNormal, Up) >= GetMantleWalkableDot());
 				bFits = bRestOnRim;
 			}
@@ -7087,7 +7087,7 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 	// A small capsule in the lower front; collision-free => at an edge. If it's blocked there's still ground ahead.
 	const FVector GateCenter = Feet + Forward * MantleDownGateForwardOffset - Up * MantleDownGateDownOffset;
 	const FCollisionShape GateShape = FCollisionShape::MakeCapsule(MantleDownGateRadius, MantleDownGateHalfHeight);
-	const bool bGateBlocked = RogueClimbQuery::OverlapAnyTest(GetWorld(), GateCenter, FQuat::Identity, GateShape, ClimbQueryParams);
+	const bool bGateBlocked = RogueSurfaceQuery::OverlapAnyTest(GetWorld(), GateCenter, FQuat::Identity, CLIMB_CHANNEL, GateShape, ClimbQueryParams);
 
 #if ENABLE_DRAW_DEBUG
 	const bool bDebugDraw = CVarClimbingDebugDrawing.GetValueOnGameThread();
@@ -7121,7 +7121,7 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 		const FVector Origin = Feet + Forward * FrontDist - Up * Depth;
 		const FVector End = Feet - Forward * CapR - Up * Depth; // fire back toward (and just past) the character line
 		FHitResult Hit;
-		const bool bHit = RogueClimbQuery::LineTraceSingle(GetWorld(), Hit, Origin, End, ClimbQueryParams);
+		const bool bHit = RogueSurfaceQuery::LineTraceSingle(GetWorld(), Hit, Origin, End, CLIMB_CHANNEL, ClimbQueryParams);
 		const bool bFace = bHit && IsSurfaceClimbable(FVector::DotProduct(Hit.ImpactNormal, Up));
 		if (bFace)
 		{
@@ -7183,7 +7183,7 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 			const FVector Mid = TopFaceHit + WallUp * (ScanStep * s);
 			// Perpendicular into the face (-WallNormal), matching the face probe: consistent ~CapR clearance at any tilt.
 			FHitResult ScanHit;
-			const bool bScanHit = RogueClimbQuery::LineTraceSingle(GetWorld(), ScanHit, Mid + WallNormal * ScanReach, Mid - WallNormal * CapR, ClimbQueryParams);
+			const bool bScanHit = RogueSurfaceQuery::LineTraceSingle(GetWorld(), ScanHit, Mid + WallNormal * ScanReach, Mid - WallNormal * CapR, CLIMB_CHANNEL, ClimbQueryParams);
 			if (bScanHit && IsSurfaceClimbable(FVector::DotProduct(ScanHit.ImpactNormal, Up)))
 			{
 				LipPoint = ScanHit.ImpactPoint; // still on the face -> the lip is at least this high
@@ -7203,7 +7203,7 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 	const float CorridorRadius = FMath::Max(1.0f, HangR - ClimbFitSkin);
 	const float CorridorHalfHeight = FMath::Max(CorridorRadius, (CorridorTop - HangFeet).Size() * 0.5f); // tips land on HangFeet / CorridorTop
 	const FCollisionShape CorridorCapsule = FCollisionShape::MakeCapsule(CorridorRadius, CorridorHalfHeight);
-	const bool bCorridorClear = !RogueClimbQuery::OverlapAnyTest(GetWorld(), CorridorCenter, HangQuat, CorridorCapsule, ClimbQueryParams);
+	const bool bCorridorClear = !RogueSurfaceQuery::OverlapAnyTest(GetWorld(), CorridorCenter, HangQuat, CLIMB_CHANNEL, CorridorCapsule, ClimbQueryParams);
 
 	bMantleDownAvailable = bFacingOk && bHeightOk && bCorridorClear;
 

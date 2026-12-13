@@ -1,27 +1,28 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
-#include "RogueClimbQuery.h"
-#include "RogueGameTypes.h"
+#include "RogueSurfaceQuery.h"
 #include "AI/Giant/RogueClimbSurfaceComponent.h"
 #include "AI/Giant/RogueClimbSurfaceSubsystem.h"
 #include "CollisionQueryParams.h"
 #include "CollisionShape.h"
+#include "Engine/EngineTypes.h"
 #include "Engine/HitResult.h"
 #include "Engine/World.h"
 
 
-DECLARE_CYCLE_STAT(TEXT("Climb queries: total"), STAT_ClimbQueryTotal, STATGROUP_RogueClimbSurface);
-DECLARE_CYCLE_STAT(TEXT("Climb queries: physics world"), STAT_ClimbQueryWorld, STATGROUP_RogueClimbSurface);
-DECLARE_DWORD_COUNTER_STAT(TEXT("Climb queries: line traces"), STAT_ClimbQueryLineTraces, STATGROUP_RogueClimbSurface);
-DECLARE_DWORD_COUNTER_STAT(TEXT("Climb queries: sweeps"), STAT_ClimbQuerySweeps, STATGROUP_RogueClimbSurface);
-DECLARE_DWORD_COUNTER_STAT(TEXT("Climb queries: overlaps"), STAT_ClimbQueryOverlaps, STATGROUP_RogueClimbSurface);
+// Named "Climb queries: ..." before the rename (the measurements in the climb docs).
+DECLARE_CYCLE_STAT(TEXT("Surface queries: total"), STAT_SurfaceQueryTotal, STATGROUP_RogueClimbSurface);
+DECLARE_CYCLE_STAT(TEXT("Surface queries: physics world"), STAT_SurfaceQueryWorld, STATGROUP_RogueClimbSurface);
+DECLARE_DWORD_COUNTER_STAT(TEXT("Surface queries: line traces"), STAT_SurfaceQueryLineTraces, STATGROUP_RogueClimbSurface);
+DECLARE_DWORD_COUNTER_STAT(TEXT("Surface queries: sweeps"), STAT_SurfaceQuerySweeps, STATGROUP_RogueClimbSurface);
+DECLARE_DWORD_COUNTER_STAT(TEXT("Surface queries: overlaps"), STAT_SurfaceQueryOverlaps, STATGROUP_RogueClimbSurface);
 
 
 namespace
 {
 	using FSurfaceList = TArray<URogueClimbSurfaceComponent*, TInlineAllocator<4>>;
 
-	/** Climb surfaces near the query box, if the world has any. */
+	/** Skinned surfaces near the query box, if the world has any. */
 	bool FindSurfaces(const UWorld* World, const FBox& QueryBounds, const FCollisionQueryParams& Params, FSurfaceList& OutSurfaces)
 	{
 		const URogueClimbSurfaceSubsystem* Subsystem = World ? World->GetSubsystem<URogueClimbSurfaceSubsystem>() : nullptr;
@@ -41,15 +42,16 @@ namespace
 }
 
 
-bool RogueClimbQuery::LineTraceSingle(const UWorld* World, FHitResult& OutHit, const FVector& Start, const FVector& End, const FCollisionQueryParams& Params)
+bool RogueSurfaceQuery::LineTraceSingle(const UWorld* World, FHitResult& OutHit, const FVector& Start, const FVector& End,
+	ECollisionChannel Channel, const FCollisionQueryParams& Params)
 {
-	SCOPE_CYCLE_COUNTER(STAT_ClimbQueryTotal);
-	INC_DWORD_STAT(STAT_ClimbQueryLineTraces);
+	SCOPE_CYCLE_COUNTER(STAT_SurfaceQueryTotal);
+	INC_DWORD_STAT(STAT_SurfaceQueryLineTraces);
 
 	bool bHit = false;
 	{
-		SCOPE_CYCLE_COUNTER(STAT_ClimbQueryWorld);
-		bHit = World->LineTraceSingleByChannel(OutHit, Start, End, CLIMB_CHANNEL, Params);
+		SCOPE_CYCLE_COUNTER(STAT_SurfaceQueryWorld);
+		bHit = World->LineTraceSingleByChannel(OutHit, Start, End, Channel, Params);
 	}
 
 	FBox Bounds(Start, Start);
@@ -72,16 +74,16 @@ bool RogueClimbQuery::LineTraceSingle(const UWorld* World, FHitResult& OutHit, c
 }
 
 
-bool RogueClimbQuery::SweepSingle(const UWorld* World, FHitResult& OutHit, const FVector& Start, const FVector& End, const FQuat& Rotation,
-	const FCollisionShape& Shape, const FCollisionQueryParams& Params)
+bool RogueSurfaceQuery::SweepSingle(const UWorld* World, FHitResult& OutHit, const FVector& Start, const FVector& End, const FQuat& Rotation,
+	ECollisionChannel Channel, const FCollisionShape& Shape, const FCollisionQueryParams& Params)
 {
-	SCOPE_CYCLE_COUNTER(STAT_ClimbQueryTotal);
-	INC_DWORD_STAT(STAT_ClimbQuerySweeps);
+	SCOPE_CYCLE_COUNTER(STAT_SurfaceQueryTotal);
+	INC_DWORD_STAT(STAT_SurfaceQuerySweeps);
 
 	bool bHit = false;
 	{
-		SCOPE_CYCLE_COUNTER(STAT_ClimbQueryWorld);
-		bHit = World->SweepSingleByChannel(OutHit, Start, End, Rotation, CLIMB_CHANNEL, Shape, Params);
+		SCOPE_CYCLE_COUNTER(STAT_SurfaceQueryWorld);
+		bHit = World->SweepSingleByChannel(OutHit, Start, End, Rotation, Channel, Shape, Params);
 	}
 
 	FBox Bounds(Start, Start);
@@ -103,15 +105,15 @@ bool RogueClimbQuery::SweepSingle(const UWorld* World, FHitResult& OutHit, const
 }
 
 
-bool RogueClimbQuery::OverlapAnyTest(const UWorld* World, const FVector& Position, const FQuat& Rotation, const FCollisionShape& Shape,
-	const FCollisionQueryParams& Params)
+bool RogueSurfaceQuery::OverlapAnyTest(const UWorld* World, const FVector& Position, const FQuat& Rotation,
+	ECollisionChannel Channel, const FCollisionShape& Shape, const FCollisionQueryParams& Params)
 {
-	SCOPE_CYCLE_COUNTER(STAT_ClimbQueryTotal);
-	INC_DWORD_STAT(STAT_ClimbQueryOverlaps);
+	SCOPE_CYCLE_COUNTER(STAT_SurfaceQueryTotal);
+	INC_DWORD_STAT(STAT_SurfaceQueryOverlaps);
 
 	{
-		SCOPE_CYCLE_COUNTER(STAT_ClimbQueryWorld);
-		if (World->OverlapAnyTestByChannel(Position, Rotation, CLIMB_CHANNEL, Shape, Params))
+		SCOPE_CYCLE_COUNTER(STAT_SurfaceQueryWorld);
+		if (World->OverlapAnyTestByChannel(Position, Rotation, Channel, Shape, Params))
 		{
 			return true;
 		}

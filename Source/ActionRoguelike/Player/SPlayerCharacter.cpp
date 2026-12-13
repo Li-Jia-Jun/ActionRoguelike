@@ -18,6 +18,10 @@
 #include "Backends/MoverStandaloneLiaison.h"
 #include "MoverDataModelTypes.h"
 #include "MotionWarpingComponent.h"
+#include "Animation/RogueFootIKComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "TimerManager.h"
 
 ASPlayerCharacter::ASPlayerCharacter()
 {
@@ -37,6 +41,8 @@ ASPlayerCharacter::ASPlayerCharacter()
 
 	// Present before UMoverComponent::InitializeComponent, which auto-wires the Mover motion-warping adapter to it.
 	MotionWarpingComp = CreateDefaultSubobject<UMotionWarpingComponent>("MotionWarpingComp");
+
+	FootIKComp = CreateDefaultSubobject<URogueFootIKComponent>("FootIKComp");
 
 	// The inherited CharacterMovementComponent is neutralized in BeginPlay so it never fights Mover for the capsule.
 	bUseControllerRotationYaw = false;

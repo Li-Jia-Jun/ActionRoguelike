@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="400" viewBox="0 0 960 400" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif">
+<title>Two panels. 1, ground foot IK on a slope, side view: the clip puts both feet on the flat plane through the root (the capsule's bottom), so the uphill foot sinks into the slope and the downhill foot floats. A trace straight down under each foot finds the ground; its height above the root plane, h, is added to that foot's IK bone (up for the uphill foot, down for the downhill one), and the foot is tilted onto the ground's normal. The pelvis drops by the lower foot's h so the downhill leg can reach. 2, the AnimBP: after Local To Component, three Transform (Modify) Bone nodes add the offsets to the pelvis, ik_foot_l and ik_foot_r in component space, then the existing Leg IK node bends the legs to the moved IK bones.</title>
+<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke"/></marker><marker id="arrs" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke"/></marker></defs>
+<rect x="0.5" y="0.5" width="959" height="399" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<line x1="540.0" y1="20.0" x2="540.0" y2="380.0" stroke="#d0d7de" stroke-width="1.2"/>
+<text x="20.0" y="32.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">1. On a slope: raise one foot, lower the other, drop the pelvis</text>
+<text x="20.0" y="50.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">Side view, walking uphill. The clip's feet stand on the flat plane through the root.</text>
+<polygon points="138.0,332.8 520.0,193.7 520.0,332.0 138.0,332.0" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.4" stroke-linejoin="round"/>
+<path d="M 220.0 132.1 L 220.0 260.1 A 30 30 0 0 0 280.0 260.1 L 280.0 132.1" fill="#eaf2fc" fill-opacity="0.45" stroke="#2f7fd6" stroke-width="1.1" stroke-dasharray="5 3"/>
+<text x="286.0" y="144.1" fill="#2f7fd6" font-size="10.5" font-weight="600" text-anchor="start">capsule</text>
+<line x1="40.0" y1="290.1" x2="512.0" y2="290.1" stroke="#57606a" stroke-width="1.1" stroke-dasharray="6 4"/>
+<text x="392.0" y="283.1" fill="#57606a" font-size="10.5" font-weight="600" text-anchor="start">root plane = the clip's ground</text>
+<circle cx="250.0" cy="290.1" r="3.5" fill="#57606a" stroke="#ffffff" stroke-width="1"/>
+<line x1="197.0" y1="289.1" x2="224.0" y2="289.1" stroke="#6e7781" stroke-width="2.4" stroke-dasharray="3 2"/>
+<circle cx="204.0" cy="280.1" r="3" fill="#6e7781" stroke="#ffffff" stroke-width="1"/>
+<line x1="289.0" y1="289.1" x2="316.0" y2="289.1" stroke="#6e7781" stroke-width="2.4" stroke-dasharray="3 2"/>
+<circle cx="296.0" cy="280.1" r="3" fill="#6e7781" stroke="#ffffff" stroke-width="1"/>
+<line x1="204.0" y1="230.1" x2="204.0" y2="330.1" stroke="#0f9d8a" stroke-width="1.1" stroke-dasharray="3 2"/>
+<circle cx="204.0" cy="308.7" r="3.5" fill="#0f9d8a" stroke="#ffffff" stroke-width="1"/>
+<line x1="194.0" y1="290.1" x2="194.0" y2="308.7" stroke="#d1680f" stroke-width="1.8" marker-end="url(#arrs)"/>
+<line x1="296.0" y1="230.1" x2="296.0" y2="330.1" stroke="#0f9d8a" stroke-width="1.1" stroke-dasharray="3 2"/>
+<circle cx="296.0" cy="275.3" r="3.5" fill="#0f9d8a" stroke="#ffffff" stroke-width="1"/>
+<line x1="286.0" y1="290.1" x2="286.0" y2="275.3" stroke="#d1680f" stroke-width="1.8" marker-end="url(#arrs)"/>
+<circle cx="354.0" cy="254.1" r="2.5" fill="#2f7fd6" stroke="#ffffff" stroke-width="1"/>
+<line x1="354.0" y1="254.1" x2="339.6" y2="214.7" stroke="#2f7fd6" stroke-width="1.4" marker-end="url(#arr)"/>
+<text x="347.6" y="218.7" fill="#2f7fd6" font-size="10.5" font-weight="600" text-anchor="start">ground normal</text>
+<line x1="228.0" y1="172.1" x2="228.0" y2="190.7" stroke="#bf3989" stroke-width="1.8" marker-end="url(#arrs)"/>
+<line x1="222.0" y1="172.1" x2="246.0" y2="172.1" stroke="#6e7781" stroke-width="1" stroke-dasharray="2 2"/>
+<circle cx="250.0" cy="172.1" r="3" fill="#6e7781" stroke="#ffffff" stroke-width="1"/>
+<line x1="250.0" y1="190.7" x2="245.4" y2="252.6" stroke="#1f2328" stroke-width="3.2" stroke-linecap="round"/>
+<line x1="245.4" y1="252.6" x2="204.0" y2="298.7" stroke="#1f2328" stroke-width="3.2" stroke-linecap="round"/>
+<circle cx="245.4" cy="252.6" r="3" fill="#1f2328" stroke="#ffffff" stroke-width="1"/>
+<line x1="204.0" y1="298.7" x2="198.4" y2="310.8" stroke="#1f2328" stroke-width="2.6" stroke-linecap="round"/>
+<line x1="198.4" y1="310.8" x2="222.8" y2="301.9" stroke="#1f2328" stroke-width="2.6" stroke-linecap="round"/>
+<line x1="250.0" y1="190.7" x2="310.4" y2="204.9" stroke="#1f2328" stroke-width="3.2" stroke-linecap="round"/>
+<line x1="310.4" y1="204.9" x2="296.0" y2="265.3" stroke="#1f2328" stroke-width="3.2" stroke-linecap="round"/>
+<circle cx="310.4" cy="204.9" r="3" fill="#1f2328" stroke="#ffffff" stroke-width="1"/>
+<line x1="296.0" y1="265.3" x2="290.4" y2="277.3" stroke="#1f2328" stroke-width="2.6" stroke-linecap="round"/>
+<line x1="290.4" y1="277.3" x2="314.8" y2="268.4" stroke="#1f2328" stroke-width="2.6" stroke-linecap="round"/>
+<circle cx="250.0" cy="190.7" r="4.5" fill="#bf3989" stroke="#ffffff" stroke-width="1"/>
+<text x="20.0" y="100.0" fill="#bf3989" font-size="11" font-weight="600" text-anchor="start">pelvis: down by</text>
+<text x="20.0" y="114.0" fill="#bf3989" font-size="11" font-weight="600" text-anchor="start">the lower foot's h</text>
+<line x1="120.0" y1="110.0" x2="224.0" y2="181.4" stroke="#bf3989" stroke-width="1" marker-end="url(#arr)"/>
+<text x="20.0" y="170.0" fill="#0f9d8a" font-size="11" font-weight="600" text-anchor="start">trace under each foot:</text>
+<text x="20.0" y="184.0" fill="#0f9d8a" font-size="11" font-weight="600" text-anchor="start">50 cm above the plane</text>
+<text x="20.0" y="198.0" fill="#0f9d8a" font-size="11" font-weight="600" text-anchor="start">to 60 cm below</text>
+<line x1="100.0" y1="204.0" x2="201.0" y2="232.1" stroke="#0f9d8a" stroke-width="1" marker-end="url(#arr)"/>
+<text x="352.0" y="130.0" fill="#d1680f" font-size="11" font-weight="600" text-anchor="start">uphill foot: h &gt; 0,</text>
+<text x="352.0" y="144.0" fill="#d1680f" font-size="11" font-weight="600" text-anchor="start">ik_foot raised + tilted</text>
+<line x1="370.0" y1="150.0" x2="288.0" y2="282.7" stroke="#d1680f" stroke-width="1" marker-end="url(#arr)"/>
+<text x="20.0" y="310.0" fill="#d1680f" font-size="11" font-weight="600" text-anchor="start">downhill foot: h &lt; 0,</text>
+<text x="20.0" y="324.0" fill="#d1680f" font-size="11" font-weight="600" text-anchor="start">ik_foot lowered</text>
+<line x1="122.0" y1="306.0" x2="191.0" y2="299.4" stroke="#d1680f" stroke-width="1" marker-end="url(#arr)"/>
+<text x="352.0" y="312.0" fill="#6e7781" font-size="10.5" font-weight="600" text-anchor="start">clip feet, before: one in the slope,</text>
+<text x="352.0" y="325.0" fill="#6e7781" font-size="10.5" font-weight="600" text-anchor="start">one floating above it</text>
+<line x1="380.0" y1="302.0" x2="316.0" y2="291.1" stroke="#6e7781" stroke-width="1" marker-end="url(#arr)"/>
+<text x="20.0" y="346.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">h = the ground's height above the root plane, under each foot (line trace, last frame's foot).</text>
+<text x="20.0" y="362.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">ik_foot += h · up, tilted up → normal (≤ 35°);  pelvis += min(h_left, h_right, 0) · up.</text>
+<text x="20.0" y="378.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">Then Leg IK bends both legs to the moved targets. Without the drop, the downhill leg can't reach.</text>
+<text x="560.0" y="32.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">2. The AnimBP, before Leg IK</text>
+<text x="560.0" y="50.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">New nodes in green; Add to Existing, Component Space.</text>
+<rect x="560" y="64" width="380" height="28" rx="6" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="572.0" y="82.0" fill="#1f2328" font-size="12" font-weight="600" text-anchor="start">… Slot → Inertialization → Local To Component</text>
+<line x1="750.0" y1="93.0" x2="750.0" y2="101.0" stroke="#57606a" stroke-width="1.2" marker-end="url(#arr)"/>
+<rect x="560" y="103" width="380" height="40" rx="6" fill="#e6f6f3" stroke="#0f9d8a" stroke-width="1.2"/>
+<text x="572.0" y="121.0" fill="#0f9d8a" font-size="12" font-weight="700" text-anchor="start">Transform (Modify) Bone · pelvis</text>
+<text x="572.0" y="136.0" fill="#1f2328" font-size="10.5" font-weight="400" text-anchor="start">Translation += PelvisOffset</text>
+<line x1="750.0" y1="144.0" x2="750.0" y2="152.0" stroke="#57606a" stroke-width="1.2" marker-end="url(#arr)"/>
+<rect x="560" y="154" width="380" height="40" rx="6" fill="#e6f6f3" stroke="#0f9d8a" stroke-width="1.2"/>
+<text x="572.0" y="172.0" fill="#0f9d8a" font-size="12" font-weight="700" text-anchor="start">Transform (Modify) Bone · ik_foot_l</text>
+<text x="572.0" y="187.0" fill="#1f2328" font-size="10.5" font-weight="400" text-anchor="start">Translation += LeftFootOffset · Rotation += LeftFootRotation</text>
+<line x1="750.0" y1="195.0" x2="750.0" y2="203.0" stroke="#57606a" stroke-width="1.2" marker-end="url(#arr)"/>
+<rect x="560" y="205" width="380" height="40" rx="6" fill="#e6f6f3" stroke="#0f9d8a" stroke-width="1.2"/>
+<text x="572.0" y="223.0" fill="#0f9d8a" font-size="12" font-weight="700" text-anchor="start">Transform (Modify) Bone · ik_foot_r</text>
+<text x="572.0" y="238.0" fill="#1f2328" font-size="10.5" font-weight="400" text-anchor="start">Translation += RightFootOffset · Rotation += RightFootRotation</text>
+<line x1="750.0" y1="246.0" x2="750.0" y2="254.0" stroke="#57606a" stroke-width="1.2" marker-end="url(#arr)"/>
+<rect x="560" y="256" width="380" height="28" rx="6" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="572.0" y="274.0" fill="#1f2328" font-size="12" font-weight="600" text-anchor="start">Leg IK (existing): legs reach ik_foot_l/r</text>
+<line x1="750.0" y1="285.0" x2="750.0" y2="293.0" stroke="#57606a" stroke-width="1.2" marker-end="url(#arr)"/>
+<rect x="560" y="295" width="380" height="28" rx="6" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.2"/>
+<text x="572.0" y="313.0" fill="#1f2328" font-size="12" font-weight="600" text-anchor="start">Component To Local → Output Pose</text>
+<text x="560.0" y="344.0" fill="#1f2328" font-size="11.5" font-weight="400" text-anchor="start">Alpha on the three = Leg IK Value Current, as on Leg IK.</text>
+<text x="560.0" y="362.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">Values: URogueFootIKComponent on the character</text>
+<text x="560.0" y="378.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">(Left/RightFootOffset, ...Rotation, PelvisOffset).</text>
+</svg>

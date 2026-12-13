@@ -14,10 +14,10 @@ A flat tile on a curved skin drifts off it as you walk: by **h = d² / (2R)** at
 |---|---|
 | The giant's bodies block Pawn, inside the skin | Done in the Blueprint and the physics asset |
 | Climbers ignore the giant in the climb modes | Built, not PIE-tested |
-| Floor tiles | Built, not PIE-tested |
+| Floor tiles | PIE-verified: standing on the giant, feet on its skin with the [ground foot IK](../anim/ground-foot-ik.md) |
 
 ## The problem
-- **You walked into the giant.** The mesh's preset (CharacterMesh) ignores Pawn, and the climb surface only answers climb queries (the Climb channel). So nothing stopped a walking capsule.
+- **You walked into the giant.** The mesh's preset (CharacterMesh) ignores Pawn, and the climb surface isn't in the physics world: only our own queries (`RogueSurfaceQuery`) see it. So nothing stopped a walking capsule.
 - **After a mantle onto the shoulder, you fell.** The mantle's landing check is a climb query and sees the climb surface. The walking mode's floor test sweeps on the capsule's object type (Pawn) and sees nothing there.
 
 ## Blocking walkers: the physics asset, inside the skin
@@ -98,7 +98,7 @@ A flat tile on a curved skin drifts off it as you walk: by **h = d² / (2R)** at
 - **Either tick order works.** The pawn's sim and the floor's tick both run before physics, in no fixed order:
   - sim first: the floor test captures the new tile before it moves this frame, and the based tick applies the move;
   - sim second: it captures the tile already moved, and there's nothing left to apply.
-- **What a re-place costs the pawn:** a height step of up to the tolerance. Mover's floor snapping absorbs it, and the foot IK should hide the rest; that's the thing to watch in PIE.
+- **What a re-place costs the pawn:** a height step of up to the tolerance. Mover's floor snapping absorbs it, and the [ground foot IK](../anim/ground-foot-ik.md) should hide the rest; that's the thing to watch in PIE.
 
 ### Guards
 - **`MaxStepUp` (25 cm):** a tile never goes down cutting deeper than this into the capsule's bottom sphere.
@@ -153,6 +153,7 @@ A flat tile on a curved skin drifts off it as you walk: by **h = d² / (2R)** at
 - **Base-relative climbing is still to do:** the climb modes ignore the giant and use no base.
 
 ## To check in PIE
+Verified: standing on the giant. The rest is checked as the test scene grows:
 - Walk into a leg: stopped at the skin, and the grab still fires.
 - Climb past a bent knee or the armpit: no shove.
 - Mantle onto the shoulder: you stand, no fall. Walk around, then let the giant walk: you ride it.

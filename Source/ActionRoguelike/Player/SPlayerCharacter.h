@@ -21,6 +21,7 @@ class UAnimMontage;
 class URogueCharacterMoverComponent;
 class UCommonLegacyMovementSettings;
 class UMotionWarpingComponent;
+class URogueFootIKComponent;
 struct FInputActionValue;
 struct FInputActionInstance;
 struct FRogueHealthAttribute;
@@ -133,6 +134,10 @@ protected:
 	// Motion Warping for authored traversals (e.g. the mantle). UMoverComponent auto-wires its adapter to this.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Component")
 	TObjectPtr<UMotionWarpingComponent> MotionWarpingComp;
+
+	// Ground foot IK: the ground under each foot, as offsets the AnimBP adds to ik_foot_l/r and the pelvis before Leg IK.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Component")
+	TObjectPtr<URogueFootIKComponent> FootIKComp;
 
 	// --- Cached input, consumed by ProduceInput() each simulation frame ---
 	// Raw local-space move intent (X=forward, Y=right), rotated into world space at input-production time

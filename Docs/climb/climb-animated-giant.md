@@ -21,7 +21,7 @@ At that size, the engine's per-poly collision costs **22.5 ms per giant per fram
 | Per-region trees (BVH, proposal B) | Built, measured in PIE: **0.4 ms** (straight moves) to **0.7 ms** (diagonal) for all climb queries, shoulder included (was up to 6.2 ms) |
 | Skin only the regions reached (proposal G) | Built, measured in PIE: skin **0.15 → 0.01 ms** on a leg; all climb queries **0.3 ms** (straight) to **0.6 ms** (diagonal) on the legs, **0.7–0.8 ms** at the shoulder |
 | Other query speed-ups | Not needed: E would save ~0.01 ms (see Per-region trees → Measured) |
-| Standing on the giant: bodies block Pawn, climbers ignore the giant, floor tiles | Built, not PIE-tested: see [Standing on a giant](climb-giant-floor.md) |
+| Standing on the giant: bodies block Pawn, climbers ignore the giant, floor tiles | Floor tiles PIE-verified; the rest of the checklist as the test scene grows: see [Standing on a giant](climb-giant-floor.md) |
 | Base-relative climbing (a walking giant) | Not started; climb a standing giant until then |
 
 ## The giant
@@ -171,8 +171,8 @@ Keep what per-poly proved (a deforming surface feels right) and drop what made i
   - skins from the giant mesh's final component-space bone transforms (linear blend, like the render skin), into world space;
   - **lazily, twice:** when a query arrives and the mesh has a new pose (the component ticks after the mesh) or has moved, it refreshes the bone transforms and each region's **loose box** (from the bones, see [Skinning only the regions reached](#skinning-only-the-regions-reached)); a region is **skinned only when a query reaches its loose box**, once per pose. A giant nobody climbs costs nothing, and a region nobody reaches isn't skinned;
   - builds a skinned **region's exact box from its skinned vertices**. That's free (skinning touches those vertices anyway), and it always contains the region's triangles, joint-blend triangles included. A box fixed to a bone would let those triangles slip out when the joint bends, and a probe would fall through.
-- **Queries** (`RogueClimbQuery`, used by all 16 climb queries):
-  - the physics world on `Climb`, then the climb surfaces near the query (a world subsystem lists them; each surface's first check is the giant mesh's bounds), nearest hit wins;
+- **Queries** (`RogueSurfaceQuery`, used by all 16 climb queries; called `RogueClimbQuery` until ground foot IK needed it on another channel):
+  - the physics world on the caller's channel (`Climb` for the climb code), then the climb surfaces near the query (a world subsystem lists them; each surface's first check is the giant mesh's bounds), nearest hit wins. A surface answers every channel: it's the giant's real skin;
   - regions whose box the query misses are skipped; inside a region, the query walks the region's **tree** down to the few leaves it touches and tests only their triangles (see [Per-region trees](#per-region-trees-bvh));
   - line traces: ray–triangle (Möller–Trumbore), outside faces only;
   - sphere and capsule sweeps, capsule overlaps: Chaos's own per-triangle GJK (`GJKRaycast2`, `GJKIntersectionSimd` on a `FTriangleRegister`), the same calls Chaos's triangle mesh makes, behind cheap box, facing and plane rejects. So hits look like Chaos hits: `Time`, `ImpactNormal` = the face, `bStartPenetrating` with depth and push-out normal;
@@ -189,7 +189,7 @@ Keep what per-poly proved (a deforming surface feels right) and drop what made i
 - **`game.climbing.ClimbSurfaceSkinAll`:** `0` = skin a region only when a query reaches it (default), `1` = skin every region on every update, as before (for comparison).
 
 ### Measured
-One standing giant, one climber on it, PIE in the development editor (AI logging on), `stat RogueClimbSurface`. First on a leg (the cheap case):
+One standing giant, one climber on it, PIE in the development editor (AI logging on), `stat RogueClimbSurface`. The query stats were called `Climb queries: ...` then; they're `Surface queries: ...` now. First on a leg (the cheap case):
 
 ![stat RogueClimbSurface in PIE while climbing the giant: Climb queries total 1.49 ms over 210 calls, Surface line traces 1.06 ms inclusive / 0.92 ms exclusive over 185 calls, Climb queries physics world 0.27 ms, Surface skin 0.15 ms once, Surface sweeps 0.11 ms over 24 calls, overlaps 0; counters: 113,178 triangles in tested regions, 102,524 fully tested, 8,336 vertices skinned, 301 regions tested](images/giant-climb-surface-stat.webp)
 
@@ -253,7 +253,7 @@ The climb queries cost about `traces × triangles per trace × ~10 ns`. At the s
 - Helps every query (the lip march, the mantle probes, the sweeps), and callers don't change.
 
 **C. Gather the map's patch once per tick.** The surface map's traces all land in a ~1.5 × 2 m patch. Collect the triangles overlapping its box once (one pass over the touched regions, est. ~25 µs), then test every map trace against only those (est. ~100–200).
-- Needs a query scope in `RogueClimbQuery` that the map opens with its box. A trace that leaves the box must fall back to the full test.
+- Needs a query scope in `RogueSurfaceQuery` that the map opens with its box. A trace that leaves the box must fall back to the full test.
 - Gives the map most of B's win, but no other query benefits. Not worth it if B is built.
 
 **D. Ray packets.** Test several traces against each triangle while it's loaded: the corners and edges are fetched and subtracted once per packet instead of once per trace.
@@ -387,7 +387,7 @@ Climb queries: total                 0.59 ms   248 queries a frame (228 line tra
 - **Base-relative climbing,** for a walking giant:
   - Mover's `FRelativeBaseInfo` supports a bone name; the limb pins and warp targets are world-space today.
   - The climber must tick after the giant: `AddTickDependency(GiantMesh, Before, SimulateMovement)`.
-- PIE-test standing on the giant: the climb-mode ignore and the floor tiles ([checklist](climb-giant-floor.md#to-check-in-pie)).
+- The rest of the standing-on-the-giant checklist, as the test scene grows ([checklist](climb-giant-floor.md#to-check-in-pie)).
 - Query cost is no longer a blocker (0.3–0.8 ms measured). Left, if it's ever needed: fewer surface-map traces (the physics world's 0.29 ms, now half the total).
 - Parked, not counted on: a ~10k-triangle climb mesh at ×20. It would cut the brute force by ~40% but widen the gap (est. P95 ~4 cm); re-measure with Compare Meshes at Report Scale 20 if it comes back.
 - Holds as triangle + barycentric coordinates (`FaceIndex` is already in the hit), for base-relative climbing.

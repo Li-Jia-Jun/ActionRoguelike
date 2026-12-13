@@ -11,7 +11,7 @@ class USkeletalMeshComponent;
 struct FCollisionShape;
 struct FHitResult;
 
-/** `stat RogueClimbSurface`: the climb surfaces' skinning and queries, and the climb queries as a whole (RogueClimbQuery). */
+/** `stat RogueClimbSurface`: the climb surfaces' skinning and queries, and the surface queries as a whole (RogueSurfaceQuery). */
 DECLARE_STATS_GROUP(TEXT("RogueClimbSurface"), STATGROUP_RogueClimbSurface, STATCAT_Advanced);
 
 /** A tree node's box in world space, rebuilt from the skinned corners (a refit). */
@@ -23,7 +23,7 @@ struct FRogueClimbSurfaceNodeBounds
 
 /**
  * Makes a skinned creature climbable. Skins a baked climb mesh (URogueClimbSurfaceData) from the creature's own animated
- * mesh and answers climb queries against it; RogueClimbQuery merges those answers with the physics world's. It is not a
+ * mesh and answers climb queries against it; RogueSurfaceQuery merges those answers with the physics world's. It is not a
  * physics body: nothing else collides with it, and it costs nothing until a climb query comes near.
  *
  *  - Skinning: linear blend, the same as the render skin, from the animated mesh's final component-space bone
