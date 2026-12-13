@@ -57,7 +57,6 @@ void URogueMantleMode::SimulationTick_Implementation(const FSimulationTickParams
 	const float DeltaSeconds = Params.TimeStep.StepMs * 0.001f;
 	const FRotator StartingOrient = StartingSyncState->GetOrientation_WorldSpace();
 	const FRotator TargetOrient = UMovementUtils::ApplyAngularVelocityToRotator(StartingOrient, ProposedMove.AngularVelocityDegrees, DeltaSeconds);
-	const bool bIsOrientationChanging = !StartingOrient.Equals(TargetOrient);
 
 	FQuat TargetOrientQuat = TargetOrient.Quaternion();
 
@@ -85,6 +84,11 @@ void URogueMantleMode::SimulationTick_Implementation(const FSimulationTickParams
 			TargetOrientQuat = FMath::QInterpTo(StartingOrient.Quaternion(), TargetOrientQuat, DeltaSeconds, BlendSpeed);
 		}
 	}
+
+	// Judged on the FINAL orientation (after the hold / upright ease), not the root motion's rotation: the stand-up tail
+	// has a planted root (no translation, no rotation), and gating on the root motion alone skipped the move there, which
+	// froze the upright ease part-way and left Walking to snap the rest upright in one tick.
+	const bool bIsOrientationChanging = !StartingOrient.Quaternion().Equals(TargetOrientQuat);
 
 	FHitResult Hit(1.0f);
 	FMovementRecord MoveRecord;

@@ -57,7 +57,6 @@ void URogueMantleDownMode::SimulationTick_Implementation(const FSimulationTickPa
 	const float DeltaSeconds = Params.TimeStep.StepMs * 0.001f;
 	const FRotator StartingOrient = StartingSyncState->GetOrientation_WorldSpace();
 	const FRotator TargetOrient = UMovementUtils::ApplyAngularVelocityToRotator(StartingOrient, ProposedMove.AngularVelocityDegrees, DeltaSeconds);
-	const bool bIsOrientationChanging = !StartingOrient.Equals(TargetOrient);
 
 	FQuat TargetOrientQuat = TargetOrient.Quaternion();
 	// The clip/warp turn (the ~180deg swing to face the wall) rides in the proposed angular velocity: capture its facing.
@@ -88,6 +87,11 @@ void URogueMantleDownMode::SimulationTick_Implementation(const FSimulationTickPa
 		// Before the event: stay upright, yaw following the clip/warp turn (keep ClipForward but force vertical up).
 		TargetOrientQuat = FRotationMatrix::MakeFromZX(MoverComp->GetUpDirection(), ClipForward).ToQuat();
 	}
+
+	// Judged on the FINAL orientation (after the upright hold / tilt ease), not the root motion's rotation: a planted root
+	// at the clip's end (no translation, no rotation) skipped the move when gated on root motion alone, freezing the tilt
+	// ease part-way and leaving the climb to snap the rest. Same fix as URogueMantleMode.
+	const bool bIsOrientationChanging = !StartingOrient.Quaternion().Equals(TargetOrientQuat);
 
 	FHitResult Hit(1.0f);
 	FMovementRecord MoveRecord;
