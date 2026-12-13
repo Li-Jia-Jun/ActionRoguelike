@@ -21,6 +21,7 @@ At that size, the engine's per-poly collision costs **22.5 ms per giant per fram
 | Per-region trees (BVH, proposal B) | Built, measured in PIE: **0.4 ms** (straight moves) to **0.7 ms** (diagonal) for all climb queries, shoulder included (was up to 6.2 ms) |
 | Skin only the regions reached (proposal G) | Built, measured in PIE: skin **0.15 → 0.01 ms** on a leg; all climb queries **0.3 ms** (straight) to **0.6 ms** (diagonal) on the legs, **0.7–0.8 ms** at the shoulder |
 | Other query speed-ups | Not needed: E would save ~0.01 ms (see Per-region trees → Measured) |
+| Standing on the giant: bodies block Pawn, climbers ignore the giant, floor tiles | Built, not PIE-tested: see [Standing on a giant](climb-giant-floor.md) |
 | Base-relative climbing (a walking giant) | Not started; climb a standing giant until then |
 
 ## The giant
@@ -31,9 +32,10 @@ At that size, the engine's per-poly collision costs **22.5 ms per giant per fram
 - **The mesh never skips a frame**: `AlwaysTickPoseAndRefreshBones`, no update-rate optimisation. That's why the giant doesn't derive from `ARogueAICharacter`, which turns URO on.
 - **`ApplyClimbCollisionRules()`**, run in the constructor and again in BeginPlay so a Blueprint preset can't undo it:
   - the capsule ignores Pawn, Camera and Climb;
-  - the render mesh (its physics asset) ignores Camera and Climb.
+  - the render mesh (its physics asset) ignores Camera and Climb. Pawn is left to the Blueprint: `BP_Giant` blocks it, with the physics asset's shapes inside the skin, to keep walkers out.
 
   See [The Climb channel](#5-the-climb-channel).
+- **`ClimbSurface`** is what climbers grab ([below](#decision-our-own-deforming-collision)); **`ClimbFloor`** is what a pawn on the giant stands on, a floor tile riding the skin ([Standing on a giant](climb-giant-floor.md)).
 
 ## How we got here
 
@@ -111,7 +113,7 @@ At that size, the engine's per-poly collision costs **22.5 ms per giant per fram
 - **Config** (`DefaultEngine.ini`):
   - `ECC_GameTraceChannel3`, named "Climb" (`CLIMB_CHANNEL` in `RogueGameTypes.h`), default Block.
   - Overlap on OverlapAll, OverlapAllDynamic, Trigger and UI, matching their WorldStatic response. The climb code's overlap tests count overlaps too.
-- **Climb code:** all 16 climb queries in `RogueCharacterMoverComponent.cpp` use it. The two capsule-fit and push-out checks keep the capsule's own Pawn channel ("can my body stand here"), so they don't see the giant yet.
+- **Climb code:** all 16 climb queries in `RogueCharacterMoverComponent.cpp` use it. The two capsule-fit and push-out checks keep the capsule's own Pawn channel ("can my body stand here"), so they don't see the climb surface; in a climb mode they ignore the giant's bodies too ([Standing on a giant](climb-giant-floor.md#climbers-pass-through-the-giant)).
 - **The camera had the same root cause.** The boom's probe starts inside the capsule and the physics bodies (the CharacterMesh preset blocks Camera), so it hits at distance zero and collapses onto the player. `ApplyClimbCollisionRules()` fixes it. The climb mesh should block Camera, to keep the camera out of the body.
 
 ### 6. Per-poly collision test: the feel works, the cost doesn't
@@ -385,7 +387,7 @@ Climb queries: total                 0.59 ms   248 queries a frame (228 line tra
 - **Base-relative climbing,** for a walking giant:
   - Mover's `FRelativeBaseInfo` supports a bone name; the limb pins and warp targets are world-space today.
   - The climber must tick after the giant: `AddTickDependency(GiantMesh, Before, SimulateMovement)`.
-- The capsule-fit and push-out checks don't see the giant (they're on the Pawn channel).
+- PIE-test standing on the giant: the climb-mode ignore and the floor tiles ([checklist](climb-giant-floor.md#to-check-in-pie)).
 - Query cost is no longer a blocker (0.3–0.8 ms measured). Left, if it's ever needed: fewer surface-map traces (the physics world's 0.29 ms, now half the total).
 - Parked, not counted on: a ~10k-triangle climb mesh at ×20. It would cut the brute force by ~40% but widen the gap (est. P95 ~4 cm); re-measure with Compare Meshes at Report Scale 20 if it comes back.
 - Holds as triangle + barycentric coordinates (`FaceIndex` is already in the hit), for base-relative climbing.

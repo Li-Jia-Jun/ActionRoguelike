@@ -14,6 +14,8 @@
 #include "RogueClimbRollingBall.h"
 #include "RogueClimbQuery.h"
 #include "RogueGameTypes.h"
+#include "AI/Giant/RogueClimbSurfaceComponent.h"
+#include "AI/Giant/RogueClimbSurfaceSubsystem.h"
 #include "ActionSystem/RogueActionSystemComponent.h"
 #include "GameFramework/Character.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -150,6 +152,7 @@ void URogueCharacterMoverComponent::BeginPlay()
 
 	OnPreSimulationTick.AddDynamic(this, &URogueCharacterMoverComponent::HandlePreSimulationTick);
 	OnPostFinalize.AddDynamic(this, &URogueCharacterMoverComponent::HandlePostFinalize);
+	OnMovementModeChanged.AddDynamic(this, &URogueCharacterMoverComponent::HandleMovementModeChanged);
 
 	// The camera boom the root ease offsets (ApplyClimbVisualEase), with its authored place.
 	if (AActor* Owner = GetOwner())
@@ -747,9 +750,11 @@ void URogueCharacterMoverComponent::RefreshClimbCapsuleSize()
 	}
 	const FCollisionShape Shape = FCollisionShape::MakeCapsule(WantedRadius * Scale, WantedHalfHeight * Scale);
 	const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
+	// What the capsule's moves ignore too: in a climb mode, the climbable creatures' bodies and floor tiles.
+	const FCollisionQueryParams CapsuleParams = MakeCapsuleQueryParams();
 	auto Fits = [&](const FVector& At)
 	{
-		return !World->OverlapBlockingTestByChannel(At, TestRotation, Capsule->GetCollisionObjectType(), Shape, ClimbQueryParams, Responses);
+		return !World->OverlapBlockingTestByChannel(At, TestRotation, Capsule->GetCollisionObjectType(), Shape, CapsuleParams, Responses);
 	};
 	const FVector MeshStill = Center + Up * (WantedShift - ClimbCapsuleShift);
 	auto Apply = [&](const FVector& At)
@@ -850,11 +855,12 @@ bool URogueCharacterMoverComponent::FindCapsulePushOut(const FVector& Start, con
 	}
 	const ECollisionChannel Channel = Updated->GetCollisionObjectType();
 	const FCollisionResponseParams Responses(Updated->GetCollisionResponseToChannels());
+	const FCollisionQueryParams CapsuleParams = MakeCapsuleQueryParams();
 	FVector At = Start;
 	for (int32 Round = 0; Round < 4; ++Round)
 	{
 		TArray<FOverlapResult> Overlaps;
-		World->OverlapMultiByChannel(Overlaps, At, Rotation, Channel, Shape, ClimbQueryParams, Responses);
+		World->OverlapMultiByChannel(Overlaps, At, Rotation, Channel, Shape, CapsuleParams, Responses);
 		bool bBlocked = false;
 		FVector Push = FVector::ZeroVector;
 		double Deepest = 0.0;
@@ -888,12 +894,73 @@ bool URogueCharacterMoverComponent::FindCapsulePushOut(const FVector& Start, con
 			return false;
 		}
 	}
-	if (!World->OverlapBlockingTestByChannel(At, Rotation, Channel, Shape, ClimbQueryParams, Responses))
+	if (!World->OverlapBlockingTestByChannel(At, Rotation, Channel, Shape, CapsuleParams, Responses))
 	{
 		OutLocation = At;
 		return true;
 	}
 	return false;
+}
+
+FCollisionQueryParams URogueCharacterMoverComponent::MakeCapsuleQueryParams() const
+{
+	FCollisionQueryParams Params = ClimbQueryParams;
+	if (const UPrimitiveComponent* Capsule = Cast<UPrimitiveComponent>(GetUpdatedComponent()))
+	{
+		Params.AddIgnoredActors(Capsule->GetMoveIgnoreActors());
+		Params.AddIgnoredComponents(Capsule->GetMoveIgnoreComponents());
+	}
+	return Params;
+}
+
+void URogueCharacterMoverComponent::HandleMovementModeChanged(const FName& PreviousMovementModeName, const FName& NewMovementModeName)
+{
+	// The new mode's own tags: the sync state (IsInClimbState) only carries the switch once this sim tick ends, and the new
+	// mode moves the capsule before that.
+	const UBaseMovementMode* NewMode = FindMovementModeByName(NewMovementModeName);
+	UpdateClimbCreatureIgnore(NewMode && NewMode->HasGameplayTag(RogueSharedGameplayTags::Mover_Climb, /*bExactMatch*/ false));
+}
+
+void URogueCharacterMoverComponent::UpdateClimbCreatureIgnore(bool bInClimbMode)
+{
+	UPrimitiveComponent* Capsule = Cast<UPrimitiveComponent>(GetUpdatedComponent());
+	if (!Capsule)
+	{
+		return;
+	}
+
+	// Let go of the last set (out of the climb; or from one climb mode to another, which also picks up a creature spawned since).
+	for (const TWeakObjectPtr<AActor>& Creature : ClimbIgnoredCreatures)
+	{
+		if (AActor* Actor = Creature.Get())
+		{
+			Capsule->IgnoreActorWhenMoving(Actor, false);
+		}
+	}
+	ClimbIgnoredCreatures.Reset();
+	if (!bInClimbMode)
+	{
+		return;
+	}
+
+	// The whole creature: its physics bodies and its floor tiles (its own capsule already ignores Pawn). The climb queries
+	// don't go through these lists (ClimbQueryParams), so its climb surface still answers them.
+	const UWorld* World = GetWorld();
+	const URogueClimbSurfaceSubsystem* Subsystem = World ? World->GetSubsystem<URogueClimbSurfaceSubsystem>() : nullptr;
+	if (!Subsystem)
+	{
+		return;
+	}
+	for (const TWeakObjectPtr<URogueClimbSurfaceComponent>& Surface : Subsystem->GetSurfaces())
+	{
+		AActor* Creature = Surface.IsValid() ? Surface->GetOwner() : nullptr;
+		// Only what this added: something else may have the capsule ignore the creature for its own reasons.
+		if (Creature && Creature != GetOwner() && !Capsule->GetMoveIgnoreActors().Contains(Creature))
+		{
+			Capsule->IgnoreActorWhenMoving(Creature, true);
+			ClimbIgnoredCreatures.Add(Creature);
+		}
+	}
 }
 
 void URogueCharacterMoverComponent::AddClimbVisualEase(const FTransform& MeshLocal, const FVector& CameraWorld)

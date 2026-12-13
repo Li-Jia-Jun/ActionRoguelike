@@ -27,6 +27,9 @@ public:
 
 	bool HasSurfaces() const { return !Surfaces.IsEmpty(); }
 
+	/** Every registered surface (entries may be stale until the next Unregister). */
+	const TArray<TWeakObjectPtr<URogueClimbSurfaceComponent>>& GetSurfaces() const { return Surfaces; }
+
 	/**
 	 * The surfaces whose coarse bounds touch QueryBounds, minus those the params ignore (their owner as an ignored
 	 * actor, or their animated mesh as an ignored component), as a physics query would skip them.

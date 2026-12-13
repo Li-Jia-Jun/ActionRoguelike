@@ -7,6 +7,7 @@
 #include "RogueGiantCharacter.generated.h"
 
 class URogueClimbSurfaceComponent;
+class URogueClimbFloorComponent;
 
 /**
  * A climbable giant: a normal-sized character mesh scaled up, walking a patrol driven by
@@ -23,7 +24,10 @@ class URogueClimbSurfaceComponent;
  *    the climb surface skinned from its pose (ClimbSurface) moves every frame.
  *  - The capsule ignores Pawn, Camera and Climb: it only exists to stand the giant on the ground, and must
  *    not shove the player, pop their camera, or be grabbed. The render mesh's physics bodies ignore Camera
- *    and Climb too (see ApplyClimbCollisionRules).
+ *    and Climb too (see ApplyClimbCollisionRules); Pawn is the Blueprint's to set (blocking it, with the
+ *    physics asset's bodies inside the skin, keeps walkers out of the body; climbers ignore the whole giant).
+ *  - Climbed on ClimbSurface (a skinned climb mesh), stood on through ClimbFloor (a floor tile under each
+ *    pawn on it, riding the skin).
  *
  * Not derived from ARogueAICharacter on purpose: that class turns URO on through the significance
  * manager, which would make the bones (and a climber on them) step at a reduced rate.
@@ -142,6 +146,10 @@ protected:
 	/** What climbers grab: a baked climb mesh skinned from this mesh's pose. Set its Surface Data in the Blueprint. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Giant")
 	TObjectPtr<URogueClimbSurfaceComponent> ClimbSurface;
+
+	/** What a pawn on the giant stands on: a floor tile under its feet, riding the climb surface's skin. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Giant")
+	TObjectPtr<URogueClimbFloorComponent> ClimbFloor;
 
 	UPROPERTY(Transient)
 	TArray<FVector> PatrolPointsWorld;

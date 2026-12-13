@@ -85,6 +85,14 @@ public:
 	/** A triangle's corners in world space: current if a query reached its region since the last update (any hit's is). */
 	bool GetTriangle(int32 Triangle, FVector& OutA, FVector& OutB, FVector& OutC) const;
 
+	/**
+	 * A point of the skin, for the current pose: the point at Barycentric on the triangle (the weights of its corners A, B,
+	 * C) and the triangle's frame there (Z = the outside normal, X = along A -> B). Skins just those three corners (~50 ns,
+	 * no region), so it is cheap every frame. Whatever keeps its transform in this frame moves and turns exactly as the skin
+	 * does at that point: a floor tile (URogueClimbFloorComponent), or anything else that rides the skin.
+	 */
+	bool GetSurfaceFrame(int32 Triangle, const FVector& Barycentric, FTransform& OutFrame);
+
 protected:
 
 	/** The baked climb mesh. Its bone names must exist on the animated mesh. */

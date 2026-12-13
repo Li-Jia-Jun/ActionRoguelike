@@ -671,6 +671,24 @@ protected:
 	UFUNCTION()
 	void HandlePostFinalize(const FMoverSyncState& SyncState, const FMoverAuxStateContext& AuxState);
 
+	// Mover's mode switch (OnMovementModeChanged: after the old mode's Deactivate, before the new mode's first move, so on the
+	// very tick it happens). Into any climb mode the capsule starts ignoring the climbable creatures; out of them it stops
+	// (UpdateClimbCreatureIgnore).
+	UFUNCTION()
+	void HandleMovementModeChanged(const FName& PreviousMovementModeName, const FName& NewMovementModeName);
+
+	// THE CLIMBER PASSES THROUGH A CREATURE'S BODIES. A climbable creature (URogueClimbSurfaceComponent) is climbed on its climb
+	// surface, a skinned mesh only the climb queries read. Its own collision stays in the physics world: the physics asset's
+	// bodies (blocking Pawn, so nobody walks into it) and its floor tiles (URogueClimbFloorComponent). In a climb mode the
+	// capsule hugs the skin, where a body poking out (behind a bent knee, at the armpit) or a tile standing out past a curve
+	// would shove it, so its moves (MoveIgnoreActors) and its own fit and push-out (MakeCapsuleQueryParams) ignore every such
+	// creature. Out of the climb they count again: a tile is what the walking mode stands on.
+	void UpdateClimbCreatureIgnore(bool bInClimbMode);
+
+	// The capsule's own fit and push-out queries (on its object type, RefreshClimbCapsuleSize): ClimbQueryParams plus what the
+	// capsule's moves ignore (the creatures, in a climb mode).
+	FCollisionQueryParams MakeCapsuleQueryParams() const;
+
 	// Action-system listener (bound in BeginPlay): starts the mantle upright blend when the montage fires
 	// MantleUprightBlendEventTag. Sets bMantleUprightBlendRequested; consumed by ShouldMantleBlendUpright().
 	UFUNCTION()
@@ -2269,7 +2287,10 @@ protected:
 	bool bCornerTurnAllowReverse = true;
 
 	FCollisionQueryParams ClimbQueryParams;
-	
+
+	// The creatures UpdateClimbCreatureIgnore added to the capsule's MoveIgnoreActors, to take out again on the way out.
+	TArray<TWeakObjectPtr<AActor>> ClimbIgnoredCreatures;
+
 	ACharacter* CacheOwnerCharacter;
 
 	// --- Cached climb-surface state (refreshed each pre-sim tick by RefreshClimbSurface) ---

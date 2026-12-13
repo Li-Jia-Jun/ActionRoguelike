@@ -4,6 +4,7 @@
 #include "AI/Giant/RogueGiantCharacter.h"
 #include "AI/Giant/RogueGiantAIController.h"
 #include "AI/Giant/RogueClimbSurfaceComponent.h"
+#include "AI/Giant/RogueClimbFloorComponent.h"
 #include "RogueGameTypes.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -25,6 +26,7 @@ ARogueGiantCharacter::ARogueGiantCharacter()
 	ApplyClimbCollisionRules();
 
 	ClimbSurface = CreateDefaultSubobject<URogueClimbSurfaceComponent>(TEXT("ClimbSurface"));
+	ClimbFloor = CreateDefaultSubobject<URogueClimbFloorComponent>(TEXT("ClimbFloor"));
 
 	USkeletalMeshComponent* MeshComp = GetMesh();
 	// Mannequin-skeleton meshes face +Y; the actor's forward is +X.
@@ -99,7 +101,9 @@ void ARogueGiantCharacter::ApplyClimbCollisionRules()
 	Capsule->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
 	Capsule->SetCollisionResponseToChannel(CLIMB_CHANNEL, ECR_Ignore);
 
-	// The physics asset keeps answering every other channel (weapon and projectile hits).
+	// The physics asset keeps answering every other channel (weapon and projectile hits). Pawn is left to the Blueprint's
+	// preset: blocking it keeps walkers out of the body. Climbers ignore the whole giant while climbing
+	// (URogueCharacterMoverComponent::UpdateClimbCreatureIgnore), and stand on its floor tiles (ClimbFloor), not on these.
 	USkeletalMeshComponent* MeshComp = GetMesh();
 	MeshComp->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
 	MeshComp->SetCollisionResponseToChannel(CLIMB_CHANNEL, ECR_Ignore);

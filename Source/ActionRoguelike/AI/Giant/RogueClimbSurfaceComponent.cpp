@@ -776,6 +776,29 @@ bool URogueClimbSurfaceComponent::GetTriangle(int32 Triangle, FVector& OutA, FVe
 }
 
 
+bool URogueClimbSurfaceComponent::GetSurfaceFrame(int32 Triangle, const FVector& Barycentric, FTransform& OutFrame)
+{
+	if (!EnsureUpdated() || !SurfaceData->Triangles.IsValidIndex(Triangle))
+	{
+		return false;
+	}
+	// Straight from the pose: the three corners only, whether or not a query skinned their region this frame.
+	const URogueClimbSurfaceData& Data = *SurfaceData;
+	const FIntVector& Corners = Data.Triangles[Triangle];
+	const FVector A = SkinVertex(Data, SkinToWorld, Corners.X);
+	const FVector B = SkinVertex(Data, SkinToWorld, Corners.Y);
+	const FVector C = SkinVertex(Data, SkinToWorld, Corners.Z);
+	const FVector Normal = FVector::CrossProduct(B - A, C - A).GetSafeNormal();
+	const FVector Edge = (B - A).GetSafeNormal();
+	if (Normal.IsZero() || Edge.IsZero())
+	{
+		return false;
+	}
+	OutFrame = FTransform(FRotationMatrix::MakeFromZX(Normal, Edge).ToQuat(), A * Barycentric.X + B * Barycentric.Y + C * Barycentric.Z);
+	return true;
+}
+
+
 void URogueClimbSurfaceComponent::FillHitCommon(FHitResult& OutHit, int32 Triangle) const
 {
 	OutHit.bBlockingHit = true;
