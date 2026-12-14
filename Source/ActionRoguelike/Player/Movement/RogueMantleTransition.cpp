@@ -36,11 +36,14 @@ FTransitionEvalResult URogueMantleTransition::Evaluate_Implementation(const FSim
 	{
 		// Contextual entry: a valid ledge is in reach, a montage is assigned, and the player is pushing up the wall.
 		// While climbing, ProduceInput sends RAW stick where X = up/down the wall, so GetMoveInput().X is the up-intent.
+		// Upright enough too (IsClimbUpUpright): the mantle's warp heads for a gravity-upright landing; a climber a moving skin
+		// rolled settles first (the push up settles it, RefreshClimbUp).
 		const FCharacterDefaultInputs* CharacterInputs = Params.StartState.InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
 		const float MoveX = CharacterInputs ? CharacterInputs->GetMoveInput().X : 0.0f;
 
 		if (CharacterInputs
 			&& MoverComp->IsMantleLedgeAvailable()
+			&& MoverComp->IsClimbUpUpright()
 			&& MoverComp->GetMantleMontage()
 			&& MoveX >= MoverComp->GetMantleUpIntentThreshold())
 		{

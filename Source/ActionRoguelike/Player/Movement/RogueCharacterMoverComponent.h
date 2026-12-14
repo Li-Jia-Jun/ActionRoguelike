@@ -8,6 +8,7 @@
 #include "RogueLimbSwivelSolver.h"
 #include "RogueClimbSurfaceMap.h"
 #include "RogueClimbRollingBall.h"
+#include "RogueSkinAnchor.h"
 #include "RogueCharacterMoverComponent.generated.h"
 
 class UAnimMontage;
@@ -15,6 +16,7 @@ class UAnimSequence;
 class UMotionWarpingComponent;
 class UBlendSpace;
 class UCurveFloat;
+class URogueClimbSurfaceComponent;
 class USkeletalMeshComponent;
 class USkeletalMesh;
 struct FRogueClimbLimbContact;
@@ -503,6 +505,23 @@ public:
 
 	// True = the capsule tilts to lie against the climb surface (up follows the wall's up-slope) instead of staying world-vertical.
 	bool ShouldAlignToClimbSurface() const { return bAlignToClimbSurface; }
+
+	// THE CLIMBER'S OWN UP, on a face with this normal: "up the wall" for the climb (the body's orientation, the surface map's rows,
+	// the move basis, the stick's X, the weight shift's axes). Gravity's up flattened onto the face, until a moving skin rolls the
+	// climber (RefreshClimbUp: carried with the skin, settled back toward gravity's while the stick moves the body). Gravity's
+	// own rules - a lean, a ceiling, the dead hang's drop, the mantle's lip, the corner probes - stay on GetUpDirection().
+	// See Docs/climb/climb-moving-giant.md.
+	FVector GetClimbWallUp(const FVector& Normal) const;
+
+	// The climber's roll from gravity's up on the climb frame (degrees, + = counter-clockwise seen from in front of the wall). 0
+	// out of the sustained climb.
+	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Moving Surface")
+	float GetClimbUpRollDegrees() const { return bClimbUpValid ? ClimbUpRollDegrees : 0.0f; }
+
+	// The climber is upright enough for a traversal (the corner turn, the mantle up): rolled no more than
+	// ClimbUpTraversalMaxRollDegrees from gravity's up. Those head for gravity-upright poses; their first strike eases the rest.
+	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Moving Surface")
+	bool IsClimbUpUpright() const { return FMath::Abs(GetClimbUpRollDegrees()) <= ClimbUpTraversalMaxRollDegrees; }
 	FVector GetClimbDominantSurfaceLocation() const { return ClimbDominantSurfaceLocationCache; }
 
 	// THE CLIMB'S DISTANCE FROM THE WALL: how far the capsule centre is held off the climb frame's plane (ClimbWallStandoff;
@@ -688,6 +707,41 @@ protected:
 	// The capsule's own fit and push-out queries (on its object type, RefreshClimbCapsuleSize): ClimbQueryParams plus what the
 	// capsule's moves ignore (the creatures, in a climb mode).
 	FCollisionQueryParams MakeCapsuleQueryParams() const;
+
+	// RIDING A MOVING SKIN (base-relative climbing, Docs/climb/climb-moving-giant.md). A creature's skin moves under the climber
+	// between ticks; the climb modes only move the capsule by their own move, in world space, with no movement base. So first,
+	// before anything reads the capsule, the climb rides the skin: the body by the motion of a point of the skin under it, each
+	// held limb by its own hold's, and every climb cache kept in world space moves with the body. Then the climb runs as before,
+	// relative to the moved skin. On static ground there is no anchor and nothing moves. The sustained climb only, for now.
+	// CarryClimbWithSkin: the carry, first thing in the pre-sim tick. The capsule's move is handed to the sim's starting state by
+	// CheckForExternalMovement.
+	void CarryClimbWithSkin();
+
+	// The points ridden next tick, last thing in the pre-sim tick (the same pose the climb just read): the body's under the climb
+	// frame's point, every tick; a limb's at its hold, whenever it takes a new one.
+	void RefreshClimbSkinAnchors();
+
+	// THE CLIMBER'S OWN UP (GetClimbWallUp), after the carry and before the surface map: gravity's up as the sustained climb starts;
+	// carried with the body's skin by CarryClimbWithSkin (so a skin rolling under the climber rolls the body with its holds, rather
+	// than the climb turning the body back upright under them); kept on the climb frame's plane; and, while the stick moves the
+	// body, turned back toward gravity's up at ClimbUpSettleSpeed - the strides re-grip as it turns, so the new holds land in the
+	// turned frame. Idle, it only rides.
+	void RefreshClimbUp(const FMoverInputCmdContext& InputCmd);
+
+	// Every anchor dropped (out of the sustained climb).
+	void ResetClimbSkinAnchors();
+
+	// A line trace through the point along its normal (each way by Reach): true with OutAnchor set if it lands on a creature's
+	// skin; bOutStatic if it lands on anything else (nothing to ride); both false for a miss.
+	bool AnchorClimbPoint(const FVector& Point, const FVector& Normal, double Reach, FRogueSkinAnchor& OutAnchor, bool& bOutStatic) const;
+
+	// The climber's simulation ticks after this creature's climb surface (which ticks after its animated mesh), so the carry reads
+	// the creature's pose for this frame, not last frame's. Added once per creature, the first time the climb rides it.
+	void EnsureClimbTicksAfter(URogueClimbSurfaceComponent* Surface);
+
+	// Mover's check between the pre-sim tick and the mode's move (Mover's own bAcceptExternalMovement, for our carry only): the sim
+	// starts where the carry put the capsule, its velocity turned with the skin. Also adds a let-go's skin velocity.
+	virtual void CheckForExternalMovement(const FMoverTickStartData& SimStartingData) override;
 
 	// Action-system listener (bound in BeginPlay): starts the mantle upright blend when the montage fires
 	// MantleUprightBlendEventTag. Sets bMantleUprightBlendRequested; consumed by ShouldMantleBlendUpright().
@@ -2286,10 +2340,61 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CornerTurn")
 	bool bCornerTurnAllowReverse = true;
 
+	// Letting go of a moving skin into the air (a drop, a jump off) keeps the skin's velocity at the body, so a climber flung off
+	// a swinging arm flies with it. Off = the air starts from the climb's own velocity only, as off a static wall.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface")
+	bool bClimbLetGoKeepsSkinVelocity = true;
+
+	// How far each way along its normal a point is looked for on the skin to anchor it (cm): the climb frame's point (a blend of
+	// the surface round the body: off the skin by a little on a curve), and a limb's hold (on the skin, the contact sweep's point).
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface", meta = (ClampMin = "1.0", ForceUnits = "cm"))
+	float ClimbBodyAnchorReach = 40.0f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface", meta = (ClampMin = "1.0", ForceUnits = "cm"))
+	float ClimbLimbAnchorReach = 15.0f;
+
+	// How fast the climber's up turns back toward gravity's while the stick moves the body (deg/s). The strides re-grip as it turns.
+	// 0 = it never settles: the climber keeps whatever roll the skin gave it.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface", meta = (ForceUnits = "deg/s", ClampMin = "0.0"))
+	float ClimbUpSettleSpeed = 60.0f;
+
+	// The corner turn and the mantle up start only with the climber rolled no more than this from gravity's up (IsClimbUpUpright).
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
+	float ClimbUpTraversalMaxRollDegrees = 20.0f;
+
 	FCollisionQueryParams ClimbQueryParams;
 
 	// The creatures UpdateClimbCreatureIgnore added to the capsule's MoveIgnoreActors, to take out again on the way out.
 	TArray<TWeakObjectPtr<AActor>> ClimbIgnoredCreatures;
+
+	// --- Riding a moving skin (CarryClimbWithSkin, RefreshClimbSkinAnchors) ---
+	// A point the climb rides: a point of a creature's skin, or known to be on something static (rides nothing), or unknown
+	// (a miss: the body keeps its last anchor, a limb rides with the body).
+	struct FClimbSkinAnchor
+	{
+		FRogueSkinAnchor Skin;
+		bool bStatic = false;
+		// A limb's: the hold it was taken at, moved by every carry since. A pin whose hold isn't this any more re-anchors.
+		FVector AnchoredAt = FVector::ZeroVector;
+		bool bTried = false;
+	};
+	FClimbSkinAnchor ClimbBodyAnchor;
+	FClimbSkinAnchor ClimbLimbAnchors[RogueClimbLimb::Count];
+	// This tick's carry moved the capsule (CheckForExternalMovement hands it to the sim), and the body's turn with it.
+	bool bClimbCarriedThisTick = false;
+	FQuat ClimbCarryRotation = FQuat::Identity;
+	// The skin's velocity at the capsule, from the last carry (cm/s): what a let-go into the air keeps.
+	FVector ClimbCarryVelocity = FVector::ZeroVector;
+	// Set by a let-go into the air (HandleMovementModeChanged), added to the next sim tick's starting velocity.
+	FVector PendingClimbExitVelocity = FVector::ZeroVector;
+	// The climb surfaces the simulation already ticks after (EnsureClimbTicksAfter).
+	TArray<TWeakObjectPtr<URogueClimbSurfaceComponent>> ClimbTickPrerequisites;
+	bool bWarnedNoStandaloneLiaison = false;
+	// The climber's own up (RefreshClimbUp; GetClimbWallUp flattens it onto a face), and its roll from gravity's on the climb frame.
+	// Not valid out of the sustained climb: gravity's up then.
+	FVector ClimbUp = FVector::UpVector;
+	bool bClimbUpValid = false;
+	float ClimbUpRollDegrees = 0.0f;
 
 	ACharacter* CacheOwnerCharacter;
 

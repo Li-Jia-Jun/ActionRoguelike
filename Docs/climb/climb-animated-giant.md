@@ -22,7 +22,7 @@ At that size, the engine's per-poly collision costs **22.5 ms per giant per fram
 | Skin only the regions reached (proposal G) | Built, measured in PIE: skin **0.15 → 0.01 ms** on a leg; all climb queries **0.3 ms** (straight) to **0.6 ms** (diagonal) on the legs, **0.7–0.8 ms** at the shoulder |
 | Other query speed-ups | Not needed: E would save ~0.01 ms (see Per-region trees → Measured) |
 | Standing on the giant: bodies block Pawn, climbers ignore the giant, floor tiles | Floor tiles PIE-verified; the rest of the checklist as the test scene grows: see [Standing on a giant](climb-giant-floor.md) |
-| Base-relative climbing (a walking giant) | Not started; climb a standing giant until then |
+| Base-relative climbing (a walking giant) | The sustained climb rides the skin: built, not PIE-tested. Corner turns and mantles next ([Moving giant](climb-moving-giant.md)) |
 
 ## The giant
 - **`ARogueGiantCharacter`** (`Source/ActionRoguelike/AI/Giant/`): an `ACharacter` where only the **mesh** is scaled (`GiantScale`). The actor stays at scale 1, because Mover's moving-base maths ignores scale. The capsule and the step height follow the scale.
@@ -384,13 +384,10 @@ Climb queries: total                 0.59 ms   248 queries a frame (228 line tra
 
 ## Still to do
 - Re-run Compare Meshes with `Troll_Eye` excluded and Max Bones Influence 8, against the 5 cm target.
-- **Base-relative climbing,** for a walking giant:
-  - Mover's `FRelativeBaseInfo` supports a bone name; the limb pins and warp targets are world-space today.
-  - The climber must tick after the giant: `AddTickDependency(GiantMesh, Before, SimulateMovement)`.
+- **Base-relative climbing** for the traversals: the corner turn and the mantles still head for targets kept in world space ([Moving giant](climb-moving-giant.md#which-point-to-ride)). The sustained climb rides the skin.
 - The rest of the standing-on-the-giant checklist, as the test scene grows ([checklist](climb-giant-floor.md#to-check-in-pie)).
 - Query cost is no longer a blocker (0.3–0.8 ms measured). Left, if it's ever needed: fewer surface-map traces (the physics world's 0.29 ms, now half the total).
 - Parked, not counted on: a ~10k-triangle climb mesh at ×20. It would cut the brute force by ~40% but widen the gap (est. P95 ~4 cm); re-measure with Compare Meshes at Report Scale 20 if it comes back.
-- Holds as triangle + barycentric coordinates (`FaceIndex` is already in the hit), for base-relative climbing.
 
 ## Tools
 - **`URogueClimbShell`** (a data asset; runtime side `AI/Giant/RogueClimbShell.h`, editor side `ActionRoguelikeEditor/Private/RogueClimbShellBaker.cpp`):

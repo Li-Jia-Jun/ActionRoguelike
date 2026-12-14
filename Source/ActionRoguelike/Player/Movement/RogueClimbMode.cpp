@@ -36,7 +36,6 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 	check(StartingSyncState);
 
 	const float DeltaSeconds = TimeStep.StepMs * 0.001f;
-	const FVector Up = MoverComp->GetUpDirection();
 	const FVector WallNormal = MoverComp->GetClimbDominantSurfaceNormal();
 
 	// Directional move
@@ -50,12 +49,9 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 			return;
 		}
 
-		// Wall-plane basis: WallUp = up projected onto the wall; WallRight completes it.
-		FVector WallUp = (Up - Up.ProjectOnToNormal(WallNormal)).GetSafeNormal();
-		if (WallUp.IsNearlyZero()) // Nearly zero means wall up is basically aligned with world up
-		{
-			WallUp = Up;
-		}
+		// Wall-plane basis: WallUp = the climber's own up on the wall (gravity's, unless a moving skin rolled the climber -
+		// GetClimbWallUp); WallRight completes it. The stick's X is up the wall in the climber's frame.
+		const FVector WallUp = MoverComp->GetClimbWallUp(WallNormal);
 		const FVector WallRight = FVector::CrossProduct(WallNormal, WallUp).GetSafeNormal();
 
 		// Input intent: X = up/down the wall, Y = right/left along it. Moved along the SURFACE where the body is heading
@@ -208,10 +204,9 @@ void URogueClimbMode::SimulationTick_Implementation(const FSimulationTickParams&
 		{
 			// Lie against the wall: up-axis follows the wall's up-slope, forward faces into the wall. WallNormal is
 			// the climb frame (RefreshClimbFrame: lightly smoothed, ClimbFrameNormalSmoothingSpeed), so this eases as the surface
-			// changes. Vertical wall -> WallUp == world up.
-			const FVector UpDir = MoverComp->GetUpDirection();
-			FVector WallUp = (UpDir - UpDir.ProjectOnToNormal(WallNormal)).GetSafeNormal();
-			if (WallUp.IsNearlyZero()) { WallUp = UpDir; }
+			// changes. Vertical wall -> WallUp == world up. Up is the climber's own (GetClimbWallUp): rolled with a moving skin,
+			// so the body keeps the roll its holds have instead of being turned back upright under them.
+			const FVector WallUp = RogueMoverComp->GetClimbWallUp(WallNormal);
 			TargetOrientQuat = FRotationMatrix::MakeFromZX(WallUp, -WallNormal).ToQuat();
 			bIsOrientationChanging = bIsOrientationChanging || !StartingOrient.Quaternion().Equals(TargetOrientQuat, KINDA_SMALL_NUMBER);
 		}

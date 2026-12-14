@@ -119,7 +119,7 @@ A flat tile on a curved skin drifts off it as you walk: by **h = d² / (2R)** at
 ### Update order
 - `ClimbFloor` ticks after `ClimbSurface`, which ticks after the giant's mesh.
 - Mover's based-movement tick waits for every ticking component of its base's owner (`UBasedMovementUtils::AddTickDependency`, `BasedMovementUtils.cpp:265`). `ClimbFloor` is one, so the pawn rides this frame's pose.
-- Base-relative climbing will need the same order.
+- The climb's ride on the skin needs the same order, and adds it for the climber's sim ([Moving giant](climb-moving-giant.md#tick-order)).
 
 ### Cost (estimated)
 - **Per pawn near the giant:** one surface line trace when nothing is under it; five when it's on the giant (~0.8 µs each, ~4 µs). Plus a 3-vertex skin per tile in use and one or two box moves.
@@ -150,7 +150,7 @@ A flat tile on a curved skin drifts off it as you walk: by **h = d² / (2R)** at
 - **Ridges and creases** (the spine, between the neck and the shoulder): the plane is fitted, so it floats or sinks up to the tolerance.
 - **A flat tile stands off a convex skin at its edge** (19 cm at 75 cm on a 1.5 m shoulder). The pawn is re-placed long before it gets there, but another pawn could stand on the overhang.
 - **The giant's moving bodies don't push a pawn** (query-only); Mover moves it out on its next move.
-- **Base-relative climbing is still to do:** the climb modes ignore the giant and use no base.
+- **The climb modes use no base:** the sustained climb rides the giant's skin itself ([Moving giant](climb-moving-giant.md)); the corner turn and the mantles don't yet.
 
 ## To check in PIE
 Verified: standing on the giant. The rest is checked as the test scene grows:
