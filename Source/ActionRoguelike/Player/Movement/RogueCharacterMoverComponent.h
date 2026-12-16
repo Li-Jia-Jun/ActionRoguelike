@@ -513,7 +513,7 @@ public:
 	// See Docs/climb/climb-moving-giant.md.
 	FVector GetClimbWallUp(const FVector& Normal) const;
 
-	// The climber's roll from gravity's up on the climb frame (degrees, + = counter-clockwise seen from in front of the wall). 0
+	// The climber's roll from gravity's up on the climb frame (degrees, + = the head toward the climber's right: clockwise seen from behind). 0
 	// out of the sustained climb.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Moving Surface")
 	float GetClimbUpRollDegrees() const { return bClimbUpValid ? ClimbUpRollDegrees : 0.0f; }
@@ -522,6 +522,10 @@ public:
 	// ClimbUpTraversalMaxRollDegrees from gravity's up. Those head for gravity-upright poses; their first strike eases the rest.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Moving Surface")
 	bool IsClimbUpUpright() const { return FMath::Abs(GetClimbUpRollDegrees()) <= ClimbUpTraversalMaxRollDegrees; }
+
+	// Turning in place on the wall, back to upright, one re-grip at a time (RefreshClimbTurnInPlace - the "lizard turn").
+	UFUNCTION(BlueprintPure, Category="Mover|Climbing|Moving Surface")
+	bool IsClimbTurningInPlace() const { return ClimbTurnInPlace.bActive; }
 	FVector GetClimbDominantSurfaceLocation() const { return ClimbDominantSurfaceLocationCache; }
 
 	// THE CLIMB'S DISTANCE FROM THE WALL: how far the capsule centre is held off the climb frame's plane (ClimbWallStandoff;
@@ -728,6 +732,28 @@ protected:
 	// turned frame. Idle, it only rides.
 	void RefreshClimbUp(const FMoverInputCmdContext& InputCmd);
 
+	// THE TURN IN PLACE (the "lizard turn"), between the carry and RefreshClimbUp. For now at committed idle: a climber the skin left
+	// rolled more than ClimbTurnInPlaceMinRollDegrees, on a skin turning no faster than ClimbTurnInPlaceCalmTurnSpeed, turns back to
+	// gravity's up in even steps of at most ClimbTurnInPlaceMaxStepDegrees: n = ceil(roll / max step), each roll / n, re-measured as
+	// each step starts, so the last lands on gravity's up. One step is a turn about the hips (ClimbTurnInPlacePivotBone) in two
+	// halves: the hands re-grip first, the one on the side they travel toward leading, while the spine bends the chest after them
+	// (up to ClimbTurnInPlaceMaxBendDegrees; the capsule turns what the bend can't); then the feet, led the same way, while the
+	// capsule turns the rest and the spine unbends. The limbs step as an idle-retreat plan of singles (BeginClimbTurnInPlaceStep),
+	// each re-gripping onto the idle clip's holds in the turned frame (GetClimbTurnInPlaceTargetMeshXform); the body moves only
+	// while a limb is in flight, and the weight shift works as for any retreat step. The stick cancels it (ResetIdleRetreat):
+	// the settle (ClimbUpSettleSpeed) takes over while the body moves.
+	void RefreshClimbTurnInPlace(const FMoverInputCmdContext& InputCmd);
+	bool ShouldBeginClimbTurnInPlace() const;
+	void BeginClimbTurnInPlaceStep();
+	void EndClimbTurnInPlace(const TCHAR* Why);
+	// The step's body turn has caught up with its landed limbs.
+	bool IsClimbTurnInPlaceStepDone() const;
+	// Where the mesh will be once this step's turn is done: MeshXform turned about the hips by the turn still to come. The idle
+	// holds resolved against it are the turned frame's.
+	FTransform GetClimbTurnInPlaceTargetMeshXform(const FTransform& MeshXform) const;
+	// How far the step's hands (or feet) have got (0..1): each limb's swing, through its re-grip arc, averaged over the step's limbs.
+	float GetClimbTurnInPlacePhaseProgress(bool bHands) const;
+
 	// Every anchor dropped (out of the sustained climb).
 	void ResetClimbSkinAnchors();
 
@@ -837,6 +863,10 @@ protected:
 	// the steps most-displaced first into RetreatPlan. AdvanceIdleRetreat runs every idle tick BEFORE the resolvers: it
 	// releases the current step's limbs (lead, then the follower after the stagger) - each re-locks at its idle grip that same
 	// tick and the spring eases it there - and moves on once they arrive. ResetIdleRetreat drops any plan + re-arms the timer.
+	// (THE LIMB SEQUENCER - this, the turn in place, the re-grip swing and the weight shift - is defined in
+	// RogueCharacterMoverComponent_ClimbLimbSequencer.cpp.) RefreshClimbLimbSequencer is its entry, from RefreshLimbPins at idle:
+	// which plan runs (the turn in place first, when it should; else the retreat, once per idle) and the step.
+	void RefreshClimbLimbSequencer(const FTransform& MeshXform, const FVector& WallNormal, const FVector& PlanePoint, bool bLeashedPins);
 	void BuildIdleRetreatPlan(const UAnimSequence* IdleClip, const FTransform& MeshXform, const FVector& WallNormal, const FVector& PlanePoint);
 	void AdvanceIdleRetreat();
 	void ResetIdleRetreat();
@@ -2362,6 +2392,49 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
 	float ClimbUpTraversalMaxRollDegrees = 20.0f;
 
+	// THE TURN IN PLACE (RefreshClimbTurnInPlace): at committed idle, a climber rolled more than ClimbTurnInPlaceMinRollDegrees turns
+	// back upright by re-gripping, hands first. Off = at rest the climber keeps its roll until the stick moves it (the settle).
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place")
+	bool bClimbTurnInPlaceAtRest = true;
+
+	// The roll it starts above. Smaller rolls wait for the settle, the next time the stick moves the body.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
+	float ClimbTurnInPlaceMinRollDegrees = 25.0f;
+
+	// The roll it handles: above it the climber is left as it is (head-down rolls are the swing's, when there is one).
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
+	float ClimbTurnInPlaceMaxRollDegrees = 180.0f;
+
+	// The most one step turns. The roll is split into even steps of no more than this (50 deg = two of 25).
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "degrees", ClampMin = "1.0", ClampMax = "90.0"))
+	float ClimbTurnInPlaceMaxStepDegrees = 40.0f;
+
+	// Once a step lands with no more than this left (the skin turned the climber a little meanwhile), the turn ends there: the
+	// settle takes the rest as the body moves.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "90.0"))
+	float ClimbTurnInPlaceMinStepDegrees = 10.0f;
+
+	// How much of a step the spine takes as a bend while the hands re-grip (published with ClimbChestRotation). The capsule turns
+	// whatever is past it with the hands; the rest with the feet, while the spine unbends.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "90.0"))
+	float ClimbTurnInPlaceMaxBendDegrees = 25.0f;
+
+	// The fastest the body turns, chest and capsule alike (deg/s): its turn follows the limbs' swings, but no faster than this.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "deg/s", ClampMin = "1.0"))
+	float ClimbTurnInPlaceMaxTurnSpeed = 90.0f;
+
+	// Calm skin: turning slower than this at the body (deg/s) for ClimbTurnInPlaceCalmTime. A turn in place waits for it to start; one
+	// already started carries on.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "deg/s", ClampMin = "0.0"))
+	float ClimbTurnInPlaceCalmTurnSpeed = 15.0f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "s", ClampMin = "0.0"))
+	float ClimbTurnInPlaceCalmTime = 0.3f;
+
+	// The bone the body turns about (the hips). Missing: the capsule's centre.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place")
+	FName ClimbTurnInPlacePivotBone = TEXT("pelvis");
+
 	FCollisionQueryParams ClimbQueryParams;
 
 	// The creatures UpdateClimbCreatureIgnore added to the capsule's MoveIgnoreActors, to take out again on the way out.
@@ -2395,6 +2468,25 @@ protected:
 	FVector ClimbUp = FVector::UpVector;
 	bool bClimbUpValid = false;
 	float ClimbUpRollDegrees = 0.0f;
+	// The turn in place (RefreshClimbTurnInPlace). Angles in radians about the climb frame's normal, + = the head toward the
+	// climber's right.
+	struct FClimbTurnInPlaceState
+	{
+		bool bActive = false;
+		int32 Step = 0;                           // this turn's step, from 1
+		float StepAngle = 0.0f;                   // the step's whole turn
+		float BendShare = 0.0f;                   // the spine's part of it, taken with the hands and given back with the feet
+		float Applied = 0.0f;                     // the capsule's turn so far this step
+		float HandProgress = 0.0f;                // the hands' and the feet's swings so far (0..1), no faster than the turn speed
+		float FootProgress = 0.0f;
+		FVector PivotLocal = FVector::ZeroVector; // the hips, in the capsule's frame (fixed there: the capsule turns about them)
+	};
+	FClimbTurnInPlaceState ClimbTurnInPlace;
+	// The spine's bend, published with the chest rotation (eased out after a cancel).
+	float ClimbTurnInPlaceBend = 0.0f;
+	// The skin's turn rate at the body (deg/s, this tick's carry) and the last time it was over ClimbTurnInPlaceCalmTurnSpeed.
+	float ClimbSkinTurnSpeed = 0.0f;
+	double ClimbSkinLastFastTurnMs = -1.0e9;
 
 	ACharacter* CacheOwnerCharacter;
 

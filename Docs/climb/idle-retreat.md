@@ -2,6 +2,8 @@
 
 What the limbs and body do when the player lets go or changes direction, layer by layer. Builds on the [stance pins](limb-ik.md). Part of the [Climbing docs](README.md).
 
+**The code:** `RogueCharacterMoverComponent_ClimbLimbSequencer.cpp` holds the limb sequencer (`RefreshClimbLimbSequencer` is its entry, called from `RefreshLimbPins`), the re-grip swing and the weight shift. The pins, their resolvers, the reach leash and the dead hang stay in `RogueCharacterMoverComponent.cpp`. On a moving giant, the same sequencer also runs the [turn in place](climb-moving-giant.md#turn-in-place).
+
 ## Stopping well — the idle retreat (showcase)
 
 > **The problem.** The climb runs on in-place clips: the body follows each clip's `ClimbDistance` curve, and predictive IK world-pins every hand and foot on the holds the clip is reaching for. When the player lets go, the animation blends to the idle cling - but the limbs are still pinned on the last strike's holds, which rarely match the idle grips, and in the middle of a reach the torso is ahead of the root (`ClimbDistance` only credits travel during the pull). Left alone, a stop produces a run of bad poses: a relaxed torso with limbs stretched to far holds, limbs sliding or snapping back all at once ("floating"), arms locked straight, and pops whenever the targets swap.

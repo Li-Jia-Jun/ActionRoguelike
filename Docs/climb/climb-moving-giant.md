@@ -3,7 +3,7 @@
 A walking giant moves its skin under the climber between ticks. The climb modes move the capsule only by their own move, in world space, with no movement base. So the probes saw the skin move, the standoff pulled the body back toward the wall at `ClimbIntoWallSpeed`, and along the wall nothing followed at all. Now the climb **rides the skin first**, then climbs as before:
 - **The body** moves with one point of the skin under it.
 - **Each held limb** moves with its own hold.
-- **The climber's up** rolls with the skin too, and settles back to gravity's as the body moves ([below](#the-climbers-own-up)).
+- **The climber's up** rolls with the skin too, and settles back to gravity's as the body moves ([below](#the-climbers-own-up)), or at rest by re-gripping, hands first ([below](#turn-in-place)).
 
 A point of the skin is a triangle and barycentric weights on it, the same anchor the [floor tiles](climb-giant-floor.md) ride. Its frame (the normal, an edge) is read every tick, and between two reads it moves rigidly: **P′ = To + ΔR (P − From)**, with **ΔR = R(now) · R(last)⁻¹**. From, To and R are the frame's origin and rotation at the two reads. Part of the [Climbing docs](README.md); the skin is the giant's climb surface, from [Animated giant](climb-animated-giant.md).
 
@@ -14,7 +14,8 @@ A point of the skin is a triangle and barycentric weights on it, the same anchor
 |---|---|
 | Sustained climb: the body and the held limbs ride the skin, the tick order, a let-go keeps the skin's velocity | Body and limbs ride the skin: seen in PIE. The rest of the checklist as the test scene grows |
 | The climber's own up: rides the skin's roll, settles to gravity's while moving; corner turn and mantle up wait for upright | The settle seen in PIE (a 45° roll, A / D), kept at 60°/s. The rest of the checklist as the test scene grows |
-| Settling at rest (an in-place re-grip turn), the swing (feet let go under violent motion) | To do |
+| Turn in place: at rest, a rolled climber turns back upright by re-gripping, hands first (the "lizard turn") | Built; to check in PIE |
+| The swing: the feet let go under violent motion; head-down rolls | To do |
 | Corner turn | To do: its strikes and corner frame are kept in world space |
 | Mantle up / down | To do: their warp targets are kept in world space |
 
@@ -107,7 +108,7 @@ The carry turns the capsule with the skin, but the climb mode then turned the bo
   - **It starts from gravity's up** when the sustained climb starts, because the grab and a traversal's hand-back are upright. It goes back to gravity's on the way out (`HandleMovementModeChanged`).
   - **It turns with the body's skin** in the carry, like the climb frame.
   - **It's flattened onto the climb frame.**
-  - **The roll** is measured about the frame's normal N: atan2((G × U) · N, G · U), where G is gravity's up flattened onto the frame.
+  - **The roll** is measured about the frame's normal N: atan2((G × U) · N, G · U), where G is gravity's up flattened onto the frame. + = the head turned toward the climber's right (clockwise, seen from behind).
   - **The settle:** while the stick is held past the idle dead zone, U turns toward G at `ClimbUpSettleSpeed`. At rest it only rides, and the limbs keep their holds.
     - **It's timed, not tied to travel.** The pose eases out of idle in about 0.5 s (`ClimbIdleBlendSpeed`), so most of a big roll (45° in 0.75 s) turns out as the body gets going. The limbs still planted carry that part of the turn, and the first strides re-grip in the turned frame.
     - **Kept that way on purpose:** in PIE the turn on planted limbs reads well. Tying it to the body's travel (degrees per cm) was considered and not taken.
@@ -116,6 +117,39 @@ The carry turns the capsule with the skin, but the climb mode then turned the bo
   - The corner turn's first strike starts from the capsule's own rotation, so a small roll eases out rather than popping.
   - Pushing toward a corner or a ledge settles the climber first.
 - **Gravity's up every tick, as before,** with `game.climbing.ClimbRidesSkin 0`, or with `bAlignToClimbSurface` off (the body kept world-vertical).
+
+## Turn in place
+At rest the climber kept the roll the skin gave it until the stick moved it. The idle retreat moves the limbs back to the idle pose in the body's own rolled frame, and it never turns the body. The "capsule glide" that once moved the body with all four limbs planted was removed for looking odd. So a climber at rest now turns back upright the way a lizard turns on a wall: the hands go first and the body bends after them, then the feet follow, one limb at a time. A roll R becomes n = ⌈|R| / 40°⌉ even steps of −R / n each. Each step is a turn A about the hips in two halves. The halves are driven by the hands' progress h and the feet's progress f (0 to 1), and the spine takes B = min(|A|, 25°): **chest = A·h**, **capsule = (A − B)·h + B·f**, **bend = B·(h − f)**.
+
+![Three panels, seen from behind the climber. 1, at rest and rolled 40 degrees to the right on a calm skin: one step of 40 degrees, a turn about the hips. 2, the hands: the left hand re-grips first, then the right, each onto its idle hold in the turned frame; the spine bends 25 degrees after them and the capsule turns the other 15, so the chest is upright while the hips are still turned 25 degrees and the feet are on their old holds. 3, the feet: the right foot, then the left, re-grip; the capsule turns the last 25 degrees while the spine unbends, so the chest stays and the hips catch up. The climber is upright.](images/climb-moving-giant-turn-in-place.svg)
+
+- **When it starts:**
+  - at committed idle (`IdleRetreatDelaySeconds` with no stick), with the reach leash not dragging and no plan running;
+  - rolled more than `ClimbTurnInPlaceMinRollDegrees` (25°), up to `ClimbTurnInPlaceMaxRollDegrees` (180° for now);
+  - on a calm skin: the skin turns slower than `ClimbTurnInPlaceCalmTurnSpeed` (15°/s) at the body for `ClimbTurnInPlaceCalmTime` (0.3 s), read from the carry. A turn waits for this to start; one already started carries on.
+  - The check runs again after an idle retreat finishes, because a skin can roll a climber who is resting.
+- **The steps** are even, at most `ClimbTurnInPlaceMaxStepDegrees` (40°) each. The roll is measured again as each step starts, so the last step lands on gravity's up: 30° is one step, 50° two of 25°, 90° three of 30°. If a step lands with no more than `ClimbTurnInPlaceMinStepDegrees` (10°) left, the turn ends there; the settle takes the rest as the body moves. (A leftover can appear if the skin turned the climber during the step.)
+- **One step turns about the hips** (`ClimbTurnInPlacePivotBone`, the pelvis). The pivot is taken once, in the capsule's frame; the capsule turns about it, so it stays put.
+  - **The hands:** each re-grips onto its idle hold in the turned frame. The spine bends after them, up to `ClimbTurnInPlaceMaxBendDegrees` (25°), through the chest rotation the weight shift publishes (the Control Rig spreads it over spine_01–05). The capsule turns whatever the bend can't take (15° of a 40° step).
+  - **The feet:** each re-grips the same way. Meanwhile the capsule turns the rest and the spine unbends, so the chest stays where the hands put it and the hips catch up.
+- **The leading limb is on the side the limbs travel toward.** A turn swings the hands one way and the feet the other.
+  - Turning left (the head toward the left hand): the hands travel left, so the order is LH, RH; then the feet travel right, so RF, LF.
+  - Turning right: RH, LH, LF, RF.
+  - Nothing crosses, and the first hand and the first foot to move are a diagonal.
+- **The limbs step as an idle-retreat plan of singles** (`BeginClimbTurnInPlaceStep`).
+  - `AdvanceIdleRetreat` lifts each limb, the [weight shift](idle-retreat.md) leads the lift as for any retreat step, and the re-grip swing carries the limb.
+  - The resolvers re-lock it against the mesh as the step's turn will leave it, so the hold lands in the turned frame. That mesh comes from `GetClimbTurnInPlaceTargetMeshXform`: the live mesh turned about the hips by the part of the turn still to come.
+- **The body moves only while a limb is in flight.** h and f are the swings' progress through their arcs, averaged over the step's hands (or feet). The body follows them, never faster than `ClimbTurnInPlaceMaxTurnSpeed` (90°/s) and never backward, so it pauses with the limbs between steps.
+- **The capsule's turn** happens in `RefreshClimbTurnInPlace`, right after the carry and before `RefreshClimbUp`.
+  - The capsule turns about the hips and is swept, like the carry, and the climber's up turns by the same angle.
+  - The climb mode faces the capsule along the climber's up, so it keeps the turn, and `CheckForExternalMovement` hands it to the sim.
+  - Held limbs stay on their holds.
+- **The stick cancels it at once,** before the blended input reads "moving".
+  - Limbs in flight land on the turned frame's holds.
+  - The bend eases out at the turn speed.
+  - The settle takes the rest of the roll as the body moves.
+- **Anything that drops the idle retreat also stops it:** a full hang, a corner turn, leaving the climb.
+- **The code:** `RogueCharacterMoverComponent_ClimbLimbSequencer.cpp`, alongside the idle retreat it builds on, the re-grip swing and the weight shift.
 
 ## Cost (estimated)
 - **Per tick:** one surface line trace (the body's anchor, ~1 µs) and up to five three-corner skins (~50 ns each).
@@ -130,8 +164,18 @@ The carry turns the capsule with the skin, but the climb mode then turned the bo
 | `ClimbLimbAnchorReach` | 15 cm | the same for a hold, along its normal |
 | `ClimbUpSettleSpeed` | 60 °/s | how fast the climber's up turns back to gravity's while the stick moves the body (0 = never) |
 | `ClimbUpTraversalMaxRollDegrees` | 20° | the most roll a corner turn or a mantle up starts from |
+| `bClimbTurnInPlaceAtRest` | on | the turn in place at rest |
+| `ClimbTurnInPlaceMinRollDegrees` | 25° | the roll it starts above |
+| `ClimbTurnInPlaceMaxRollDegrees` | 180° | the most roll it turns (above it, kept for the swing) |
+| `ClimbTurnInPlaceMaxStepDegrees` | 40° | the most one step turns |
+| `ClimbTurnInPlaceMinStepDegrees` | 10° | it ends once no more than this is left |
+| `ClimbTurnInPlaceMaxBendDegrees` | 25° | the spine's share of a step |
+| `ClimbTurnInPlaceMaxTurnSpeed` | 90 °/s | the fastest the body turns |
+| `ClimbTurnInPlaceCalmTurnSpeed` | 15 °/s | a calm skin turns slower than this at the body … |
+| `ClimbTurnInPlaceCalmTime` | 0.3 s | … for this long |
+| `ClimbTurnInPlacePivotBone` | pelvis | the bone the body turns about |
 
-`game.climbing.ClimbRidesSkin 0` turns the ride off, to compare.
+`game.climbing.ClimbRidesSkin 0` turns the ride off, to compare. `game.climbing.ClimbTurnInPlace 0` turns the turn in place off.
 
 ## Debug
 `game.climbing.DebugClimbRide 1` draws the points ridden:
@@ -140,7 +184,14 @@ The carry turns the capsule with the skin, but the climb mode then turned the bo
 - **grey:** a hold on static ground.
 - With no skin under the body: "climb ride: static ground" or "no skin found".
 - **With a roll:** from the frame's point, a magenta arrow (the climber's up) and a grey one (gravity's up on the wall), with "climber's up: roll ±N deg". It adds "settling" while the stick turns it back, and "(no corner turn / mantle up)" past `ClimbUpTraversalMaxRollDegrees`.
-- `GetClimbUpRollDegrees` (Blueprint) gives the roll, for the AnimBP or a HUD.
+- **The turn in place:**
+  - a yellow dot at the hips, the pivot;
+  - a green arrow, the up the step ends on, with "turn in place N: ±A deg - hands h%, feet f%, spine ±b";
+  - "climber's up" adds "turning in place" while it runs;
+  - with the skin still too fast: "turn in place waits: the skin turns N deg/s".
+- **The `[ClimbTurnInPlace]` log** gives each step (the roll, the steps to go, the split, the limbs in order) and how it ended ("upright", "cancelled by the stick", "stopped", "off the climb").
+- **The limbs:** `game.climbing.DebugDraw` shows their pins and swings, as for any retreat.
+- `GetClimbUpRollDegrees` and `IsClimbTurningInPlace` (Blueprint) give the roll and the turn in place, for the AnimBP or a HUD.
 
 ## Limits
 - **The sustained climb only.** A corner turn or a mantle still heads for targets kept in world space: on a moving giant it lags. The anchors are dropped during it and taken again on the first climbing tick back, so the ride resumes a tick later.
@@ -149,7 +200,11 @@ The carry turns the capsule with the skin, but the climb mode then turned the bo
 - **Only a skin is ridden.** A hit on anything else counts as static ground: a moving platform isn't ridden yet (an anchor could be a component and an offset).
 - **One triangle's turn.** The point is barycentric, so it follows the skin's stretch, but the frame turns as its triangle does.
 - **A bending joint still shears.** The body rolls with the skin under its frame point. Holds on another part (hands on the shin, feet on the foot) turn by the joint's bend; the reach leash drags them if they part too far.
-- **At rest the roll stays.** The climber can idle sideways, or head down on a part the giant turned over, until the stick moves it. Next: an in-place re-grip turn at rest, then the swing (the feet let go under violent motion, and the body hangs and settles from the hands).
+- **At rest, a roll waits for a calm skin.** A climber on a limb that keeps turning faster than 15°/s keeps its roll until the limb calms or the stick moves it.
+- **A head-down roll is turned the same way, for now.** Above about 100°, the swing is meant to take over: the feet let go, and the body hangs and settles from the hands. Until the swing exists, the turn in place turns any roll up to `ClimbTurnInPlaceMaxRollDegrees`, in steps of up to 40°.
+- **The pivot is fixed for the whole turn:** the hips as it starts. The weight shift moves the pelvis a few cm, but not the pivot.
+- **A hold out of reach in the turned frame** keeps approaching until the chest brings it within reach; the reach cap bends the arm toward it meanwhile.
+- **With the re-grip arc off** (`bRegripArc`) there is no flight progress to follow. The body waits for each landing, then turns at the turn speed.
 - **The corner probes measure in gravity's frame.** That's fine while upright, which the corner turn waits for.
 - **Letting go while rolled** stands the capsule upright at once (the walking capsule's fit test, as when letting go of a slab).
 
@@ -160,7 +215,10 @@ Verified: the body and the limbs ride the skin. The rest is checked as the test 
 - The side of a walking giant's foot: the body rolls with its holds, with no crossed arms. Compare with `game.climbing.ClimbRidesSkin 0`.
 - `game.climbing.DebugClimbRide 1` with a roll: push the stick and the roll falls at about 60°/s ("settling"); let go and it stays.
 - Push toward a corner or a ledge while rolled more than 20°: the turn or the mantle waits, then starts with no pop.
-- A static wall: no roll, the climb as before.
+- The turn in place: roll on a walking giant's foot, then let it stand. After the idle delay, on a calm skin, the climber turns upright, hands first, then feet ("[ClimbTurnInPlace]" in the log). Try about 30° (one step), 50° (two of 25°) and 90° (three of 30°), both ways.
+- The turn's look: does the chest lead the hips? Is the 25° bend about right? Compare with `game.climbing.ClimbTurnInPlace 0`.
+- Push the stick mid-turn: it stops at once, the bend eases out, and the settle takes over.
+- A static wall: no roll, the climb as before; the turn in place never starts.
 - `game.climbing.DebugClimbRide 1`: the magenta dots stay under the hands and feet; the skin speed reads sensibly.
 - Hands and feet across a bending joint (elbow, knee): each stays on its hold.
 - Let go of, or jump off, a moving limb: you fly with it.
