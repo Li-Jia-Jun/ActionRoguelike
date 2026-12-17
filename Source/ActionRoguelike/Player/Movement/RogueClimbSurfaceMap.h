@@ -253,6 +253,13 @@ struct FClimbSurfaceMap
 	void Rebase(const FVector& InOrigin, const FVector& InNormal, const FVector& InUp);
 
 	/**
+	 * Move the whole map rigidly - the frame and every cell: a point P goes to To + Rotation (P - From), a direction turns by
+	 * Rotation; each cell's UpDot is measured again against WorldUp. (s, t) don't change. For a map HELD while the surface under
+	 * it moves as one piece with the body (a creature's skin at rest: RefreshClimbSurface), instead of building it again.
+	 */
+	void ApplyRigidMotion(const FVector& From, const FVector& To, const FQuat& Rotation, const FVector& WorldUp);
+
+	/**
 	 * THE BUILD: reset, then MARCH the grid over the surface with the owner's line trace, from two seed rows
 	 * (FClimbSurfaceMapSeedRows). The grid shifts by up to half a cell so a column runs through the body and a row through the
 	 * hand height. Then:

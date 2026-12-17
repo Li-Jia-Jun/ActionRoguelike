@@ -69,7 +69,11 @@ Then Mover runs `CheckForExternalMovement` (below) and the climb mode's own move
   - the weight shift's and the dead hang's world offsets (turned, not moved);
   - the camera ease;
   - the shake log's last pose (`game.climbing.DebugShake` then measures the climb's own motion, relative to the skin).
-- **Not carried, rebuilt every tick:** the surface map, the rolling balls, the foot probes, the corner and mantle probes.
+- **Not carried, rebuilt every tick:** the surface map while moving, the rolling balls, the foot probes, the corner and mantle probes.
+- **The surface map at rest is held and carried.** Traced again every tick, a breathing skin moved the map a little each tick; the pose warp moved with it, and the legs shook on locked holds. So at idle the map is built once and then moved with the body's motion (`FClimbSurfaceMap::ApplyRigidMotion`), like the capsule:
+  - **Built again** when the stick moves, or once something has moved away from it by more than 2 cm or 3° (constants, `RogueClimbRide::MapHoldMax*`): the capsule from where the map was built (the standoff, the turn in place), the climber's up, or the skin under a held limb.
+  - **The skin under a hold** is measured for free: each tick the hold's own skin motion minus the body's, summed since the build (`ClimbMapLimbDrift` / `ClimbMapLimbTurn`). A stretch or a bending joint shows there; breathing doesn't add up.
+  - **The cost:** at rest the map no longer follows the skin's small motions under it (up to 2 cm). The holds still ride the skin; the gap is what the warp's clearance and the reach cap already absorb. And at rest the map traces nothing.
 - **Each limb,** by its hold's motion: the pin and its normal, the last pin, a re-grip swing's start, and what the rig is shown (the IK follow and the displayed point).
   - An approaching limb's follow already rides the mesh (`LimbFollowMeshXform`, last tick's mesh → this tick's, the carry included), so it isn't carried twice.
 - **A zero point is an unset cache** and stays unset.
@@ -231,6 +235,7 @@ Verified: the body and the limbs ride the skin. The rest is checked as the test 
 - `game.climbing.DebugClimbRide 1`: the magenta dots stay under the hands and feet; the skin speed reads sensibly.
 - Hands and feet across a bending joint (elbow, knee): each stays on its hold.
 - At rest on a stretching part (the thigh or upper arm in an attack): a hold the skin pulls away is dragged (orange line) only until its step; then the limbs re-grip one support at a time (`[ClimbRetreat] dragged by the leash at rest: XX - joins the re-grip queue`, then a plan). A limb dragged while a plan runs goes in the next plan. Two limbs dragged at once never let go together.
+- At rest on a breathing giant: the legs and the surface map stay still (`game.climbing.DebugSurfaceMap`). `game.climbing.DebugClimbRide 1` logs `[ClimbMap] built again at rest: ...` with the reason; on a calm skin it should be rare.
 - Let go of, or jump off, a moving limb: you fly with it.
 - Grab a walking giant from a jump.
 - No "out-of-band" warnings from `LogMover` while climbing.

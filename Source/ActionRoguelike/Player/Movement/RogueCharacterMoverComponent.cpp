@@ -1008,6 +1008,13 @@ namespace RogueClimbRide
 	{
 		Vector = Motion.MoveVector(Vector);
 	}
+
+	// THE MAP HELD AT REST (GetClimbMapRebuildReason) is built again once something moved this far from it: the capsule from
+	// where it was built, or the skin under a held limb from the map (cm); the climber's up, or a hold's skin (degrees).
+	constexpr double MapHoldMaxDrift = 2.0;
+	constexpr double MapHoldMaxTurnDegrees = 3.0;
+	// The reason a moving climb builds its map every tick (not logged: it's the usual case).
+	const TCHAR* const MapRebuildMoving = TEXT("moving");
 }
 
 void URogueCharacterMoverComponent::CarryClimbWithSkin()
@@ -1048,12 +1055,24 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin()
 			Motion = Body;
 			bMoves = true;
 		}
+
+		// THE HELD MAP's drift at this hold: the map rides the body, the hold its own skin - their difference is the skin there
+		// moving away from the map (a stretch, a bend), summed since the map was built (GetClimbMapRebuildReason).
+		FClimbLimbPin& Pin = GetLimbPin(Limb);
+		if (bClimbMapHeld && Pin.bPinned)
+		{
+			const FVector ByHold = bMoves ? Motion.MovePoint(Pin.Location) : Pin.Location;
+			const FVector ByBody = bBodyRides ? Body.MovePoint(Pin.Location) : Pin.Location;
+			ClimbMapLimbDrift[Limb] += ByHold - ByBody;
+			const FQuat HoldTurn = bMoves ? Motion.Rotation : FQuat::Identity;
+			const FQuat BodyTurn = bBodyRides ? Body.Rotation : FQuat::Identity;
+			ClimbMapLimbTurn[Limb] = (BodyTurn.Inverse() * HoldTurn * ClimbMapLimbTurn[Limb]).GetNormalized();
+		}
 		if (!bMoves || Motion.IsIdentity())
 		{
 			continue;
 		}
 
-		FClimbLimbPin& Pin = GetLimbPin(Limb);
 		MovePoint(Motion, Pin.Location);
 		TurnVector(Motion, Pin.Normal);
 		MovePoint(Motion, Pin.LastPinLocation);
@@ -1100,10 +1119,19 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin()
 		ClimbCarryVelocity = (Updated->GetComponentLocation() - OldLocation) / LastPreSimDeltaSeconds;
 	}
 
+	// THE MAP HELD AT REST rides with the body, with where it was built (RefreshClimbSurface): it's read before it would be built
+	// again, so it must be where the skin is now.
+	if (bClimbMapHeld)
+	{
+		ClimbSurfaceMap.ApplyRigidMotion(Body.From, Body.To, Body.Rotation, GetUpDirection());
+		MovePoint(Body, ClimbMapBuildCenter);
+		TurnVector(Body, ClimbMapBuildUp);
+	}
+
 	// THE CLIMB'S CACHES kept in world space from tick to tick, moved with the body: anything read before it is rebuilt this tick
 	// (the frame seeds the surface map and is smoothed from last tick's), or eased toward a new value (the weight shift), or
 	// compared with where the body is now (the stride check's distance, the shake log). Rebuilt each tick, so not carried: the
-	// surface map, the rolling balls, the foot probes, the corner and mantle probes.
+	// surface map while moving (held at rest: above), the rolling balls, the foot probes, the corner and mantle probes.
 	MovePoint(Body, ClimbFrameLocation);
 	TurnVector(Body, ClimbFrameNormal);
 	MovePoint(Body, ClimbDominantSurfaceLocationCache);
@@ -1279,6 +1307,9 @@ void URogueCharacterMoverComponent::RefreshClimbSkinAnchors()
 		Anchor = FClimbSkinAnchor();
 		Anchor.bTried = true;
 		Anchor.AnchoredAt = Pin.LastPinLocation;
+		// A new hold is placed on the map as it is now (the resolvers read it): it hasn't moved away from it yet.
+		ClimbMapLimbDrift[Limb] = FVector::ZeroVector;
+		ClimbMapLimbTurn[Limb] = FQuat::Identity;
 		AnchorClimbPoint(Pin.LastPinLocation, Pin.LastPinNormal, ClimbLimbAnchorReach, Anchor.Skin, Anchor.bStatic);
 		EnsureClimbTicksAfter(Anchor.Skin.Surface.Get());
 	}
@@ -2466,6 +2497,9 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 	bCanMoveOnWall = false;
 	bool bSeedRowsFromIdleClip = false;
 	bool bBuiltMap = false;
+	// Held only while climbing, and only a map built (or held) this tick: anything else builds afresh next time.
+	const bool bMapWasHeld = bClimbMapHeld;
+	bClimbMapHeld = false;
 
 	if (Updated && World && bClimbing)
 	{
@@ -2503,13 +2537,42 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 		int32 Holds = 0;
 		if (!N.IsNearlyZero())
 		{
-			// Its shape: reaching farther where the stick heads, the middle rows only round the body (MakeClimbMapShape).
-			const FClimbMapShape Shape = MakeClimbMapShape(InputCmd, Center, N);
-			const uint64 MapStartCycles = FPlatformTime::Cycles64();
-			ClimbMapTraceCount = 0;
-			BuildClimbSurfaceMap(ClimbSurfaceMap, Center, N, PlanePoint, /*bHandRowOnly*/ false, -1.0, -1.0, &bSeedRowsFromIdleClip, &Shape);
-			LastClimbMapBuildMs = FPlatformTime::ToMilliseconds64(FPlatformTime::Cycles64() - MapStartCycles); // the ball's cost log
-			LastClimbMapTraces = ClimbMapTraceCount;
+			// AT REST the map is HELD: built once, then moved with the body's skin (CarryClimbWithSkin) - a breathing skin traced
+			// again every tick shifted the pose warp, and the legs shook with it. Built again when the stick moves, or once the
+			// capsule, the climber's up or the skin under a held limb has moved 2 cm / 3 degrees away from it.
+			const TCHAR* RebuildReason = bMapWasHeld ? GetClimbMapRebuildReason(InputCmd, Center) : RogueClimbRide::MapRebuildMoving;
+			if (RebuildReason)
+			{
+				if (bMapWasHeld && RebuildReason != RogueClimbRide::MapRebuildMoving && CVarClimbingDebugRide.GetValueOnGameThread())
+				{
+					UE_LOG(LogTemp, Log, TEXT("[ClimbMap] built again at rest: %s"), RebuildReason);
+				}
+
+				// Its shape: reaching farther where the stick heads, the middle rows only round the body (MakeClimbMapShape).
+				const FClimbMapShape Shape = MakeClimbMapShape(InputCmd, Center, N);
+				const uint64 MapStartCycles = FPlatformTime::Cycles64();
+				ClimbMapTraceCount = 0;
+				BuildClimbSurfaceMap(ClimbSurfaceMap, Center, N, PlanePoint, /*bHandRowOnly*/ false, -1.0, -1.0, &bSeedRowsFromIdleClip, &Shape);
+				LastClimbMapBuildMs = FPlatformTime::ToMilliseconds64(FPlatformTime::Cycles64() - MapStartCycles); // the ball's cost log
+				LastClimbMapTraces = ClimbMapTraceCount;
+
+				// What a hold next tick measures against.
+				bClimbMapSeedRowsFromIdleClip = bSeedRowsFromIdleClip;
+				ClimbMapBuildCenter = Center;
+				ClimbMapBuildUp = GetClimbWallUp(N);
+				for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
+				{
+					ClimbMapLimbDrift[Limb] = FVector::ZeroVector;
+					ClimbMapLimbTurn[Limb] = FQuat::Identity;
+				}
+			}
+			else
+			{
+				bSeedRowsFromIdleClip = bClimbMapSeedRowsFromIdleClip;
+				LastClimbMapBuildMs = 0.0;
+				LastClimbMapTraces = 0;
+			}
+			bClimbMapHeld = ClimbSurfaceMap.bValid;
 			bBuiltMap = true;
 			if (RefreshClimbFrame())
 			{
@@ -2673,6 +2736,46 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 double URogueCharacterMoverComponent::GetCornerArmReach() const
 {
 	return FMath::Max(static_cast<double>(CornerOuterArmDistance), static_cast<double>(GetClimbStandoff() + CornerInnerArmDistance));
+}
+
+const TCHAR* URogueCharacterMoverComponent::GetClimbMapRebuildReason(const FMoverInputCmdContext& InputCmd, const FVector& Center) const
+{
+	using namespace RogueClimbRide;
+
+	// Held only at rest: a moving climb needs its map where it's heading (its shape reaches that way), every tick.
+	if (!GetClimbStickHeading(InputCmd).IsZero() || GetClimbMoveSpeedFraction() > FootPlantIdleInputDeadzone)
+	{
+		return MapRebuildMoving;
+	}
+	if (!ClimbSurfaceMap.bValid || !bClimbFrameValid)
+	{
+		return TEXT("no map to hold");
+	}
+
+	// The capsule (the climb mode's standoff, the turn in place): the map's (s, t) count from where it was built.
+	if (FVector::DistSquared(Center, ClimbMapBuildCenter) > FMath::Square(MapHoldMaxDrift))
+	{
+		return TEXT("the capsule moved");
+	}
+	const double MinTurnDot = FMath::Cos(FMath::DegreesToRadians(MapHoldMaxTurnDegrees));
+	if (FVector::DotProduct(GetClimbWallUp(ClimbFrameNormal), ClimbMapBuildUp.GetSafeNormal()) < MinTurnDot)
+	{
+		return TEXT("the climber's up turned");
+	}
+
+	// The skin under a held limb moved away from the map (a stretch, a joint bending): the map no longer describes it there.
+	static const TCHAR* const LimbReasons[RogueClimbLimb::Count] = {
+		TEXT("the skin under LF moved away from it"), TEXT("the skin under RF moved away from it"),
+		TEXT("the skin under LH moved away from it"), TEXT("the skin under RH moved away from it") };
+	for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
+	{
+		if (GetLimbPin(Limb).bPinned
+			&& (ClimbMapLimbDrift[Limb].SizeSquared() > FMath::Square(MapHoldMaxDrift) || FMath::Abs(ClimbMapLimbTurn[Limb].W) < FMath::Cos(FMath::DegreesToRadians(MapHoldMaxTurnDegrees) * 0.5)))
+		{
+			return LimbReasons[Limb];
+		}
+	}
+	return nullptr;
 }
 
 FVector2D URogueCharacterMoverComponent::GetClimbStickHeading(const FMoverInputCmdContext& InputCmd) const

@@ -42,6 +42,21 @@ void FClimbSurfaceMap::Rebase(const FVector& InOrigin, const FVector& InNormal, 
 	Right = NewRight;
 }
 
+void FClimbSurfaceMap::ApplyRigidMotion(const FVector& From, const FVector& To, const FQuat& Rotation, const FVector& WorldUp)
+{
+	auto Move = [&From, &To, &Rotation](const FVector& Point) { return To + Rotation.RotateVector(Point - From); };
+	Origin = Move(Origin);
+	Normal = Rotation.RotateVector(Normal);
+	Right = Rotation.RotateVector(Right);
+	Up = Rotation.RotateVector(Up);
+	for (FClimbSurfaceMapCell& MapCell : Cells)
+	{
+		MapCell.Point = Move(MapCell.Point);
+		MapCell.Normal = Rotation.RotateVector(MapCell.Normal);
+		MapCell.UpDot = static_cast<float>(FVector::DotProduct(MapCell.Normal, WorldUp));
+	}
+}
+
 FVector2D FClimbSurfaceMap::Spacing() const
 {
 	return FVector2D((Columns > 1) ? (Max.X - Min.X) / (Columns - 1) : 0.0, (Rows > 1) ? (Max.Y - Min.Y) / (Rows - 1) : 0.0);

@@ -791,6 +791,10 @@ protected:
 	//  - A traversal (mantle, corner turn): nothing - the last map stays while the pose warp fades.
 	void RefreshClimbSurface(const FMoverTimeStep& TimeStep, const FMoverInputCmdContext& InputCmd);
 
+	// THE MAP HELD AT REST: why the map held at idle must be built again this tick (the stick moves, the capsule drifted or the
+	// climber's up turned from where it was built, the skin under a held limb moved away from it, ...), or nullptr to hold it.
+	const TCHAR* GetClimbMapRebuildReason(const FMoverInputCmdContext& InputCmd, const FVector& Center) const;
+
 	// The along-wall speed from the clips (GetClimbAlongWallSpeed). SPEED BLENDING when the move clips carry the
 	// ClimbMoveWeight curve: each clip's OWN ClimbDistance advance between last tick's and this tick's move phase, weighted
 	// like the pose (the blendspace's weights for GetClimbBlendInput, x the move presence) - root-motion style, so a weight
@@ -2580,6 +2584,19 @@ protected:
 	// movement update moves the body after this is built, so a consumer converts with the transform it actually renders with.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|SurfaceMap", meta = (AllowPrivateAccess = "true"))
 	FClimbSurfaceMap ClimbSurfaceMap;
+
+	// THE MAP HELD AT REST (RefreshClimbSurface, GetClimbMapRebuildReason): at idle the map is built once and then kept, moved with
+	// the body's skin (CarryClimbWithSkin), instead of being traced again every tick - a breathing skin, re-traced each tick,
+	// shifted the pose warp and the legs shook with it. Built again once the stick moves, or the capsule, the climber's up or the
+	// skin under a held limb moves away from it by more than 2 cm / 3 degrees. What it was built at, carried with it since:
+	bool bClimbMapHeld = false;                         // built at idle: may be held next tick
+	bool bClimbMapSeedRowsFromIdleClip = false;         // its build's seed rows, for the debug draw while it's held
+	FVector ClimbMapBuildCenter = FVector::ZeroVector;  // the capsule centre it was built at
+	FVector ClimbMapBuildUp = FVector::ZeroVector;      // the climber's up on the wall it was built in
+	// Per limb: how far the skin under its hold has moved away from the held map since the build (each tick the hold's own skin
+	// motion minus the body's, summed), and how far it has turned. Zeroed at the build and when the limb takes a new hold.
+	FVector ClimbMapLimbDrift[RogueClimbLimb::Count];
+	FQuat ClimbMapLimbTurn[RogueClimbLimb::Count];
 
 	// THE CLIMB FRAME from the map (RefreshClimbFrame), also written into the dominant plane caches. Kept here as well: the
 	// next map is built in it, and its normal smoothing eases from it. Set by a grab (the entry probe hands it to the climb);
