@@ -193,6 +193,12 @@ At rest the climber kept the roll the skin gave it until the stick moved it. The
 - **The limbs:** `game.climbing.DebugDraw` shows their pins and swings, as for any retreat.
 - `GetClimbUpRollDegrees` and `IsClimbTurningInPlace` (Blueprint) give the roll and the turn in place, for the AnimBP or a HUD.
 
+## Future plan: a corner the skin flattens
+Not built; kept here until PIE shows these cases actually happen. A stretching skin can flatten a corner during a corner turn. Nothing ends a turn early, so the climber stays in the corner turn, and the warp cancels the clip's turn that the real corner no longer has. The corner clip's root path is L-shaped, with the turn packed near the Mid, so most of each strike becomes a plain sideways move. The awkward part is the one hand per strike that swings 90° round the corner: the leading hand in strike 1, the trailing hand in strike 2. Its swing is the clip's FK, authored round a real corner, so on a flat face an outer corner's reach sinks into the surface and an inner corner's floats off it. It still lands on its mapped hold.
+- **The fix:** blend that hand's flight from the clip's FK swing to the re-grip swing (`EvaluateRegripSwing`: a Bézier from its last hold to its predicted hold, along the surface normals) by how far the live corner differs from the clip's (`LiveFrame` vs `ClipFrame` face normals). On a real corner the blend is 0 and the clip plays as authored. On a flat one it is 1 and the hand hops like a re-grip. In-between corners (a 90° clip on a 60° skin corner) get a partial blend.
+- **The End search's roll direction:** `FindCornerTurnEnd` picks which way to roll along the new face from the old face's normal. That test is sin(corner angle), which tends to 0 on a flat corner, so noise can roll the ball back over the old face. Take the direction from the turn's side (`CornerTurn.Side`) instead.
+- **A fallback guard, if it still looks bad:** at the corner rest, if the live corner angle has dropped below about half the clip's, don't start strike 2.
+
 ## Limits
 - **The sustained climb only.** A corner turn or a mantle still heads for targets kept in world space: on a moving giant it lags. The anchors are dropped during it and taken again on the first climbing tick back, so the ride resumes a tick later.
 - **A carry the world blocks** (the giant walks you into a cliff) leaves the body behind; the standoff pulls it back.

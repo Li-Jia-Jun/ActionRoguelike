@@ -7,6 +7,7 @@
 #include "RogueGiantAIController.generated.h"
 
 class ARogueGiantCharacter;
+enum class ERogueGiantTestKey : uint8;
 
 /**
  * The giant's brain: walks its patrol points in a loop, optionally idling at each one.
@@ -43,6 +44,13 @@ protected:
 	bool AdvancePatrolTarget(const ARogueGiantCharacter& Giant);
 
 	void DrawPatrolDebug(const ARogueGiantCharacter& Giant, const FVector& Target) const;
+
+	void BindClimbTestControls(APlayerController* Player);
+	void ToggleTestPatrol();
+	void PlayTestMontage(ERogueGiantTestKey Key);
+
+	TWeakObjectPtr<APlayerController> TestPlayer;
+	bool bTestPatrolEnabled = false;
 
 	UPROPERTY(Transient)
 	TObjectPtr<ARogueGiantCharacter> Giant;

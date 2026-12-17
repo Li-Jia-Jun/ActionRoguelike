@@ -24,6 +24,21 @@ At that size, the engine's per-poly collision costs **22.5 ms per giant per fram
 | Standing on the giant: bodies block Pawn, climbers ignore the giant, floor tiles | Floor tiles PIE-verified; the rest of the checklist as the test scene grows: see [Standing on a giant](climb-giant-floor.md) |
 | Base-relative climbing (a walking giant) | The sustained climb rides the skin: built, not PIE-tested. Corner turns and mantles next ([Moving giant](climb-moving-giant.md)) |
 
+## Shoulder jumps in TestClimbGiants
+
+Open `/Game/ActionRougelike/Maps/TestClimbGiants` and play from **Player Start**. The giant starts idle. Hold **W** from spawn, press **Space** at the yellow line, then release **W** as you land on the right shoulder. No sprint is needed. To try the other side, use **Play From Here** behind the arrow on `Left_Shoulder_Runway` and face the giant. Both platforms are in the **Shoulder Jump** folder. The markings have no collision and move with their platform.
+
+| Number row | Action |
+|---|---|
+| **0** | Start or stop the patrol. The giant blends into idle and keeps its current destination. |
+| **1–9** | Play the corresponding montage. The patrol waits during the action and resumes if enabled. Empty keys show a setup hint. |
+
+Select the placed **BP_Giant** and expand **Giant → Climb Test → Test Montages** to assign each key. Use montages for the giant's skeleton with a **DefaultGroup.DefaultSlot** track. In `ABP_Giant`, the slot sits between the idle/walk state machine and the output pose. The scene uses a ×20 mesh and **Anim Rate Override** of 0.1, which slows the montages too. Use in-place clips to keep the giant beside the platforms, since root motion can move it even when patrol is off.
+
+**Enable Climb Test Controls** is per instance. Leave it off for normal automatic patrol. To inspect a landing use `game.climbing.DebugClimbFloor 1`, and to inspect holds on a moving giant use `game.climbing.DebugClimbRide 1`.
+
+**Known issue on the left shoulder.** Land on the left shoulder, start patrol, stop it once before the first turn, then resume and stand still through two turns. Near the second turn (Y ≈ −4,000 cm), the rider can hang in the air while the giant walks away. At 60 Hz the movement base changed from a floor tile to `CharacterMesh0` to `None`, with the pawn still in `Walking`. This also happened with both platforms' collision disabled after landing. The right shoulder stayed attached in the same test.
+
 ## The giant
 - **`ARogueGiantCharacter`** (`Source/ActionRoguelike/AI/Giant/`): an `ACharacter` where only the **mesh** is scaled (`GiantScale`). The actor stays at scale 1, because Mover's moving-base maths ignores scale. The capsule and the step height follow the scale.
 - **Moves by root motion**, so the feet stay planted: `speed = clip speed × GiantScale × AnimRate`. `AnimRate` defaults to `1/√GiantScale`, which keeps the Froude number constant (stride grows with size, speed with √size). At ×15 that's 0.26.

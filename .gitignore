@@ -83,3 +83,12 @@ Plugins/VisualStudioTools
 # Purchased assets
 Content/SoStylized/*
 Content/GiantMountainTroll/*
+Content/GiantAnimations/*
+
+# Ignore external actors and objects from third-party maps
+Content/__ExternalActors__/*
+Content/__ExternalObjects__/*
+
+# Preserve our own maps
+!Content/__ExternalActors__/ActionRougelike/
+!Content/__ExternalObjects__/ActionRougelike/

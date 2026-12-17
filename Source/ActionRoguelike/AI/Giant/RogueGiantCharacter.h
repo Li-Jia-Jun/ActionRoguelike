@@ -8,6 +8,15 @@
 
 class URogueClimbSurfaceComponent;
 class URogueClimbFloorComponent;
+class UAnimMontage;
+
+/** Labels the fixed montage array with the matching number-row keys in Details. */
+UENUM()
+enum class ERogueGiantTestKey : uint8
+{
+	Key1, Key2, Key3, Key4, Key5, Key6, Key7, Key8, Key9,
+	Count UMETA(Hidden)
+};
 
 /**
  * A climbable giant: a normal-sized character mesh scaled up, walking a patrol driven by
@@ -64,6 +73,10 @@ public:
 	float GetPatrolPassedRadiusScale() const { return PatrolPassedRadiusScale; }
 
 	float GetPatrolPauseSeconds() const { return PatrolPauseSeconds; }
+
+	bool HasClimbTestControls() const { return bEnableClimbTestControls; }
+
+	UAnimMontage* GetTestMontage(ERogueGiantTestKey Key) const { return TestMontages[static_cast<uint8>(Key)]; }
 
 protected:
 
@@ -129,6 +142,14 @@ protected:
 	/** Seconds to stand idle at each point. 0 = walk straight on. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Giant|Patrol", meta = (ClampMin = "0.0"))
 	float PatrolPauseSeconds = 0.0f;
+
+	/** Start idle. The local player can toggle the patrol with 0 and play test montages with 1-9. */
+	UPROPERTY(EditInstanceOnly, Category = "Giant|Climb Test")
+	bool bEnableClimbTestControls = false;
+
+	/** Full-body DefaultSlot montages, one per number key. The mesh's animation rate applies to these too. */
+	UPROPERTY(EditAnywhere, Category = "Giant|Climb Test")
+	TObjectPtr<UAnimMontage> TestMontages[(uint8)ERogueGiantTestKey::Count];
 
 	/**
 	 * Applies GiantScale and AnimRate to the mesh, capsule and movement settings.

@@ -3,13 +3,26 @@
 
 #include "AI/Giant/RogueGiantAIController.h"
 #include "AI/Giant/RogueGiantCharacter.h"
+#include "Animation/AnimMontage.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/InputComponent.h"
 #include "DrawDebugHelpers.h"
+#include "Engine/Engine.h"
+#include "GameFramework/PlayerController.h"
 
 
 static TAutoConsoleVariable<bool> CVarGiantDebugPatrol(TEXT("game.giant.DebugPatrol"), false,
 	TEXT("Draw the giant's patrol: points with their reach radius (green) and passed radius (yellow), and a line to the current target."),
 	ECVF_Cheat);
+
+static void ShowGiantTestMessage(const FString& Message)
+{
+	UE_LOG(LogTemp, Display, TEXT("[GiantTest] %s"), *Message);
+	if (GEngine)
+	{
+		GEngine->AddOnScreenDebugMessage(0x4749414E54ULL, 3.0f, FColor::Cyan, Message);
+	}
+}
 
 
 ARogueGiantAIController::ARogueGiantAIController()
@@ -23,6 +36,7 @@ void ARogueGiantAIController::OnPossess(APawn* InPawn)
 	Super::OnPossess(InPawn);
 
 	Giant = Cast<ARogueGiantCharacter>(InPawn);
+	bTestPatrolEnabled = false;
 	PatrolState = EPatrolState::Walking;
 	PatrolTargetIndex = 0;
 	PauseRemainingSeconds = 0.0f;
@@ -32,9 +46,68 @@ void ARogueGiantAIController::OnPossess(APawn* InPawn)
 
 void ARogueGiantAIController::OnUnPossess()
 {
+	if (TestPlayer.IsValid())
+	{
+		DisableInput(TestPlayer.Get());
+	}
+	TestPlayer.Reset();
 	Giant = nullptr;
 
 	Super::OnUnPossess();
+}
+
+void ARogueGiantAIController::BindClimbTestControls(APlayerController* Player)
+{
+	// Put only the test keys on the local input stack. The player still possesses the climber.
+	TestPlayer = Player;
+	const bool bNeedsBindings = !InputComponent;
+	EnableInput(Player);
+	if (bNeedsBindings)
+	{
+		InputComponent->BindKey(EKeys::Zero, IE_Pressed, this, &ARogueGiantAIController::ToggleTestPatrol);
+		const FKey Keys[] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five,
+			EKeys::Six, EKeys::Seven, EKeys::Eight, EKeys::Nine };
+		static_assert(UE_ARRAY_COUNT(Keys) == static_cast<int32>(ERogueGiantTestKey::Count));
+		for (int32 Index = 0; Index < UE_ARRAY_COUNT(Keys); ++Index)
+		{
+			FInputKeyBinding Binding(FInputChord(Keys[Index]), IE_Pressed);
+			Binding.KeyDelegate.GetDelegateForManualSet().BindUObject(this, &ARogueGiantAIController::PlayTestMontage,
+				static_cast<ERogueGiantTestKey>(Index));
+			InputComponent->KeyBindings.Add(MoveTemp(Binding));
+		}
+	}
+	ShowGiantTestMessage(TEXT("Giant   |   0  Toggle patrol    1-9  Play montage"));
+}
+
+void ARogueGiantAIController::ToggleTestPatrol()
+{
+	bTestPatrolEnabled = !bTestPatrolEnabled;
+	ShowGiantTestMessage(bTestPatrolEnabled ? TEXT("Giant patrol enabled") : TEXT("Giant patrol stopped"));
+}
+
+void ARogueGiantAIController::PlayTestMontage(ERogueGiantTestKey Key)
+{
+	if (!Giant)
+	{
+		return;
+	}
+
+	const int32 Number = static_cast<int32>(Key) + 1;
+	UAnimMontage* Montage = Giant->GetTestMontage(Key);
+	if (!Montage)
+	{
+		ShowGiantTestMessage(FString::Printf(TEXT("Assign key %d on the giant under Climb Test > Test Montages"), Number));
+		return;
+	}
+	if (!Montage->IsValidSlot(TEXT("DefaultSlot")))
+	{
+		ShowGiantTestMessage(FString::Printf(TEXT("%s needs a DefaultSlot track"), *Montage->GetName()));
+		return;
+	}
+
+	const bool bPlaying = Giant->PlayAnimMontage(Montage) > 0.0f;
+	ShowGiantTestMessage(FString::Printf(TEXT("Giant  %d   |   %s%s"), Number,
+		bPlaying ? TEXT("") : TEXT("Could not play "), *Montage->GetName()));
 }
 
 
@@ -45,6 +118,24 @@ void ARogueGiantAIController::Tick(float DeltaSeconds)
 	if (!Giant)
 	{
 		return;
+	}
+
+	if (Giant->HasClimbTestControls())
+	{
+		// A level-placed giant can be possessed before the local player exists.
+		if (!TestPlayer.IsValid())
+		{
+			APlayerController* Player = GetWorld()->GetFirstPlayerController();
+			if (Player && Player->IsLocalPlayerController())
+			{
+				BindClimbTestControls(Player);
+			}
+		}
+		// Keep the current target and any remaining pause. The montage owns the pose and its root motion.
+		if (!bTestPatrolEnabled || Giant->GetCurrentMontage())
+		{
+			return;
+		}
 	}
 
 	const TArray<FVector>& Points = Giant->GetPatrolPointsWorld();
