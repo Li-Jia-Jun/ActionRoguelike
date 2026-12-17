@@ -6,6 +6,7 @@
 
 #if WITH_EDITOR
 TFunction<void(URogueClimbSurfaceData&)> URogueClimbSurfaceData::EditorBakeHandler;
+TFunction<void(URogueClimbSurfaceData&)> URogueClimbSurfaceData::EditorMeasureStretchHandler;
 #endif
 
 
@@ -19,6 +20,21 @@ void URogueClimbSurfaceData::Bake()
 	else
 	{
 		UE_LOG(LogTemp, Error, TEXT("ClimbSurface: the ActionRoguelikeEditor module isn't loaded, so there's nothing to bake with."));
+	}
+#endif
+}
+
+
+void URogueClimbSurfaceData::MeasureStretch()
+{
+#if WITH_EDITOR
+	if (EditorMeasureStretchHandler)
+	{
+		EditorMeasureStretchHandler(*this);
+	}
+	else
+	{
+		UE_LOG(LogTemp, Error, TEXT("ClimbSurface: the ActionRoguelikeEditor module isn't loaded, so there's nothing to measure with."));
 	}
 #endif
 }

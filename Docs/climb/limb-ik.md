@@ -237,5 +237,5 @@ flowchart TD
   - Cheapest form: each limb's `Planes` = the [surface map](surface-warp.md)'s tangent plane near its knee / elbow.
   - Fuller form: map or sweep hits published as `Spheres` (holes come free, since a knee in a hole hits nothing).
 - **One source for body colliders:** the component's settings, passed to the rig like the pins, so the component evaluates the same capsules.
-- **Reachability-aware leash:** project onto *reachable* points (a distance range **and** an allowed swivel), plus a **drag budget** (past N cm of drag, re-grip instead of skating).
+- **Reachability-aware leash:** project onto *reachable* points (a distance range **and** an allowed swivel), plus a **drag budget** (past N cm of drag, re-grip instead of skating). At rest there's no budget to spend: a limb the leash drags joins the idle retreat's re-grip queue (see [Stopping well](idle-retreat.md), layer 5); while moving it's still open.
 - Later: a hip / shoulder swing cone, a wrist / ankle swing-twist limit, and a strain-driven weight-shift term.

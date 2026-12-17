@@ -2277,15 +2277,15 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 
 		// REACH LEASH (moving and idle alike): no pinned or fading target is left past its leash angle's span (LimbLeashMaxMidAngle) on its limb's reach -
 		// it's dragged back along the wall by just the excess, so a direction change, the blend or the idle clip reclaiming the
-		// torso drags a limb instead of stretching it straight. Before the idle block (the retreat plan waits while the body is
-		// still dragging pins) and before the resolvers (a limb it can't keep on its face re-grips onto this tick's plant).
-		const bool bLeashedPins = LeashLimbTargetsWithinReach(Mesh, /*bPredictive*/ true);
+		// torso drags a limb instead of stretching it straight. Before the idle block (at rest, a limb it dragged re-grips at
+		// the sequencer's next step) and before the resolvers (a limb it can't keep on its face re-grips onto this tick's plant).
+		LeashLimbTargetsWithinReach(Mesh, /*bPredictive*/ true);
 
 		// THE LIMB SEQUENCER (RogueCharacterMoverComponent_ClimbLimbSequencer.cpp), at idle: the staged retreat to the idle pose, or
 		// the turn in place - stepped BEFORE the resolvers, so a limb released this tick re-locks at its new grip in the same tick.
 		if (bIdle)
 		{
-			RefreshClimbLimbSequencer(MeshXform, WallNormal, PlanePoint, bLeashedPins);
+			RefreshClimbLimbSequencer(MeshXform, WallNormal, PlanePoint);
 		}
 
 		// Plants resolve against the live mesh - or, through a turn-in-place step, against the mesh as the step's turn will leave it,
@@ -4577,11 +4577,11 @@ FName URogueCharacterMoverComponent::GetLimbStanceCurveName(int32 Limb) const
 	}
 }
 
-bool URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalMeshComponent* Mesh, bool bPredictive)
+void URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalMeshComponent* Mesh, bool bPredictive)
 {
 	if (!bLimbReachLeash || !Mesh)
 	{
-		return false;
+		return;
 	}
 
 	// THE CLIP'S LINE: the climb push on the wall. It's the blendspace input, so it's the direction the playing (blended) clip
@@ -4609,7 +4609,6 @@ bool URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalM
 	constexpr double MapMaxGap = 15.0;
 
 	static const TCHAR* LimbNames[RogueClimbLimb::Count] = { TEXT("LF"), TEXT("RF"), TEXT("LH"), TEXT("RH") };
-	bool bDraggedPinned = false;
 	for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
 	{
 		FClimbLimbPin& Pin = GetLimbPin(Limb);
@@ -4643,6 +4642,7 @@ bool URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalM
 		if (Pin.LeashPlantDistance < 0.0f)
 		{
 			Pin.LeashPlantDistance = Distance;
+			Pin.bLeashDragged = false; // a new hold: not dragged yet
 		}
 		const float RatioLimit = GetLimbLeashRatioLimit(Mesh, Limb);
 		const float Limit = GetLimbLeashLimit(Mesh, Limb);
@@ -4762,7 +4762,8 @@ bool URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalM
 				{
 					Pin.LastPinLocation = Pin.Location;
 					Pin.LastPinNormal = Pin.Normal;
-					bDraggedPinned = true;
+					// Pushed past its limit: at idle it joins the re-grip queue (RefreshClimbLimbSequencer).
+					Pin.bLeashDragged = true;
 				}
 				bDragged = true;
 #if ENABLE_DRAW_DEBUG
@@ -4820,7 +4821,6 @@ bool URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalM
 		}
 #endif
 	}
-	return bDraggedPinned;
 }
 
 void URogueCharacterMoverComponent::RegripLockedLimbsOnClipSwitch(const UAnimSequence* Clip, const FTransform& MeshXform,

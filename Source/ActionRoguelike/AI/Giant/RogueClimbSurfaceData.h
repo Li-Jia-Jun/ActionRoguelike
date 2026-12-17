@@ -6,6 +6,7 @@
 #include "Engine/DataAsset.h"
 #include "RogueClimbSurfaceData.generated.h"
 
+class UAnimSequence;
 class USkeletalMesh;
 
 /** A bone the climb surface is skinned with: matched by name on the driving mesh at runtime. */
@@ -191,6 +192,63 @@ public:
 	UFUNCTION(CallInEditor, Category = "Climb Surface")
 	void Bake();
 
+	// ---- Stretch (how much the skin deforms under the creature's clips: editor only) ----
+
+#if WITH_EDITORONLY_DATA
+	/** The creature's clips to measure (idle, walk, attacks...). Each is sampled whole, its last frame included. */
+	UPROPERTY(EditAnywhere, Category = "Stretch")
+	TArray<TObjectPtr<UAnimSequence>> StretchAnimations;
+
+	/**
+	 * The mesh the clips are evaluated on: the creature's ANIMATED mesh, whose bones drive this surface in the game (the
+	 * surface is skinned from its component-space pose, with the climb mesh's own bind). Empty = SourceMesh.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Stretch")
+	TObjectPtr<USkeletalMesh> StretchPoseMesh;
+
+	/** The creature's scale in the level (its GiantScale): every distance is reported in world cm at this scale. */
+	UPROPERTY(EditAnywhere, Category = "Stretch", meta = (ClampMin = "0.01"))
+	float StretchScale = 15.0f;
+
+	/** Frames per second sampled from each clip. */
+	UPROPERTY(EditAnywhere, Category = "Stretch", meta = (ClampMin = "1.0"))
+	float StretchSampleRate = 30.0f;
+
+	/**
+	 * Changes are measured between two frames at most this far apart (seconds): how much the skin moves during one move (a
+	 * corner turn, a mantle) that holds an anchor that long. 0 = anywhere in a clip (a climber hanging on for the whole clip).
+	 */
+	UPROPERTY(EditAnywhere, Category = "Stretch", meta = (ClampMin = "0.0", ForceUnits = "s"))
+	float StretchWindowSeconds = 0.0f;
+
+	/**
+	 * The distance bands pairs of skin points are drawn in (world cm, the bind pose, ascending): {25, 50, 100, 200} gives
+	 * 25-50 (hand to hand), 50-100 (body to a hold), 100-200 (a corner turn's start to its end).
+	 */
+	UPROPERTY(EditAnywhere, Category = "Stretch")
+	TArray<float> StretchBandEdges = { 25.0f, 50.0f, 100.0f, 200.0f };
+
+	/** Pairs drawn per band. */
+	UPROPERTY(EditAnywhere, Category = "Stretch", meta = (ClampMin = "10"))
+	int32 StretchPairsPerBand = 4000;
+
+	/** Pairs whose normals are this far apart in the bind pose (degrees) are reported apart: two faces, as across a corner. */
+	UPROPERTY(EditAnywhere, Category = "Stretch", meta = (ClampMin = "0.0", ClampMax = "180.0"))
+	float StretchTurnedPairDegrees = 30.0f;
+
+	/** The markdown report from the last Measure Stretch (a CSV of every pair sits next to it). */
+	UPROPERTY(VisibleAnywhere, Category = "Stretch")
+	FString StretchReportFile;
+#endif
+
+	/**
+	 * Skins this surface over every Stretch Animations frame, as the game does, and measures pairs of skin points drawn along
+	 * the skin: how much their distance changes, how far one drifts in the other's frame (the error if it rode the other's
+	 * anchor) and how much their normals turn. Writes a report under Saved/ClimbSurface. Docs/climb/climb-skin-stretch.md.
+	 */
+	UFUNCTION(CallInEditor, Category = "Stretch")
+	void MeasureStretch();
+
 	// ---- Baked (summary) ----
 
 	UPROPERTY(VisibleAnywhere, Category = "Baked")
@@ -264,5 +322,8 @@ public:
 #if WITH_EDITOR
 	/** Set by the ActionRoguelikeEditor module at startup: the bake reads editor-only mesh data. */
 	static TFunction<void(URogueClimbSurfaceData&)> EditorBakeHandler;
+
+	/** Set by the ActionRoguelikeEditor module at startup: runs Measure Stretch. */
+	static TFunction<void(URogueClimbSurfaceData&)> EditorMeasureStretchHandler;
 #endif
 };

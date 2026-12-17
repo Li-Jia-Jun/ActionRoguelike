@@ -14,7 +14,7 @@ A point of the skin is a triangle and barycentric weights on it, the same anchor
 |---|---|
 | Sustained climb: the body and the held limbs ride the skin, the tick order, a let-go keeps the skin's velocity | Body and limbs ride the skin: seen in PIE. The rest of the checklist as the test scene grows |
 | The climber's own up: rides the skin's roll, settles to gravity's while moving; corner turn and mantle up wait for upright | The settle seen in PIE (a 45° roll, A / D), kept at 60°/s. The rest of the checklist as the test scene grows |
-| Turn in place: at rest, a rolled climber turns back upright by re-gripping, hands first (the "lizard turn") | Built; to check in PIE |
+| Turn in place: at rest, a rolled climber turns back upright by re-gripping, hands first (the "lizard turn") | Seen in PIE (2026-12-16) |
 | The swing: the feet let go under violent motion; head-down rolls | To do |
 | Corner turn | To do: its strikes and corner frame are kept in world space |
 | Mantle up / down | To do: their warp targets are kept in world space |
@@ -36,6 +36,7 @@ A point of the skin is a triangle and barycentric weights on it, the same anchor
   - A hold on static ground stays where it is, while the body rides.
   - A miss rides with the body.
   - So a hand on the forearm and a foot on the thigh each follow their own part as the elbow bends. The [reach leash](idle-retreat.md) drags a hold if body and hold part too far.
+  - At rest, a limb the leash has to drag joins the idle retreat's re-grip queue instead of skating on; the leash holds it at its limit until its step ([Stopping well](idle-retreat.md), layer 5).
 - **Why not Mover's own movement base (`FRelativeBaseInfo`):**
   - it rides one bone rigidly, wrong where the skin blends bones (the reason the floor tiles ride the skin);
   - it turns the pawn by the yaw of the base only (`UBasedMovementUtils::UpdateSimpleBasedMovement`). A limb that pitches tilts the wall, and the climber has to tilt with it.
@@ -47,6 +48,8 @@ A point of the skin is a triangle and barycentric weights on it, the same anchor
 | Corner turn, strike 2 | the End's hit on the new face | `FindCornerTurnEnd` finds it |
 | Mantle up | the landing's hit; the lip target stored in its frame | `BeginMantle` |
 | Mantle down | the hang's hit on the face; the edge target stored in its frame | `BeginMantleDown` |
+
+Measured since: [Skin stretch](climb-skin-stretch.md). Two spots 100–200 cm apart, a corner turn's span, drift 20 cm apart at the median and 1 m at the 95th percentile while the giant walks. That favours an anchor per target spot (the start, the Mid, the End, each predicted hold) over one per strike. Not decided yet.
 
 ## The carry
 In `URogueCharacterMoverComponent::HandlePreSimulationTick`:
@@ -124,7 +127,7 @@ At rest the climber kept the roll the skin gave it until the stick moved it. The
 ![Three panels, seen from behind the climber. 1, at rest and rolled 40 degrees to the right on a calm skin: one step of 40 degrees, a turn about the hips. 2, the hands: the left hand re-grips first, then the right, each onto its idle hold in the turned frame; the spine bends 25 degrees after them and the capsule turns the other 15, so the chest is upright while the hips are still turned 25 degrees and the feet are on their old holds. 3, the feet: the right foot, then the left, re-grip; the capsule turns the last 25 degrees while the spine unbends, so the chest stays and the hips catch up. The climber is upright.](images/climb-moving-giant-turn-in-place.svg)
 
 - **When it starts:**
-  - at committed idle (`IdleRetreatDelaySeconds` with no stick), with the reach leash not dragging and no plan running;
+  - at committed idle (`IdleRetreatDelaySeconds` with no stick), with no plan running;
   - rolled more than `ClimbTurnInPlaceMinRollDegrees` (25°), up to `ClimbTurnInPlaceMaxRollDegrees` (180° for now);
   - on a calm skin: the skin turns slower than `ClimbTurnInPlaceCalmTurnSpeed` (15°/s) at the body for `ClimbTurnInPlaceCalmTime` (0.3 s), read from the carry. A turn waits for this to start; one already started carries on.
   - The check runs again after an idle retreat finishes, because a skin can roll a climber who is resting.
@@ -205,7 +208,7 @@ Not built; kept here until PIE shows these cases actually happen. A stretching s
 - **The grab's approach speed** is the jump's own, measured in the world, not against the moving wall.
 - **Only a skin is ridden.** A hit on anything else counts as static ground: a moving platform isn't ridden yet (an anchor could be a component and an offset).
 - **One triangle's turn.** The point is barycentric, so it follows the skin's stretch, but the frame turns as its triangle does.
-- **A bending joint still shears.** The body rolls with the skin under its frame point. Holds on another part (hands on the shin, feet on the foot) turn by the joint's bend; the reach leash drags them if they part too far.
+- **A bending joint still shears.** The body rolls with the skin under its frame point. Holds on another part (hands on the shin, feet on the foot) turn by the joint's bend; the reach leash drags them if they part too far, and at rest they join the idle retreat's re-grip queue. A hold pushed toward the body (a crease closing) isn't caught yet: the limb folds.
 - **At rest, a roll waits for a calm skin.** A climber on a limb that keeps turning faster than 15°/s keeps its roll until the limb calms or the stick moves it.
 - **A head-down roll is turned the same way, for now.** Above about 100°, the swing is meant to take over: the feet let go, and the body hangs and settles from the hands. Until the swing exists, the turn in place turns any roll up to `ClimbTurnInPlaceMaxRollDegrees`, in steps of up to 40°.
 - **The pivot is fixed for the whole turn:** the hips as it starts. The weight shift moves the pelvis a few cm, but not the pivot.
@@ -227,6 +230,7 @@ Verified: the body and the limbs ride the skin. The rest is checked as the test 
 - A static wall: no roll, the climb as before; the turn in place never starts.
 - `game.climbing.DebugClimbRide 1`: the magenta dots stay under the hands and feet; the skin speed reads sensibly.
 - Hands and feet across a bending joint (elbow, knee): each stays on its hold.
+- At rest on a stretching part (the thigh or upper arm in an attack): a hold the skin pulls away is dragged (orange line) only until its step; then the limbs re-grip one support at a time (`[ClimbRetreat] dragged by the leash at rest: XX - joins the re-grip queue`, then a plan). A limb dragged while a plan runs goes in the next plan. Two limbs dragged at once never let go together.
 - Let go of, or jump off, a moving limb: you fly with it.
 - Grab a walking giant from a jump.
 - No "out-of-band" warnings from `LogMover` while climbing.

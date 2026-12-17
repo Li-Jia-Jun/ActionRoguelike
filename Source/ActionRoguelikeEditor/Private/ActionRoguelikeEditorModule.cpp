@@ -4,6 +4,7 @@
 #include "AI/Giant/RogueClimbShell.h"
 #include "AI/Giant/RogueClimbSurfaceData.h"
 #include "RogueClimbShellBaker.h"
+#include "RogueClimbSurfaceStretch.h"
 
 // Editor-only module. Hosts offline tooling that writes runtime data onto assets: the climb anim
 // modifiers, the climb shell baker behind URogueClimbShell's Bake / Measure Gaps buttons, and the climb surface bake.
@@ -25,6 +26,10 @@ public:
 		{
 			RogueClimbShellBaker::BakeSurface(Surface);
 		};
+		URogueClimbSurfaceData::EditorMeasureStretchHandler = [](URogueClimbSurfaceData& Surface)
+		{
+			RogueClimbSurfaceStretch::Measure(Surface);
+		};
 	}
 
 	virtual void ShutdownModule() override
@@ -32,6 +37,7 @@ public:
 		URogueClimbShell::EditorBakeHandler = nullptr;
 		URogueClimbShell::EditorCompareHandler = nullptr;
 		URogueClimbSurfaceData::EditorBakeHandler = nullptr;
+		URogueClimbSurfaceData::EditorMeasureStretchHandler = nullptr;
 	}
 };
 

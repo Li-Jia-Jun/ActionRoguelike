@@ -123,6 +123,7 @@ struct FClimbLimbPin
 	FVector LastPinLocation = FVector::ZeroVector;
 	FVector LastPinNormal = FVector::ZeroVector;
 	float LeashPlantDistance = -1.0f;                 // root -> IK target when this hold was first held (the reach leash's own limit for it, see LeashLimbTargetsWithinReach); < 0 = not measured yet - every lock resets it
+	bool bLeashDragged = false;                       // the reach leash had to drag this hold back to its limit and no idle retreat has taken stock of it yet: set by each drag; cleared when the hold is new (the leash's first measure), while moving, and when a retreat plan is built - at idle the limb joins the re-grip queue (RefreshClimbLimbSequencer)
 
 	// --- IK-target FOLLOW (persists across ticks; LimbIKFollowSpeed): the target handed to the rig chases the raw target, so
 	// an acquire / relocation eases in instead of popping. Followed in the body's frame while approaching, in world while held. ---
@@ -858,16 +859,23 @@ protected:
 	FClimbHandGrip ResolvePlantTarget(const FRogueClimbLimbPlant& Plant, int32 Limb, const FTransform& MeshXform, const FVector& WallNormal,
 		const FVector& PlanePoint, float ProbeRadius, float ProbeReach, float ProbeBackoff) const;
 
-	// Idle-retreat SEQUENCER. BuildIdleRetreatPlan runs ONCE at committed idle: measures each gripping limb's distance to its
-	// idle grip (IdleClip's baked landing), groups the limbs that need to move into contralateral pairs + singles, and ranks
-	// the steps most-displaced first into RetreatPlan. AdvanceIdleRetreat runs every idle tick BEFORE the resolvers: it
-	// releases the current step's limbs (lead, then the follower after the stagger) - each re-locks at its idle grip that same
-	// tick and the spring eases it there - and moves on once they arrive. ResetIdleRetreat drops any plan + re-arms the timer.
+	// Idle-retreat SEQUENCER. BuildIdleRetreatPlan runs at committed idle: measures each gripping limb's distance to its idle
+	// grip (IdleClip's baked landing), groups the limbs that need to move - farther than LimbRegripMinDistance, or dragged by
+	// the leash (DraggedLimbs, a bit per RogueClimbLimb) - into contralateral pairs + singles, and ranks the steps into
+	// RetreatPlan, most-displaced first. AdvanceIdleRetreat runs every committed-idle tick BEFORE the resolvers: it releases
+	// the current step's limbs (lead, then the follower after the stagger) - each re-locks at its idle grip that same tick
+	// and the re-grip swing carries it there - and moves on once they arrive. ResetIdleRetreat drops any plan + re-arms the timer.
 	// (THE LIMB SEQUENCER - this, the turn in place, the re-grip swing and the weight shift - is defined in
 	// RogueCharacterMoverComponent_ClimbLimbSequencer.cpp.) RefreshClimbLimbSequencer is its entry, from RefreshLimbPins at idle:
-	// which plan runs (the turn in place first, when it should; else the retreat, once per idle) and the step.
-	void RefreshClimbLimbSequencer(const FTransform& MeshXform, const FVector& WallNormal, const FVector& PlanePoint, bool bLeashedPins);
-	void BuildIdleRetreatPlan(const UAnimSequence* IdleClip, const FTransform& MeshXform, const FVector& WallNormal, const FVector& PlanePoint);
+	// which plan runs (the turn in place first, when it should; else the retreat - at the commit, and again once it ends if
+	// the leash dragged a held limb meanwhile, FClimbLimbPin::bLeashDragged: the re-grip queue) and the step.
+	void RefreshClimbLimbSequencer(const FTransform& MeshXform, const FVector& WallNormal, const FVector& PlanePoint);
+	// The held limbs (a bit per RogueClimbLimb) the leash has dragged back to their limit since an idle-retreat plan last took
+	// stock / clear every limb's flag (FClimbLimbPin::bLeashDragged).
+	uint8 GetLimbsLeashedAtRest() const;
+	void ClearLimbLeashDragged();
+	void BuildIdleRetreatPlan(const UAnimSequence* IdleClip, const FTransform& MeshXform, const FVector& WallNormal, const FVector& PlanePoint,
+		uint8 DraggedLimbs);
 	void AdvanceIdleRetreat();
 	void ResetIdleRetreat();
 
@@ -1060,9 +1068,10 @@ protected:
 	// excess: along the CLIP'S LINE (the climb push on the wall) the shorter way, else to the nearest spot in reach - on the
 	// surface map when the pin is on it, else on its face's plane - then re-traced onto the real surface (the IK follow moves
 	// with it, so the shown limb doesn't lag). A pinned limb it can't keep on its face within reach: bPredictive (the climb)
-	// -> re-grips on the arc onto this tick's plant; the corner turn -> holds (its stance ends it). Returns true when it
-	// dragged a PINNED target.
-	bool LeashLimbTargetsWithinReach(const USkeletalMeshComponent* Mesh, bool bPredictive);
+	// -> re-grips on the arc onto this tick's plant; the corner turn -> holds (its stance ends it). A drag of a pinned hold
+	// flags it (FClimbLimbPin::bLeashDragged): at idle that limb joins the idle retreat's re-grip queue, so the drag only
+	// holds it there until its step - moving, the drag lasts until the clip swings the limb.
+	void LeashLimbTargetsWithinReach(const USkeletalMeshComponent* Mesh, bool bPredictive);
 
 	// Clip-switch re-grip (bRegripOnClipSwitch), run on the switch tick before the resolvers: every LOCKED limb the new clip
 	// also has in stance, whose new plant is farther than LimbRegripMinDistance, re-grips onto it - all at once.
@@ -1540,6 +1549,9 @@ protected:
 	// the wall) the shorter way, else to the nearest spot back in reach, on the surface map when it can (curves are followed),
 	// then re-traced onto the real surface. It reads as the body dragging a hand that won't let go, never pulling it
 	// straight. No speed: the pin moves only while, and as fast as, the body pulls it.
+	// AT IDLE the drag only bridges a wait: a dragged limb joins the idle retreat's re-grip queue (the next plan, built by
+	// the usual rule once the running one ends), and the leash holds it at the limit until its step - so a hold a moving
+	// skin keeps pulling away (a giant stretching) doesn't skate. While moving the drag lasts until the clip swings the limb.
 	// Only a pinned limb it can't keep on its face (the face has no reachable point left, or that point is off the surface -
 	// past an edge) lets go: the climb re-grips it on the arc onto the current plant; the corner turn holds it (the reach cap
 	// bends it) until the corner clip's stance ends. Replaces the over-extension release, the idle reach slide and the old
@@ -2688,7 +2700,8 @@ protected:
 	int64 RollingBallSweepsSum = 0;
 
 	// Idle-retreat sequencer state. IdleRetreatArmSimTimeMs = the last tick we were NOT idle-climbing (moving, corner turning,
-	// off the wall), so committed idle = IdleRetreatDelaySeconds past it. The plan is built once per idle (bIdleRetreatPlanned)
+	// off the wall), so committed idle = IdleRetreatDelaySeconds past it. The plan is built at the commit (bIdleRetreatPlanned;
+	// again once it ends if the leash dragged a held limb meanwhile)
 	// and stepped by RetreatStepIndex; RetreatStepStartMs is when the current step begins (in the future during the inter-step
 	// gap), and the two flags record which of its limbs have been released.
 	double IdleRetreatArmSimTimeMs = 0.0;
