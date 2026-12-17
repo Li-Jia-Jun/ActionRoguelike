@@ -152,6 +152,12 @@ namespace RogueClimbLimb
 	enum Type : int32 { LeftFoot = 0, RightFoot, LeftHand, RightHand, Count };
 }
 
+/** The spots of a corner turn that ride a moving skin (RogueCharacterMoverComponent_TraversalRide.cpp): where it started, the crease, the new face. */
+namespace RogueCornerRide
+{
+	enum Type : int32 { Start = 0, Crease, NewFace, Count };
+}
+
 /**
  * One step of the idle-retreat sequence (BuildIdleRetreatPlan): a single limb, or a CONTRALATERAL pair (a hand + the
  * opposite foot) whose follower releases IdleRetreatPairStagger after the lead. Steps run strictly one after another.
@@ -717,7 +723,8 @@ protected:
 	// between ticks; the climb modes only move the capsule by their own move, in world space, with no movement base. So first,
 	// before anything reads the capsule, the climb rides the skin: the body by the motion of a point of the skin under it, each
 	// held limb by its own hold's, and every climb cache kept in world space moves with the body. Then the climb runs as before,
-	// relative to the moved skin. On static ground there is no anchor and nothing moves. The sustained climb only, for now.
+	// relative to the moved skin. On static ground there is no anchor and nothing moves. The sustained climb and the corner turn
+	// (its own spots: CarryCornerTurnWithSkin); not the mantles yet.
 	// CarryClimbWithSkin: the carry, first thing in the pre-sim tick. The capsule's move is handed to the sim's starting state by
 	// CheckForExternalMovement.
 	void CarryClimbWithSkin();
@@ -725,6 +732,32 @@ protected:
 	// The points ridden next tick, last thing in the pre-sim tick (the same pose the climb just read): the body's under the climb
 	// frame's point, every tick; a limb's at its hold, whenever it takes a new one.
 	void RefreshClimbSkinAnchors();
+
+	// The limbs' part of each, shared by the climb and the corner turn: every limb carried by its own hold's motion (one with no
+	// skin found under its hold by Body; null: it stays) / anchored at its hold whenever it takes a new one.
+	void CarryClimbLimbsWithSkin(const FRogueSkinMotion* Body);
+	void RefreshClimbLimbAnchors();
+
+	// THE CORNER TURN RIDING A MOVING SKIN (RogueCharacterMoverComponent_TraversalRide.cpp). The turn's body is a pure function of
+	// the playhead between each strike's start and its target (EvaluateCornerTurnStrike), so it rides by carrying those ends, each
+	// with the skin at its own spot (RogueCornerRide): the START - strike 1's start, the old face, the clip's own corner (the
+	// climb's body anchor, handed over); the CREASE - Mid (strike 1's target, strike 2's start), the corner line, the live corner
+	// frame the clip's holds are mapped through (the skin at the corner line under Mid); the NEW FACE - its plane, where End's
+	// search starts, and End once found (the skin under it). The warp lands exactly on each carried end and spreads their
+	// difference over the strike. Locked limbs ride their own holds as in the climb; a hold not locked yet is mapped again every
+	// tick through the carried corner. A spot with no skin found under it rides the start's; on static ground nothing moves.
+	// AnchorCornerTurn: the spots, as the turn begins (BeginCornerTurn). AnchorCornerTurnEnd: the new face's moves under End when
+	// it's found (FindCornerTurnEnd).
+	void AnchorCornerTurn();
+	void AnchorCornerTurnEnd();
+	// The carry, from CarryClimbWithSkin while corner turning: the spots' motions applied to the turn's state and the limbs, then
+	// the capsule moved to the strike's pose at the playhead with its ends where the skin took them.
+	void CarryCornerTurnWithSkin();
+	// The turn ends on a face (FinishCornerTurn): that face's spot becomes the climb's body anchor (no tick without a ride), and the
+	// climber's own up starts as the capsule's - a roll the skin gave the turn is kept, not stood upright in one tick.
+	void HandCornerTurnRideToClimb(bool bOntoNewFace);
+	// game.climbing.DebugClimbRide while corner turning: the spots and the limbs' holds.
+	void DrawCornerTurnRide() const;
 
 	// THE CLIMBER'S OWN UP (GetClimbWallUp), after the carry and before the surface map: gravity's up as the sustained climb starts;
 	// carried with the body's skin by CarryClimbWithSkin (so a skin rolling under the climber rolls the body with its holds, rather
@@ -755,7 +788,7 @@ protected:
 	// How far the step's hands (or feet) have got (0..1): each limb's swing, through its re-grip arc, averaged over the step's limbs.
 	float GetClimbTurnInPlacePhaseProgress(bool bHands) const;
 
-	// Every anchor dropped (out of the sustained climb).
+	// Every anchor dropped (out of the sustained climb and the corner turn).
 	void ResetClimbSkinAnchors();
 
 	// A line trace through the point along its normal (each way by Reach): true with OutAnchor set if it lands on a creature's
@@ -874,6 +907,18 @@ protected:
 	// which plan runs (the turn in place first, when it should; else the retreat - at the commit, and again once it ends if
 	// the leash dragged a held limb meanwhile, FClimbLimbPin::bLeashDragged: the re-grip queue) and the step.
 	void RefreshClimbLimbSequencer(const FTransform& MeshXform, const FVector& WallNormal, const FVector& PlanePoint);
+	// THE CORNER REST IS THE CORNER TURN'S IDLE: the same sequencer, from RefreshLimbPins' corner branch before the resolvers.
+	// While a strike plays the corner clip owns the limbs (its stance curves swing them, the leash only drags): the plan is
+	// dropped and the timer re-armed. Held at the rest (IsCornerTurnHolding) the clip can't swing a limb, so once the rest is
+	// committed (IdleRetreatDelaySeconds) the climb's rule runs: a plan for every held limb off its rest hold, then again once it
+	// ends if the leash dragged one meanwhile. BuildCornerRestRetreatPlan: each limb's home is the corner clip's rest plant
+	// (FindCornerTurnPlant) mapped through the corner frame (PredictCornerHold) - what the corner resolver re-locks a released
+	// limb on. On a moving skin that frame rides the crease, with the body, while each hold rides its own skin.
+	void RefreshCornerRestSequencer();
+	void BuildCornerRestRetreatPlan(uint8 DraggedLimbs);
+	// Both plans' last part: the limbs to move (Displacement > 0, the distance to Home) grouped into contralateral pairs and
+	// singles, ranked most-displaced first, started; Label names the plan in the log.
+	void BuildRetreatPlanSteps(const float (&Displacement)[RogueClimbLimb::Count], const FVector (&Home)[RogueClimbLimb::Count], const TCHAR* Label);
 	// The held limbs (a bit per RogueClimbLimb) the leash has dragged back to their limit since an idle-retreat plan last took
 	// stock / clear every limb's flag (FClimbLimbPin::bLeashDragged).
 	uint8 GetLimbsLeashedAtRest() const;
@@ -1072,9 +1117,10 @@ protected:
 	// excess: along the CLIP'S LINE (the climb push on the wall) the shorter way, else to the nearest spot in reach - on the
 	// surface map when the pin is on it, else on its face's plane - then re-traced onto the real surface (the IK follow moves
 	// with it, so the shown limb doesn't lag). A pinned limb it can't keep on its face within reach: bPredictive (the climb)
-	// -> re-grips on the arc onto this tick's plant; the corner turn -> holds (its stance ends it). A drag of a pinned hold
-	// flags it (FClimbLimbPin::bLeashDragged): at idle that limb joins the idle retreat's re-grip queue, so the drag only
-	// holds it there until its step - moving, the drag lasts until the clip swings the limb.
+	// -> re-grips on the arc onto this tick's plant; the corner turn -> holds (its stance ends it; at the corner rest it's
+	// flagged too). A drag of a pinned hold flags it (FClimbLimbPin::bLeashDragged): at idle - the climb's, or a corner turn's
+	// rest - that limb joins the re-grip queue, so the drag only holds it there until its step; moving (a strike), the drag
+	// lasts until the clip swings the limb.
 	void LeashLimbTargetsWithinReach(const USkeletalMeshComponent* Mesh, bool bPredictive);
 
 	// Clip-switch re-grip (bRegripOnClipSwitch), run on the switch tick before the resolvers: every LOCKED limb the new clip
@@ -1223,11 +1269,16 @@ protected:
 	// One plant's predicted hold: where the clip holds (its landing on the UNWARPED clip at the plant time), that hold's face
 	// (the clip face it lies nearer) and its place on it - distance from the corner line along the face, along the line, off
 	// the face - rebuilt on the live face at the real crease, then line-traced into that face along its normal; only a hit on
-	// that face counts.
-	FRogueCornerTurnState::FPredictedHold PredictCornerHold(int32 Limb, const FRogueClimbLimbPlant& Plant, bool bIsArm) const;
+	// that face counts. bReport: log and draw it (a new plant; not the same one mapped again as a moving skin carries the corner).
+	FRogueCornerTurnState::FPredictedHold PredictCornerHold(int32 Limb, const FRogueClimbLimbPlant& Plant, bool bIsArm, bool bReport = true) const;
+
+	// The corner clip's plant a limb holds at the playhead: at the corner rest every limb is planted, so it's the last plant made by
+	// then (the plant nearest in time could be the next strike's, if it comes sooner than this one began); elsewhere the plant
+	// nearest the playhead (the clip doesn't loop; scrubbing back resolves to the earlier one).
+	const FRogueClimbLimbPlant* FindCornerTurnPlant(const FRogueClimbLimbContact& Contact, double Playhead) const;
 
 	// Corner-turn pin for a limb the clip has baked holds for: weight = the corner clip's own stance curve at the playhead; the
-	// plant nearest the playhead (no loop); its predicted hold approached, then world-locked at PredictiveLockStanceValue if in
+	// plant it holds there (FindCornerTurnPlant); its predicted hold approached, then world-locked at PredictiveLockStanceValue if in
 	// reach, released when the stance ends. A hold the climb handed over stays until its stance lets go. Over a void: a hand
 	// searches back toward its last grip, a foot hangs.
 	void ResolveCornerPinPredicted(FClimbLimbPin& Pin, int32 Limb, FName StanceCurveName, const FRogueClimbLimbContact& Contact,
@@ -1558,7 +1609,8 @@ protected:
 	// skin keeps pulling away (a giant stretching) doesn't skate. While moving the drag lasts until the clip swings the limb.
 	// Only a pinned limb it can't keep on its face (the face has no reachable point left, or that point is off the surface -
 	// past an edge) lets go: the climb re-grips it on the arc onto the current plant; the corner turn holds it (the reach cap
-	// bends it) until the corner clip's stance ends. Replaces the over-extension release, the idle reach slide and the old
+	// bends it) until the corner clip's stance ends, or - at the corner rest, where it never does - until its step in the
+	// re-grip queue. Replaces the over-extension release, the idle reach slide and the old
 	// body-travel break distance. Off = pins hold wherever they are (the reach cap still bends an out-of-reach limb).
 	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Reach")
 	bool bLimbReachLeash = true;
@@ -2469,6 +2521,8 @@ protected:
 	};
 	FClimbSkinAnchor ClimbBodyAnchor;
 	FClimbSkinAnchor ClimbLimbAnchors[RogueClimbLimb::Count];
+	// The corner turn's spots (RogueCornerRide), carried by CarryCornerTurnWithSkin; the limbs keep ClimbLimbAnchors through the turn.
+	FClimbSkinAnchor CornerTurnAnchors[RogueCornerRide::Count];
 	// This tick's carry moved the capsule (CheckForExternalMovement hands it to the sim), and the body's turn with it.
 	bool bClimbCarriedThisTick = false;
 	FQuat ClimbCarryRotation = FQuat::Identity;

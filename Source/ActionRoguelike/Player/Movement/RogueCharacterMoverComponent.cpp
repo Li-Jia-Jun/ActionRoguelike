@@ -1025,9 +1025,15 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin()
 	bClimbCarriedThisTick = false;
 	ClimbCarryRotation = FQuat::Identity;
 
-	// The sustained climb only, for now: the traversals (corner turn, mantles) move to targets they keep in world space, which
-	// would undo a carry of the capsule alone. Out of the climb nothing is ridden; the next climb anchors afresh.
+	// The sustained climb, and the corner turn by its own spots (CarryCornerTurnWithSkin). Not the mantles yet: they move to targets
+	// they keep in world space, which would undo a carry of the capsule alone. Out of these nothing is ridden; the next climb anchors
+	// afresh.
 	USceneComponent* Updated = GetUpdatedComponent();
+	if (Updated && IsCornerTurning() && CVarClimbRidesSkin.GetValueOnGameThread())
+	{
+		CarryCornerTurnWithSkin();
+		return;
+	}
 	if (!Updated || !IsClimbing() || !CVarClimbRidesSkin.GetValueOnGameThread())
 	{
 		ResetClimbSkinAnchors();
@@ -1039,65 +1045,7 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin()
 	const bool bBodyRides = ClimbBodyAnchor.Skin.IsSet() && ClimbBodyAnchor.Skin.Advance(Body);
 	ClimbCarryVelocity = FVector::ZeroVector;
 
-	// THE LIMBS: each by its own hold's motion, so a hand on the forearm and a foot on the thigh follow their own parts while the
-	// elbow bends. A hold on static ground stays where it is; one not anchored (its trace missed) rides with the body.
-	for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
-	{
-		FClimbSkinAnchor& Anchor = ClimbLimbAnchors[Limb];
-		FRogueSkinMotion Motion;
-		bool bMoves = false;
-		if (Anchor.Skin.IsSet())
-		{
-			bMoves = Anchor.Skin.Advance(Motion);
-		}
-		else if (!Anchor.bStatic && bBodyRides)
-		{
-			Motion = Body;
-			bMoves = true;
-		}
-
-		// THE HELD MAP's drift at this hold: the map rides the body, the hold its own skin - their difference is the skin there
-		// moving away from the map (a stretch, a bend), summed since the map was built (GetClimbMapRebuildReason).
-		FClimbLimbPin& Pin = GetLimbPin(Limb);
-		if (bClimbMapHeld && Pin.bPinned)
-		{
-			const FVector ByHold = bMoves ? Motion.MovePoint(Pin.Location) : Pin.Location;
-			const FVector ByBody = bBodyRides ? Body.MovePoint(Pin.Location) : Pin.Location;
-			ClimbMapLimbDrift[Limb] += ByHold - ByBody;
-			const FQuat HoldTurn = bMoves ? Motion.Rotation : FQuat::Identity;
-			const FQuat BodyTurn = bBodyRides ? Body.Rotation : FQuat::Identity;
-			ClimbMapLimbTurn[Limb] = (BodyTurn.Inverse() * HoldTurn * ClimbMapLimbTurn[Limb]).GetNormalized();
-		}
-		if (!bMoves || Motion.IsIdentity())
-		{
-			continue;
-		}
-
-		MovePoint(Motion, Pin.Location);
-		TurnVector(Motion, Pin.Normal);
-		MovePoint(Motion, Pin.LastPinLocation);
-		TurnVector(Motion, Pin.LastPinNormal);
-		// A re-grip swing's start: the grip it left, beside the one it's going to.
-		MovePoint(Motion, Pin.RegripSwingFrom);
-		TurnVector(Motion, Pin.RegripSwingFromNormal);
-		TurnVector(Motion, Pin.RegripSwingPeelDir);
-		if (Pin.bApproaching)
-		{
-			// An approaching target rides the body: the IK follow already carries it with the mesh (LimbFollowMeshXform -> this
-			// tick's mesh, the carry included). Its last shown point goes with the body too.
-			if (bBodyRides)
-			{
-				MovePoint(Body, Pin.DisplayedWorld);
-			}
-		}
-		else
-		{
-			// Held (or fading out of its hold): what the rig is shown stays on the hold.
-			MovePoint(Motion, Pin.FollowWorld);
-			MovePoint(Motion, Pin.DisplayedWorld);
-		}
-		MovePoint(Motion, Anchor.AnchoredAt);
-	}
+	CarryClimbLimbsWithSkin(bBodyRides ? &Body : nullptr);
 
 	if (!bBodyRides || Body.IsIdentity())
 	{
@@ -1167,6 +1115,71 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin()
 		ShakeLastRotation = Body.MoveRotation(ShakeLastRotation);
 		TurnVector(Body, ShakeLastFrameNormal);
 		MovePoint(Body, ShakeLastFramePoint);
+	}
+}
+
+void URogueCharacterMoverComponent::CarryClimbLimbsWithSkin(const FRogueSkinMotion* Body)
+{
+	using namespace RogueClimbRide;
+
+	// THE LIMBS: each by its own hold's motion, so a hand on the forearm and a foot on the thigh follow their own parts while the
+	// elbow bends. A hold on static ground stays where it is; one not anchored (its trace missed) rides with the body.
+	for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
+	{
+		FClimbSkinAnchor& Anchor = ClimbLimbAnchors[Limb];
+		FRogueSkinMotion Motion;
+		bool bMoves = false;
+		if (Anchor.Skin.IsSet())
+		{
+			bMoves = Anchor.Skin.Advance(Motion);
+		}
+		else if (!Anchor.bStatic && Body)
+		{
+			Motion = *Body;
+			bMoves = true;
+		}
+
+		// THE HELD MAP's drift at this hold: the map rides the body, the hold its own skin - their difference is the skin there
+		// moving away from the map (a stretch, a bend), summed since the map was built (GetClimbMapRebuildReason).
+		FClimbLimbPin& Pin = GetLimbPin(Limb);
+		if (bClimbMapHeld && Pin.bPinned)
+		{
+			const FVector ByHold = bMoves ? Motion.MovePoint(Pin.Location) : Pin.Location;
+			const FVector ByBody = Body ? Body->MovePoint(Pin.Location) : Pin.Location;
+			ClimbMapLimbDrift[Limb] += ByHold - ByBody;
+			const FQuat HoldTurn = bMoves ? Motion.Rotation : FQuat::Identity;
+			const FQuat BodyTurn = Body ? Body->Rotation : FQuat::Identity;
+			ClimbMapLimbTurn[Limb] = (BodyTurn.Inverse() * HoldTurn * ClimbMapLimbTurn[Limb]).GetNormalized();
+		}
+		if (!bMoves || Motion.IsIdentity())
+		{
+			continue;
+		}
+
+		MovePoint(Motion, Pin.Location);
+		TurnVector(Motion, Pin.Normal);
+		MovePoint(Motion, Pin.LastPinLocation);
+		TurnVector(Motion, Pin.LastPinNormal);
+		// A re-grip swing's start: the grip it left, beside the one it's going to.
+		MovePoint(Motion, Pin.RegripSwingFrom);
+		TurnVector(Motion, Pin.RegripSwingFromNormal);
+		TurnVector(Motion, Pin.RegripSwingPeelDir);
+		if (Pin.bApproaching)
+		{
+			// An approaching target rides the body: the IK follow already carries it with the mesh (LimbFollowMeshXform -> this
+			// tick's mesh, the carry included). Its last shown point goes with the body too.
+			if (Body)
+			{
+				MovePoint(*Body, Pin.DisplayedWorld);
+			}
+		}
+		else
+		{
+			// Held (or fading out of its hold): what the rig is shown stays on the hold.
+			MovePoint(Motion, Pin.FollowWorld);
+			MovePoint(Motion, Pin.DisplayedWorld);
+		}
+		MovePoint(Motion, Anchor.AnchoredAt);
 	}
 }
 
@@ -1264,6 +1277,13 @@ void URogueCharacterMoverComponent::RefreshClimbSkinAnchors()
 	SCOPE_CYCLE_COUNTER(STAT_ClimbRideSkin);
 
 	const USceneComponent* Updated = GetUpdatedComponent();
+	if (Updated && IsCornerTurning() && CVarClimbRidesSkin.GetValueOnGameThread())
+	{
+		// The turn's spots stay on the skin points they were taken at (AnchorCornerTurn); its limbs anchor at each new hold, as here.
+		RefreshClimbLimbAnchors();
+		DrawCornerTurnRide();
+		return;
+	}
 	if (!Updated || !IsClimbing() || !CVarClimbRidesSkin.GetValueOnGameThread())
 	{
 		return; // CarryClimbWithSkin dropped the anchors
@@ -1289,30 +1309,7 @@ void URogueCharacterMoverComponent::RefreshClimbSkinAnchors()
 	}
 	EnsureClimbTicksAfter(ClimbBodyAnchor.Skin.Surface.Get());
 
-	// THE LIMBS: a limb rides its hold, anchored once when it takes a new one (a lock, a re-grip, the reach leash dragging it, the
-	// dead hang's return): its last pin isn't the point carried since.
-	for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
-	{
-		const FClimbLimbPin& Pin = GetLimbPin(Limb);
-		FClimbSkinAnchor& Anchor = ClimbLimbAnchors[Limb];
-		if (!Pin.bHasLastPin)
-		{
-			Anchor = FClimbSkinAnchor();
-			continue;
-		}
-		if (Anchor.bTried && Anchor.AnchoredAt.Equals(Pin.LastPinLocation, 0.5))
-		{
-			continue;
-		}
-		Anchor = FClimbSkinAnchor();
-		Anchor.bTried = true;
-		Anchor.AnchoredAt = Pin.LastPinLocation;
-		// A new hold is placed on the map as it is now (the resolvers read it): it hasn't moved away from it yet.
-		ClimbMapLimbDrift[Limb] = FVector::ZeroVector;
-		ClimbMapLimbTurn[Limb] = FQuat::Identity;
-		AnchorClimbPoint(Pin.LastPinLocation, Pin.LastPinNormal, ClimbLimbAnchorReach, Anchor.Skin, Anchor.bStatic);
-		EnsureClimbTicksAfter(Anchor.Skin.Surface.Get());
-	}
+	RefreshClimbLimbAnchors();
 
 #if ENABLE_DRAW_DEBUG
 	UWorld* World = GetWorld();
@@ -1350,10 +1347,42 @@ void URogueCharacterMoverComponent::RefreshClimbSkinAnchors()
 #endif
 }
 
+void URogueCharacterMoverComponent::RefreshClimbLimbAnchors()
+{
+	// THE LIMBS: a limb rides its hold, anchored once when it takes a new one (a lock, a re-grip, the reach leash dragging it, the
+	// dead hang's return): its last pin isn't the point carried since.
+	for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
+	{
+		const FClimbLimbPin& Pin = GetLimbPin(Limb);
+		FClimbSkinAnchor& Anchor = ClimbLimbAnchors[Limb];
+		if (!Pin.bHasLastPin)
+		{
+			Anchor = FClimbSkinAnchor();
+			continue;
+		}
+		if (Anchor.bTried && Anchor.AnchoredAt.Equals(Pin.LastPinLocation, 0.5))
+		{
+			continue;
+		}
+		Anchor = FClimbSkinAnchor();
+		Anchor.bTried = true;
+		Anchor.AnchoredAt = Pin.LastPinLocation;
+		// A new hold is placed on the map as it is now (the resolvers read it): it hasn't moved away from it yet.
+		ClimbMapLimbDrift[Limb] = FVector::ZeroVector;
+		ClimbMapLimbTurn[Limb] = FQuat::Identity;
+		AnchorClimbPoint(Pin.LastPinLocation, Pin.LastPinNormal, ClimbLimbAnchorReach, Anchor.Skin, Anchor.bStatic);
+		EnsureClimbTicksAfter(Anchor.Skin.Surface.Get());
+	}
+}
+
 void URogueCharacterMoverComponent::ResetClimbSkinAnchors()
 {
 	ClimbBodyAnchor = FClimbSkinAnchor();
 	for (FClimbSkinAnchor& Anchor : ClimbLimbAnchors)
+	{
+		Anchor = FClimbSkinAnchor();
+	}
+	for (FClimbSkinAnchor& Anchor : CornerTurnAnchors)
 	{
 		Anchor = FClimbSkinAnchor();
 	}
@@ -2222,6 +2251,12 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		// Reach leash first: a held pin the turn is carrying the body away from is dragged along its face, within reach.
 		LeashLimbTargetsWithinReach(Mesh, /*bPredictive*/ false);
 
+		// THE CORNER REST IS THE TURN'S IDLE (RogueCharacterMoverComponent_ClimbLimbSequencer.cpp): held there, the limbs re-grip to
+		// their rest holds one support at a time, and a limb the leash drags joins the re-grip queue - stepped before the resolvers, so
+		// a limb released this tick re-locks on its rest hold in the same tick. While a strike plays: the plan is dropped and the timer
+		// re-armed (a turn that settles with no input commits to idle only IdleRetreatDelaySeconds after it ends).
+		RefreshCornerRestSequencer();
+
 		struct FCornerLimb
 		{
 			FClimbLimbPin* Pin;
@@ -2256,7 +2291,6 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 			}
 		}
 
-		ResetIdleRetreat(); // a turn that settles with no input commits to idle only IdleRetreatDelaySeconds after it ends
 		LastDominantClimbClip.Reset();
 	}
 	else
@@ -4104,7 +4138,8 @@ void URogueCharacterMoverComponent::ResolveLimbPin(FClimbLimbPin& Pin, FName Sta
 #endif
 }
 
-FRogueCornerTurnState::FPredictedHold URogueCharacterMoverComponent::PredictCornerHold(int32 Limb, const FRogueClimbLimbPlant& Plant, bool bIsArm) const
+FRogueCornerTurnState::FPredictedHold URogueCharacterMoverComponent::PredictCornerHold(int32 Limb, const FRogueClimbLimbPlant& Plant, bool bIsArm,
+	bool bReport) const
 {
 	FRogueCornerTurnState::FPredictedHold Hold;
 	const FRogueCornerTurnState& State = CornerTurn;
@@ -4179,7 +4214,7 @@ FRogueCornerTurnState::FPredictedHold URogueCharacterMoverComponent::PredictCorn
 			TraceResult = FString::Printf(TEXT("REJECTED (n.own %.2f, n.other %.2f)"), OwnDot, OtherDot);
 		}
 	}
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+	if (bReport && CVarClimbingDebugDrawing.GetValueOnGameThread())
 	{
 		// Where the clip holds relative to its own corner, and where that lands on the real one.
 		UE_LOG(LogTemp, Log, TEXT("[CornerTurn] %s plant %.2fs: clip hold off face1 %+.0f / face2 %+.0f cm -> face %d, u %.0f v %+.0f h %+.0f -> trace: %s"),
@@ -4188,7 +4223,7 @@ FRogueCornerTurnState::FPredictedHold URogueCharacterMoverComponent::PredictCorn
 	}
 
 #if ENABLE_DRAW_DEBUG
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+	if (bReport && CVarClimbingDebugDrawing.GetValueOnGameThread())
 	{
 		// Resolved once per plant, so kept 3 s: ORANGE = the clip's hold -> its spot on the real face's plane; the trace into
 		// that face, MAGENTA = it found its face, SILVER = nothing of that face there.
@@ -4197,6 +4232,31 @@ FRogueCornerTurnState::FPredictedHold URogueCharacterMoverComponent::PredictCorn
 	}
 #endif
 	return Hold;
+}
+
+const FRogueClimbLimbPlant* URogueCharacterMoverComponent::FindCornerTurnPlant(const FRogueClimbLimbContact& Contact, double Playhead) const
+{
+	// At the corner rest every limb is planted, so it holds the last plant made by then (a frame's tolerance: a rest authored a frame
+	// before a plant still counts it). The plant nearest in time could be the next strike's, if that comes sooner than this one began.
+	constexpr double RestTolerance = 1.0e-3;
+	constexpr double PlantTolerance = 1.0 / 30.0;
+	if (FMath::Abs(Playhead - CornerTurn.RestTimes[1]) <= RestTolerance)
+	{
+		const FRogueClimbLimbPlant* Last = nullptr;
+		for (const FRogueClimbLimbPlant& Plant : Contact.Plants)
+		{
+			if (Plant.PlantTime <= Playhead + PlantTolerance && (!Last || Plant.PlantTime > Last->PlantTime))
+			{
+				Last = &Plant;
+			}
+		}
+		if (Last)
+		{
+			return Last;
+		}
+	}
+	// Elsewhere the plant nearest the playhead in time - the clip doesn't loop (no wrap), and scrubbing back resolves to the earlier one.
+	return Contact.FindNearestPlant(static_cast<float>(Playhead), /*Period*/ 0.0f);
 }
 
 void URogueCharacterMoverComponent::ResolveCornerPinPredicted(FClimbLimbPin& Pin, int32 Limb, FName StanceCurveName,
@@ -4222,8 +4282,8 @@ void URogueCharacterMoverComponent::ResolveCornerPinPredicted(FClimbLimbPin& Pin
 	// they stay where they are until their stance lets go). The reach leash, run just before, keeps it in reach.
 	if (!Pin.bPinned)
 	{
-		// The plant nearest the playhead in time - the clip doesn't loop (no wrap), and scrubbing back resolves to the earlier one.
-		const FRogueClimbLimbPlant* Plant = Contact.FindNearestPlant(static_cast<float>(Playhead), /*Period*/ 0.0f);
+		// The plant it holds at the playhead: at the corner rest the last one made by then, elsewhere the nearest (FindCornerTurnPlant).
+		const FRogueClimbLimbPlant* Plant = FindCornerTurnPlant(Contact, Playhead);
 		if (!Plant)
 		{
 			Pin.Weight = 0.0f;
@@ -4232,10 +4292,13 @@ void URogueCharacterMoverComponent::ResolveCornerPinPredicted(FClimbLimbPin& Pin
 		const int32 PlantIndex = static_cast<int32>(Plant - Contact.Plants.GetData());
 		FRogueCornerTurnState::FPredictedHold& Hold = CornerTurn.Predicted[Limb];
 		const bool bNewHold = Hold.Plant != PlantIndex;
-		if (bNewHold)
+		if (bNewHold || bClimbCarriedThisTick || Pin.bRegripSwing)
 		{
-			// Mapped and traced once per plant: both corners are fixed for the turn, so its hold is a fixed world point.
-			Hold = PredictCornerHold(Limb, *Plant, bIsArm);
+			// Mapped and traced once per plant on a still corner: both corners are fixed, so its hold is a fixed world point. On a
+			// moving skin (CarryCornerTurnWithSkin carried the corner this tick) it's mapped again every tick until it locks, so it's
+			// traced onto its face where the face is now; once locked it rides its own hold. A limb the corner rest's sequencer just
+			// released maps it again too: its last mapping is as old as its last lock.
+			Hold = PredictCornerHold(Limb, *Plant, bIsArm, /*bReport*/ bNewHold);
 			Hold.Plant = PlantIndex;
 		}
 
@@ -4905,7 +4968,8 @@ void URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalM
 		// A PINNED limb the leash can't keep on its face within reach (the face has no reachable point left - the body turned
 		// away from it or pushed off - or that point is off the surface). Climb: let go and re-grip on the arc onto this tick's
 		// plant (the resolver re-locks it right after; taken out of any retreat plan). Corner turn: hold - a reactive re-acquire
-		// would land on the same unreachable face; the corner clip's stance ends it, and the reach cap bends it meanwhile.
+		// would land on the same unreachable face; the corner clip's stance ends it, and the reach cap bends it meanwhile. At the
+		// corner rest the stance never ends: there it joins the re-grip queue.
 		if (bPredictive)
 		{
 			BeginRegripSwing(Pin);
@@ -4915,6 +4979,12 @@ void URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalM
 				UE_LOG(LogTemp, Log, TEXT("[ClimbReach] %s can't stay on its face within reach (%.0f%% of its reach) - re-grips"),
 					LimbNames[Limb], FVector::Dist(Root, Target) / Reach * 100.0);
 			}
+		}
+		else if (IsCornerTurnHolding())
+		{
+			// At the corner rest the clip's stance never ends it: it joins the re-grip queue, homed on its rest hold - measured from the
+			// body, not this unreachable spot (RefreshCornerRestSequencer).
+			Pin.bLeashDragged = true;
 		}
 #if ENABLE_DRAW_DEBUG
 		// RED = a pinned limb the leash couldn't keep in reach (2 s for a climb re-grip; per tick while a corner pin holds).
@@ -6116,10 +6186,13 @@ bool URogueCharacterMoverComponent::FindCornerTurnEnd(FTransform& OutEnd, uint8&
 	const double Gap = static_cast<double>(GetClimbStandoff()) - BallSettings.Radius;
 	const double EndOffset = bInner ? CornerInnerEndOffset : CornerOuterEndOffset;
 
-	// Along the new face, away from the corner line: it runs out in front of the old face for an inner corner (+N1), round
-	// behind it for an outer one (-N1).
+	// Along the new face, away from the corner line: the way the climber goes on round it, to the turn's side - the way the ball
+	// rolls on the new face (FClimbRollingBallRow: its normal x up, times the side). On a real corner that's in front of the old
+	// face for an inner corner (+N1) and round behind it for an outer one (-N1), but not read from N1: on a crease a moving skin
+	// has flattened since the turn began, the new face's away direction lies along the old face and that sign flips.
 	FVector Away2 = FVector::CrossProduct(LineDir, N2).GetSafeNormal();
-	if (FVector::DotProduct(Away2, bInner ? N1 : -N1) < 0.0)
+	const double SideDot = FVector::DotProduct(Away2, FVector::CrossProduct(N2, Up) * State.Side);
+	if (FMath::Abs(SideDot) > UE_KINDA_SMALL_NUMBER ? SideDot < 0.0 : FVector::DotProduct(Away2, bInner ? N1 : -N1) < 0.0)
 	{
 		Away2 = -Away2;
 	}
@@ -6359,6 +6432,9 @@ bool URogueCharacterMoverComponent::BeginCornerTurn(bool bRight)
 	// The pins: predicted from the clip's baked holds where it has them (mapped from the clip's own corner onto the real one).
 	SetupCornerTurnContactFrame(Corner);
 
+	// On a moving skin, the skin points the turn's spots ride (RogueCharacterMoverComponent_TraversalRide.cpp).
+	AnchorCornerTurn();
+
 	return true;
 }
 
@@ -6597,6 +6673,7 @@ ERogueCornerTurnStep URogueCharacterMoverComponent::AdvanceCornerTurn(float Stic
 		{
 			State.StrikeTarget[1] = End;
 			State.bEndReady = true;
+			AnchorCornerTurnEnd(); // End rides the skin under it from here
 		}
 		else
 		{
@@ -6656,6 +6733,8 @@ void URogueCharacterMoverComponent::FinishCornerTurn(bool bOntoNewFace)
 	ClimbDominantSurfaceNormalCache = bOntoNewFace ? CornerTurn.NewWallNormal : CornerTurn.OldWallNormal;
 	ClimbDominantSurfaceLocationCache = bOntoNewFace ? CornerTurn.NewWallLocation : CornerTurn.OldWallLocation;
 	CornerTurn.bHolding = false;
+	// On a moving skin, the climb rides on from that face's spot.
+	HandCornerTurnRideToClimb(bOntoNewFace);
 }
 
 ERogueMantleLip URogueCharacterMoverComponent::FindMantleLip(const FVector& Feet, const FVector& WallUp, const FVector& WallNormal, float Reach,

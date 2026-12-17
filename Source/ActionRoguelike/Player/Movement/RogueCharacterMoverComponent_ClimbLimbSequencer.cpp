@@ -1,11 +1,12 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 // URogueCharacterMoverComponent, the climb's LIMB SEQUENCER: limbs that re-grip one at a time, and the body answering each one.
-// Today it runs at idle (once the stick lets go); the turn in place may later run before a climb move too.
+// Today it runs at idle (once the stick lets go) and at a corner turn's rest; the turn in place may later run before a climb move too.
 //
 //   RefreshClimbLimbSequencer - which plan runs, stepped from RefreshLimbPins at idle, before the resolvers
-//   the idle retreat          - BuildIdleRetreatPlan / AdvanceIdleRetreat / ResetIdleRetreat / DropLimbFromRetreatPlan: the limbs
-//                               back to the idle clip's holds, one support at a time
+//   RefreshCornerRestSequencer- the same at a corner turn's rest, the turn's idle (BuildCornerRestRetreatPlan)
+//   the idle retreat          - BuildIdleRetreatPlan / BuildRetreatPlanSteps / AdvanceIdleRetreat / ResetIdleRetreat /
+//                               DropLimbFromRetreatPlan: the limbs back to the idle clip's holds, one support at a time
 //   the turn in place         - RefreshClimbTurnInPlace and its helpers: a climber a moving skin left rolled turns back upright by
 //                               re-gripping, hands first (the "lizard turn"), as idle-retreat steps
 //   the re-grip swing         - BeginRegripSwing / EvaluateRegripSwing: a limb's lift-travel-place arc to its new hold
@@ -39,6 +40,24 @@ namespace RogueClimbTurnInPlace
 	{
 		static const TCHAR* Names[RogueClimbLimb::Count] = { TEXT("LF"), TEXT("RF"), TEXT("LH"), TEXT("RH") };
 		return (Limb >= 0 && Limb < RogueClimbLimb::Count) ? Names[Limb] : TEXT("?");
+	}
+
+	// game.climbing.DebugDraw: the limbs the leash dragged (a bit per RogueClimbLimb) as a plan takes them in.
+	void LogDraggedJoinQueue(uint8 Dragged, const TCHAR* Where)
+	{
+		if (Dragged == 0 || !CVarClimbingDebugDrawing.GetValueOnGameThread())
+		{
+			return;
+		}
+		FString Names;
+		for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
+		{
+			if (Dragged & (1 << Limb))
+			{
+				Names += FString(TEXT(" ")) + LimbName(Limb);
+			}
+		}
+		UE_LOG(LogTemp, Log, TEXT("[ClimbRetreat] dragged by the leash %s:%s - joins the re-grip queue"), Where, *Names);
 	}
 }
 
@@ -101,23 +120,42 @@ void URogueCharacterMoverComponent::RefreshClimbLimbSequencer(const FTransform& 
 			const uint8 Dragged = GetLimbsLeashedAtRest();
 			if (!bIdleRetreatPlanned || Dragged != 0)
 			{
-				if (Dragged != 0 && CVarClimbingDebugDrawing.GetValueOnGameThread())
-				{
-					FString Names;
-					for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
-					{
-						if (Dragged & (1 << Limb))
-						{
-							Names += FString(TEXT(" ")) + RogueClimbTurnInPlace::LimbName(Limb);
-						}
-					}
-					UE_LOG(LogTemp, Log, TEXT("[ClimbRetreat] dragged by the leash at rest:%s - joins the re-grip queue"), *Names);
-				}
+				RogueClimbTurnInPlace::LogDraggedJoinQueue(Dragged, TEXT("at rest"));
 				BuildIdleRetreatPlan(ClimbIdleClip.Get(), MeshXform, WallNormal, PlanePoint, Dragged);
 				bIdleRetreatPlanned = true;
 				// The plan has taken stock of every hold as it is now: a limb the leash drags from here joins the next one.
 				ClearLimbLeashDragged();
 			}
+		}
+	}
+	AdvanceIdleRetreat();
+}
+
+void URogueCharacterMoverComponent::RefreshCornerRestSequencer()
+{
+	// THE CORNER REST IS THE CORNER TURN'S IDLE. While a strike plays, the corner clip owns the limbs (its stance curves swing them;
+	// the leash only drags): the plan is dropped and the timer re-armed, as moving does in the climb - so a turn that settles back
+	// onto a face also commits to idle only IdleRetreatDelaySeconds after it ends. Held at the rest (or pushed against a new face
+	// that can't take the turn yet) the clip can't swing a limb, so the sequencer owns them by the climb's own rule: once the rest
+	// is committed, a plan for every held limb off its rest hold, then again once it ends if the leash dragged one meanwhile. Not
+	// in a full hang (with the dead hang on), as at idle.
+	if (!IsCornerTurnHolding() || (bDeadHang && IsLowerBodyHanging()))
+	{
+		ResetIdleRetreat();
+		return;
+	}
+
+	const bool bCommitted = LastPreSimTimeMs - IdleRetreatArmSimTimeMs >= IdleRetreatDelaySeconds * 1000.0;
+	if (bCommitted && !RetreatPlan.IsValidIndex(RetreatStepIndex))
+	{
+		const uint8 Dragged = GetLimbsLeashedAtRest();
+		if (!bIdleRetreatPlanned || Dragged != 0)
+		{
+			RogueClimbTurnInPlace::LogDraggedJoinQueue(Dragged, TEXT("at the corner rest"));
+			BuildCornerRestRetreatPlan(Dragged);
+			bIdleRetreatPlanned = true;
+			// The plan has taken stock of every hold as it is now: a limb the leash drags from here joins the next one.
+			ClearLimbLeashDragged();
 		}
 	}
 	AdvanceIdleRetreat();
@@ -193,7 +231,7 @@ void URogueCharacterMoverComponent::BuildIdleRetreatPlan(const UAnimSequence* Id
 	//    Farther than LimbRegripMinDistance from its idle grip - or dragged by the leash, however close (an idle pose that
 	//    itself sits at the limit would otherwise ask again after every plan and never move).
 	float Displacement[RogueClimbLimb::Count] = {};
-	FVector IdleGripLocation[RogueClimbLimb::Count];
+	FVector IdleGripLocation[RogueClimbLimb::Count] = {};
 	for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
 	{
 		const FClimbLimbPin& Pin = GetLimbPin(Limb);
@@ -216,6 +254,55 @@ void URogueCharacterMoverComponent::BuildIdleRetreatPlan(const UAnimSequence* Id
 			Displacement[Limb] = FMath::Max(Distance, KINDA_SMALL_NUMBER);
 		}
 	}
+
+	BuildRetreatPlanSteps(Displacement, IdleGripLocation, TEXT("plan"));
+}
+
+void URogueCharacterMoverComponent::BuildCornerRestRetreatPlan(uint8 DraggedLimbs)
+{
+	// Each held limb's home: the corner clip's plant it holds at the rest, mapped through the corner frame and traced onto its face -
+	// exactly what the corner resolver re-locks a released limb on (ResolveCornerPinPredicted), so the spot measured to here is where
+	// it lands. On a moving skin the frame rides the crease, with the body, while each hold rides its own skin: a stretch shows up as
+	// the distance between them. Only a clip with baked holds has homes; the reactive pins keep the holds they have.
+	float Displacement[RogueClimbLimb::Count] = {};
+	FVector Home[RogueClimbLimb::Count] = {};
+	const FRogueCornerTurnState& State = CornerTurn;
+	if (State.bContactFrameValid && State.Animation)
+	{
+		for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
+		{
+			const FClimbLimbPin& Pin = GetLimbPin(Limb);
+			const FRogueClimbLimbContact* Contact = GetLimbContact(State.Animation, GetLimbStanceCurveName(Limb));
+			const FRogueClimbLimbPlant* Plant = Contact ? FindCornerTurnPlant(*Contact, State.RestTimes[1]) : nullptr;
+			// As at idle: a held limb only, never a hanging foot (the sequencer doesn't lift one).
+			if (!Pin.bPinned || !Plant || IsFootHanging(Limb))
+			{
+				continue;
+			}
+			const bool bArm = Limb == RogueClimbLimb::LeftHand || Limb == RogueClimbLimb::RightHand;
+			const FRogueCornerTurnState::FPredictedHold Hold = PredictCornerHold(Limb, *Plant, bArm, /*bReport*/ false);
+			if (!Hold.bFound)
+			{
+				continue; // nothing of its face there: it keeps the hold it has
+			}
+			Home[Limb] = Hold.Location;
+			const float Distance = FVector::Dist(Pin.Location, Hold.Location);
+			if (Distance > LimbRegripMinDistance || (DraggedLimbs & (1 << Limb)))
+			{
+				Displacement[Limb] = FMath::Max(Distance, KINDA_SMALL_NUMBER);
+			}
+		}
+	}
+	BuildRetreatPlanSteps(Displacement, Home, TEXT("corner rest plan"));
+}
+
+void URogueCharacterMoverComponent::BuildRetreatPlanSteps(const float (&Displacement)[RogueClimbLimb::Count],
+	const FVector (&Home)[RogueClimbLimb::Count], const TCHAR* Label)
+{
+	RetreatPlan.Reset();
+	RetreatStepIndex = INDEX_NONE;
+	bRetreatLeadReleased = false;
+	bRetreatFollowReleased = false;
 
 	// 2) Group into steps. A CONTRALATERAL pair (a hand + the opposite foot) when BOTH of that diagonal need to move - the
 	//    other diagonal stays planted, a stable support. The pairing is forced by contralaterality, never chosen; any leftover
@@ -272,19 +359,19 @@ void URogueCharacterMoverComponent::BuildIdleRetreatPlan(const UAnimSequence* Id
 				: FString::Printf(TEXT("  %d) %s+%s %.0fcm"), Index + 1, LimbNames[Step.Lead], LimbNames[Step.Follow], Step.Displacement);
 
 #if ENABLE_DRAW_DEBUG
-			// Each moving limb: a line from its move grip to its idle grip, labelled with its step number.
+			// Each moving limb: a line from its hold to its home (the idle grip, or the corner rest's), labelled with its step number.
 			for (const int32 Limb : { Step.Lead, Step.Follow })
 			{
 				if (Limb != INDEX_NONE && GetWorld())
 				{
 					const FVector From = GetLimbPin(Limb).Location;
-					DrawDebugLine(GetWorld(), From, IdleGripLocation[Limb], FColor::Orange, false, 3.0f, 0, 1.0f);
+					DrawDebugLine(GetWorld(), From, Home[Limb], FColor::Orange, false, 3.0f, 0, 1.0f);
 					DrawDebugString(GetWorld(), From, FString::Printf(TEXT("%d %s"), Index + 1, LimbNames[Limb]), nullptr, FColor::Orange, 3.0f);
 				}
 			}
 #endif
 		}
-		UE_LOG(LogTemp, Log, TEXT("[ClimbRetreat] plan:%s"), PlanText.IsEmpty() ? TEXT(" nothing to move") : *PlanText);
+		UE_LOG(LogTemp, Log, TEXT("[ClimbRetreat] %s:%s"), Label, PlanText.IsEmpty() ? TEXT(" nothing to move") : *PlanText);
 	}
 }
 
@@ -304,9 +391,10 @@ void URogueCharacterMoverComponent::AdvanceIdleRetreat()
 
 	// The follower trails the lead by the stagger - overlapping, never simultaneous (BeginRegripSwing: unpin + swing).
 	// The weight shift leads the lift: the step's limbs UNLOAD at its start (IsLimbUnloaded - the body starts moving onto the
-	// others) and only lift WeightShiftLead later. 0, or the shift off, = lift at once.
+	// others) and only lift WeightShiftLead later. 0, or the shift off, = lift at once - as at a corner turn's rest, where the
+	// shift doesn't run (the body straddles two faces: no one wall to shift along).
 	// A foot that started hanging after the plan was built has nothing to swing to: it counts as released and arrived.
-	const double LiftDelay = bIdleWeightShift ? WeightShiftLead : 0.0;
+	const double LiftDelay = (bIdleWeightShift && IsClimbing()) ? WeightShiftLead : 0.0;
 	if (!bRetreatLeadReleased && Elapsed >= LiftDelay)
 	{
 		if (!IsFootHanging(Step.Lead))

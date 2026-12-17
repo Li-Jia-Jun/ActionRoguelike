@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="430" viewBox="0 0 960 430" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif">
+<title>Three panels. 1, top view of an inner corner: three spots ride the skin. The start, under the climb frame on the old face, carries strike 1's start, the old face and the clip's own corner. The crease, at the corner line under Mid, carries Mid, strike 1's target and strike 2's start, the corner line and the corner frame the clip's holds are mapped through. The new face, under End, carries its plane and End. Each locked hold rides its own triangle. 2, a strike between carried ends: the skin stretches, so the start and the target move differently, each by its own spot's motion; the clip is played from the carried start, and the warp adds the gap between where it ends and the carried target in proportion to its progress, so the body starts exactly on the start's skin and ends exactly on the target's. 3, handed over and back: the climb's body anchor becomes the start as the turn begins; settling back to the start hands the start back to the climb, reaching the end hands over the new face; the limbs keep their own anchors throughout, and the climber's up starts as the capsule's.</title>
+<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke"/></marker></defs>
+<rect x="0.5" y="0.5" width="959" height="429" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<line x1="320" y1="20" x2="320" y2="410" stroke="#d0d7de" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="640" y1="20" x2="640" y2="410" stroke="#d0d7de" stroke-width="1.2" stroke-linecap="round"/>
+<text x="20" y="32" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">1. Three spots ride the skin</text>
+<text x="20" y="50" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">Top view of an inner corner.</text>
+<line x1="30" y1="110" x2="262" y2="110" stroke="#8c959f" stroke-width="5" stroke-linecap="round"/>
+<line x1="262" y1="110" x2="262" y2="300" stroke="#8c959f" stroke-width="5" stroke-linecap="round"/>
+<text x="34" y="100" fill="#57606a" font-size="11" font-weight="400" text-anchor="start">old face</text>
+<circle cx="100" cy="150" r="15" fill="#eaf2fc" stroke="#2f7fd6" stroke-width="1.6"/>
+<line x1="100" y1="150" x2="100" y2="137" stroke="#2f7fd6" stroke-width="1.6" stroke-linecap="round"/>
+<text x="100" y="184" fill="#1f2328" font-size="11" font-weight="600" text-anchor="middle">start pose</text>
+<circle cx="212" cy="160" r="15" fill="#eaf2fc" stroke="#2f7fd6" stroke-width="1.6"/>
+<line x1="212" y1="160" x2="221.1" y2="150.9" stroke="#2f7fd6" stroke-width="1.6" stroke-linecap="round"/>
+<text x="194" y="190" fill="#1f2328" font-size="11" font-weight="600" text-anchor="end">Mid</text>
+<circle cx="220" cy="262" r="15" fill="#eaf2fc" stroke="#2f7fd6" stroke-width="1.6"/>
+<line x1="220" y1="262" x2="233" y2="262" stroke="#2f7fd6" stroke-width="1.6" stroke-linecap="round"/>
+<text x="198" y="266" fill="#1f2328" font-size="11" font-weight="600" text-anchor="end">End</text>
+<path d="M 100 150 Q 160 150 197 160" fill="none" stroke="#2f7fd6" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="5 4" marker-end="url(#arr)"/>
+<path d="M 212 175 Q 214 215 218 247" fill="none" stroke="#2f7fd6" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="5 4" marker-end="url(#arr)"/>
+<text x="150" y="140" fill="#2f7fd6" font-size="10.5" font-weight="400" text-anchor="middle">strike 1</text>
+<text x="224" y="212" fill="#2f7fd6" font-size="10.5" font-weight="400" text-anchor="start">strike 2</text>
+<line x1="100" y1="110" x2="100" y2="135" stroke="#bf3989" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="3 3"/>
+<circle cx="100" cy="110" r="5" fill="#bf3989" stroke="#ffffff" stroke-width="1.2"/>
+<line x1="262" y1="110" x2="223" y2="149" stroke="#bf3989" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="3 3"/>
+<circle cx="262" cy="110" r="5" fill="#bf3989" stroke="#ffffff" stroke-width="1.2"/>
+<line x1="262" y1="262" x2="235" y2="262" stroke="#bf3989" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="3 3"/>
+<circle cx="262" cy="262" r="5" fill="#bf3989" stroke="#ffffff" stroke-width="1.2"/>
+<text x="100" y="98" fill="#bf3989" font-size="11" font-weight="600" text-anchor="middle">start</text>
+<text x="268" y="98" fill="#bf3989" font-size="11" font-weight="600" text-anchor="middle">crease</text>
+<text x="270" y="258" fill="#bf3989" font-size="11" font-weight="600" text-anchor="start">new face</text>
+<circle cx="150" cy="110" r="3.5" fill="#d1680f" stroke="#ffffff" stroke-width="1"/>
+<circle cx="190" cy="110" r="3.5" fill="#d1680f" stroke="#ffffff" stroke-width="1"/>
+<circle cx="262" cy="186" r="3.5" fill="#d1680f" stroke="#ffffff" stroke-width="1"/>
+<circle cx="262" cy="216" r="3.5" fill="#d1680f" stroke="#ffffff" stroke-width="1"/>
+<text x="20" y="334" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">start: strike 1's start, the old face, the clip's corner</text>
+<text x="20" y="350" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">crease: Mid, the corner line, the corner frame</text>
+<text x="20" y="366" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">new face: its plane, then End once found</text>
+<text x="20" y="382" fill="#d1680f" font-size="11" font-weight="400" text-anchor="start">orange: locked holds, each on its own triangle</text>
+<text x="20" y="398" fill="#57606a" font-size="11" font-weight="400" text-anchor="start">No skin under a spot: it rides the start's.</text>
+<text x="340" y="32" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">2. A strike between carried ends</text>
+<text x="340" y="50" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">The skin stretches: each end rides its own spot.</text>
+<circle cx="392" cy="176" r="15" fill="#ffffff" stroke="#8c959f" stroke-width="1.6" stroke-dasharray="4 3"/>
+<line x1="392" y1="176" x2="392" y2="163" stroke="#8c959f" stroke-width="1.6" stroke-linecap="round"/>
+<circle cx="548" cy="96" r="15" fill="#ffffff" stroke="#8c959f" stroke-width="1.6" stroke-dasharray="4 3"/>
+<line x1="548" y1="96" x2="548" y2="83" stroke="#8c959f" stroke-width="1.6" stroke-linecap="round"/>
+<line x1="392" y1="176" x2="378" y2="196" stroke="#bf3989" stroke-width="1.4" stroke-linecap="round" marker-end="url(#arr)"/>
+<line x1="562" y1="100" x2="582" y2="108" stroke="#bf3989" stroke-width="1.4" stroke-linecap="round" marker-end="url(#arr)"/>
+<circle cx="372" cy="204" r="15" fill="#eaf2fc" stroke="#2f7fd6" stroke-width="1.6"/>
+<line x1="372" y1="204" x2="372" y2="191" stroke="#2f7fd6" stroke-width="1.6" stroke-linecap="round"/>
+<text x="372" y="240" fill="#1f2328" font-size="11" font-weight="600" text-anchor="middle">start′</text>
+<circle cx="596" cy="116" r="15" fill="#eaf2fc" stroke="#2f7fd6" stroke-width="1.6"/>
+<line x1="596" y1="116" x2="596" y2="103" stroke="#2f7fd6" stroke-width="1.6" stroke-linecap="round"/>
+<text x="596" y="94" fill="#1f2328" font-size="11" font-weight="600" text-anchor="middle">target′</text>
+<text x="392" y="160" fill="#57606a" font-size="10" font-weight="400" text-anchor="middle">last tick</text>
+<text x="548" y="74" fill="#57606a" font-size="10" font-weight="400" text-anchor="middle">last tick</text>
+<path d="M 372 204 Q 470 214 560 200" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="5 4"/>
+<circle cx="560" cy="200" r="5" fill="#ffffff" stroke="#8c959f" stroke-width="1.4"/>
+<text x="566" y="220" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="start">the clip's end′</text>
+<line x1="560" y1="200" x2="591" y2="128" stroke="#8c959f" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 3" marker-end="url(#arr)"/>
+<text x="600" y="175" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="start">gap</text>
+<path d="M 372 204 C 450 212 540 190 592 132" fill="none" stroke="#2f7fd6" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arr)"/>
+<text x="470" y="234" fill="#2f7fd6" font-size="11" font-weight="600" text-anchor="middle">the body</text>
+<text x="340" y="268" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">t = 0: exactly on the start's skin</text>
+<text x="340" y="284" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">t = 1: exactly on the target's skin</text>
+<text x="340" y="300" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">between: the warp spreads the gap</text>
+<text x="340" y="330" fill="#1f2328" font-size="11.5" font-weight="600" text-anchor="start">Each end: X′ = To + ΔR (X − From)</text>
+<text x="340" y="350" fill="#1f2328" font-size="11.5" font-weight="600" text-anchor="start">pose(t) = clip(t) + (target′ − clip end′) · α(t)</text>
+<text x="340" y="370" fill="#57606a" font-size="11" font-weight="400" text-anchor="start">α = progress along the clip's own motion</text>
+<text x="340" y="390" fill="#57606a" font-size="11" font-weight="400" text-anchor="start">The clip is played from the carried start.</text>
+<text x="660" y="32" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">3. Handed over and back</text>
+<text x="660" y="50" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">No tick without a ride.</text>
+<rect x="680" y="78" width="240" height="34" rx="7" fill="#eaf2fc" stroke="#2f7fd6" stroke-width="1.4"/>
+<text x="800.0" y="99.0" fill="#1f2328" font-size="11.5" font-weight="600" text-anchor="middle">climb: the body's anchor</text>
+<line x1="800" y1="112" x2="800" y2="150" stroke="#1f2328" stroke-width="1.4" stroke-linecap="round" marker-end="url(#arr)"/>
+<text x="808" y="128" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="start">the turn begins:</text>
+<text x="808" y="142" fill="#bf3989" font-size="10.5" font-weight="600" text-anchor="start">it becomes the start</text>
+<rect x="680" y="152" width="240" height="34" rx="7" fill="#eaf2fc" stroke="#2f7fd6" stroke-width="1.4"/>
+<text x="800.0" y="173.0" fill="#1f2328" font-size="11.5" font-weight="600" text-anchor="middle">corner turn: start · crease · new face</text>
+<line x1="735" y1="186" x2="735" y2="242" stroke="#1f2328" stroke-width="1.4" stroke-linecap="round" marker-end="url(#arr)"/>
+<line x1="865" y1="186" x2="865" y2="242" stroke="#1f2328" stroke-width="1.4" stroke-linecap="round" marker-end="url(#arr)"/>
+<text x="729" y="206" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="end">settles back</text>
+<text x="729" y="220" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="end">to the start:</text>
+<text x="729" y="234" fill="#bf3989" font-size="10.5" font-weight="600" text-anchor="end">the start</text>
+<text x="871" y="206" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="start">reaches</text>
+<text x="871" y="220" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="start">the end:</text>
+<text x="871" y="234" fill="#bf3989" font-size="10.5" font-weight="600" text-anchor="start">the new face</text>
+<rect x="670" y="244" width="128" height="34" rx="7" fill="#eaf2fc" stroke="#2f7fd6" stroke-width="1.4"/>
+<text x="734.0" y="265.0" fill="#1f2328" font-size="11.5" font-weight="600" text-anchor="middle">climb, old face</text>
+<rect x="802" y="244" width="128" height="34" rx="7" fill="#eaf2fc" stroke="#2f7fd6" stroke-width="1.4"/>
+<text x="866.0" y="265.0" fill="#1f2328" font-size="11.5" font-weight="600" text-anchor="middle">climb, new face</text>
+<text x="660" y="304" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">The limbs keep their own anchors</text>
+<text x="660" y="320" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">throughout: a lock anchors its hold.</text>
+<text x="660" y="344" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">The climber's up starts as the capsule's:</text>
+<text x="660" y="360" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">a roll the skin gave the turn is kept,</text>
+<text x="660" y="376" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">and the settle takes it back as you move.</text>
+</svg>

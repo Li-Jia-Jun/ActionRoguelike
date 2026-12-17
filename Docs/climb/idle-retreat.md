@@ -28,8 +28,8 @@ What the limbs and body do when the player lets go or changes direction, layer b
 | When | What the limb does |
 |---|---|
 | Clip switch, and the new clip has the limb in stance more than `LimbRegripMinDistance` away | **Arcs** to the new plant - all limbs at once (layer 6) |
-| Idle committed | **Schedule**: arcs to the idle grips, one support at a time (layers 2-4) - and a limb the leash drags joins the re-grip queue (layer 5) |
-| Otherwise (same clip, idle→move, corner turn) | **Holds**; the clip decides when it swings and releases |
+| Idle committed (the climb's, or a corner turn held at its rest) | **Schedule**: arcs to the idle grips (the corner clip's rest holds), one support at a time (layers 2-4) - and a limb the leash drags joins the re-grip queue (layer 5) |
+| Otherwise (same clip, idle→move, a corner turn's strike) | **Holds**; the clip decides when it swings and releases |
 | Always, on top of the above | **Reach leash**: a pinned or fading target never sits past the limit - it's dragged along the wall by just the excess (layer 5) |
 
 All of it is presentation on top of the existing pins: the capsule, the Mover sim and the pin placement rules are untouched (one exception - the skip holds the input for a moment), so the drift-free rules of the [stance pins](limb-ik.md) still hold.
@@ -106,6 +106,10 @@ All of it is presentation on top of the existing pins: the capsule, the Mover si
     - **Why the drag stays as the bridge:** the plan is what keeps two hands or two feet from letting go together, so a limb waits for its step on the wall, held at its limit, never hovering off its hold.
     - **Every limb off its idle grip goes too:** a skin moves every hold relative to the body; re-gripping all of them back to the idle pose gives each the most slack, so the next re-grip is as far off as it can be.
     - **Moving, the clip owns it:** nothing joins the queue; the limb drags until the clip's next swing of it. Drags between the stop and the commit join the first plan.
+    - **A corner turn's rest is its idle** (`RefreshCornerRestSequencer`, the same rule). While a strike plays, the corner clip owns the limbs and the plan is dropped. Held at the rest, the clip can't swing a limb, so once the rest is committed (`IdleRetreatDelaySeconds`) every held limb off its rest hold re-grips, then any the leash drags joins the queue.
+      - **Home** is the corner clip's plant at the rest, mapped through the corner frame and traced onto its face (`BuildCornerRestRetreatPlan`): exactly where the corner resolver re-locks a released limb. On a moving skin the frame rides the crease, with the body, while each hold rides its own skin.
+      - **No weight shift there:** the body straddles two faces, so there is no one wall to shift along, and a step's limb lifts at once.
+      - **A limb the leash can't keep on its face** joins the queue there too: the corner clip's stance would end it, but at the rest it never does.
   - **Skipped:** a hanging foot (it holds nothing), and a hand the [dead hang](hang.md#dead-hang-procedural) holds (its offset keeps the arm within the limit; re-checking against the lowered shoulder would creep the hold down).
   - `bLimbReachLeash` off = held pins stay wherever they are (the cap still bends them).
   - Debug:
@@ -153,7 +157,7 @@ Timing: the IK switches at the raw clip change (the component reads the unsmooth
 - **Settings:** `Mover|Climbing|LimbIK|IdleRetreat`, `…|RegripSwing`, `…|Reach`, `…|ClipSwitch`, `…|Placement` (`LimbRegripMinDistance`), `…|Follow` (`LimbIKFollowSpeed`), and `Mover|Climbing|WeightShift`. Every layer has an off switch for A/B comparison, and the newer settings are `EditAnywhere` for live tuning in PIE.
 
 ### Known limitations
-- A leash drag is a hand or foot sliding on the wall: invisible over a few centimetres, but a long drag would read as skating. On a static wall it isn't expected - clip switches arc, and clips swing limbs on schedule. On a moving skin it is: at rest it lasts only until the limb's step in the re-grip queue (at worst the rest of a running plan, a few seconds), but while moving nothing caps it yet (the clip's next swing of that limb ends it).
+- A leash drag is a hand or foot sliding on the wall: invisible over a few centimetres, but a long drag would read as skating. On a static wall it isn't expected - clip switches arc, and clips swing limbs on schedule. On a moving skin it is: at rest (and at a corner turn's rest) it lasts only until the limb's step in the re-grip queue (at worst the rest of a running plan, a few seconds), but while moving nothing caps it yet (the clip's next swing of that limb ends it).
 - The leash only limits the far side. A skin that pushes a hold *toward* the body (a crease closing) folds the limb, and nothing re-grips it.
 - The reach cap also bends poses that are straight on purpose (the dead hang) - special case pending.
 - The leash and the reach cap read last frame's pose (one frame behind - a couple of centimetres at climb speed; the cap absorbs it).

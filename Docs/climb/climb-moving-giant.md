@@ -16,7 +16,7 @@ A point of the skin is a triangle and barycentric weights on it, the same anchor
 | The climber's own up: rides the skin's roll, settles to gravity's while moving; corner turn and mantle up wait for upright | The settle seen in PIE (a 45° roll, A / D), kept at 60°/s. The rest of the checklist as the test scene grows |
 | Turn in place: at rest, a rolled climber turns back upright by re-gripping, hands first (the "lizard turn") | Seen in PIE (2026-12-16) |
 | The swing: the feet let go under violent motion; head-down rolls | To do |
-| Corner turn | To do: its strikes and corner frame are kept in world space |
+| Corner turn: its three spots ride the skin (the start, the crease, the new face), locked holds their own; the End search's direction from the turn's side; the corner rest is its idle (the re-grip queue) | Built 2026-12-16, not tried in PIE |
 | Mantle up / down | To do: their warp targets are kept in world space |
 
 ## Why the body didn't follow
@@ -40,16 +40,12 @@ A point of the skin is a triangle and barycentric weights on it, the same anchor
 - **Why not Mover's own movement base (`FRelativeBaseInfo`):**
   - it rides one bone rigidly, wrong where the skin blends bones (the reason the floor tiles ride the skin);
   - it turns the pawn by the yaw of the base only (`UBasedMovementUtils::UpdateSimpleBasedMovement`). A limb that pitches tilts the wall, and the climber has to tilt with it.
-- **The traversals, next** (each a target the move heads for, so it rides that target's triangle):
+- **The traversals** keep their targets in world space, so each rides by carrying its targets, each with the skin at its own spot. The corner turn does ([below](#corner-turn)). The mantles are next:
 
 | Mode | Rides | Picked when |
 |---|---|---|
-| Corner turn, strike 1 | the old face's rest at the bend | `BeginCornerTurn` |
-| Corner turn, strike 2 | the End's hit on the new face | `FindCornerTurnEnd` finds it |
 | Mantle up | the landing's hit; the lip target stored in its frame | `BeginMantle` |
 | Mantle down | the hang's hit on the face; the edge target stored in its frame | `BeginMantleDown` |
-
-Measured since: [Skin stretch](climb-skin-stretch.md). Two spots 100–200 cm apart, a corner turn's span, drift 20 cm apart at the median and 1 m at the 95th percentile while the giant walks. That favours an anchor per target spot (the start, the Mid, the End, each predicted hold) over one per strike. Not decided yet.
 
 ## The carry
 In `URogueCharacterMoverComponent::HandlePreSimulationTick`:
@@ -158,9 +154,41 @@ At rest the climber kept the roll the skin gave it until the stick moved it. The
 - **Anything that drops the idle retreat also stops it:** a full hang, a corner turn, leaving the climb.
 - **The code:** `RogueCharacterMoverComponent_ClimbLimbSequencer.cpp`, alongside the idle retreat it builds on, the re-grip swing and the weight shift.
 
+## Corner turn
+The corner turn kept its strikes and its corner in world space, so on a walking giant its body and holds stayed put while the skin moved away. Its body is a pure function of the playhead between each strike's start and its target ([the warp](corner-turns.md#why-writing-a-custom-warping-instead-of-using-the-built-in-motion-warp)), so it rides by carrying those ends. Each end rides the skin at its own spot, not one anchor per strike: in the [skin stretch](climb-skin-stretch.md) report, spots a corner turn's span apart (100–200 cm) drift 20 cm apart at the median while the giant walks, and 50 cm in its attack clips. Each end moves by its spot's motion, **X′ = To + ΔR (X − From)**, and the warp, **pose(t) = clip(t) + (target′ − clip end′) · α(t)**, lands exactly on both ends and spreads their difference over the strike. The clip is played from the carried start, so its own end moves with it.
+
+![Three panels. 1, top view of an inner corner: three spots ride the skin. The start, under the climb frame on the old face, carries strike 1's start, the old face and the clip's own corner. The crease, at the corner line under Mid, carries Mid, strike 1's target and strike 2's start, the corner line and the corner frame the clip's holds are mapped through. The new face, under End, carries its plane and End. Each locked hold rides its own triangle. 2, a strike between carried ends: the skin stretches, so the start and the target move differently, each by its own spot's motion; the clip is played from the carried start, and the warp adds the gap between where it ends and the carried target in proportion to its progress, so the body starts exactly on the start's skin and ends exactly on the target's. 3, handed over and back: the climb's body anchor becomes the start as the turn begins; settling back to the start hands the start back to the climb, reaching the end hands over the new face; the limbs keep their own anchors throughout, and the climber's up starts as the capsule's.](images/climb-moving-giant-corner-turn.svg)
+
+- **Three spots** (`RogueCornerRide`), each an `FRogueSkinAnchor`:
+
+| Spot | Taken | What rides it |
+|---|---|---|
+| Start | as the turn begins: the climb's body anchor, handed over | strike 1's start, and where its unwarped clip ends; the old face's plane; the clip's own corner (`ClipFrame`, also played from the start) |
+| Crease | as the turn begins: a trace from Mid toward the corner line, on past it by `ClimbBodyAnchorReach` (a rounded outer edge sits behind the line, a rounded inner crease in front of it) | Mid: strike 1's target, strike 2's start, and where strike 2's unwarped clip ends; the corner line; the live corner frame the clip's holds are mapped through (`LiveFrame`); End until it's found |
+| New face | as the turn begins: where the probe's ball first rested on it; again under End once `FindCornerTurnEnd` finds it | the new face's plane (End's search starts there; the climb resumes on it); End |
+
+- **A spot with no skin under it** rides the start's. On static ground nothing moves, so a static corner turns as before.
+- **The capsule:** `CarryCornerTurnWithSkin`, first in the pre-sim tick (from `CarryClimbWithSkin`), applies the motions, then moves the capsule to the strike's pose at the playhead with its ends carried.
+  - Collision is off in the turn, so it's moved, not swept.
+  - `CheckForExternalMovement` hands it to the sim, and the corner mode moves on from there.
+  - The body's world-space offsets (the weight shift easing out, the camera ease) turn with it.
+- **The limbs:** the clip owns them during a strike, as in any move.
+  - A locked hold rides its own triangle, as in the climb. The climb's limb anchors carry straight through the turn, and each lock anchors its new hold (`RefreshClimbLimbAnchors`).
+  - A hold not locked yet is mapped again every tick through the carried corner and traced onto its face where the face is now (`PredictCornerHold`, logged and drawn only for a new plant).
+  - The reach leash drags a hold the skin pulls out of reach.
+- **The End search's direction** comes from the turn's side: End is measured along the way the ball rolls on the new face (its normal × up, times the side). On a real corner that's the same as before. A corner the skin has flattened can no longer flip it.
+- **Handed back to the climb:** the face the turn ends on becomes the climb's body anchor, read on the turn's last tick, so the ride never skips a tick.
+  - Settling back to the start hands back the start; reaching the end hands over the new face.
+  - The climber's own up starts as the capsule's: a roll the skin gave the turn is kept, and the settle takes it back as the body moves.
+- **The corner rest is the turn's idle** ([Stopping well](idle-retreat.md), layer 5). There the clip can't swing a limb, so once the rest is committed the limbs re-grip to their rest holds one support at a time, and a hold the skin drags joins the re-grip queue.
+  - **Home** is the corner clip's rest plant mapped through the crease's frame, so it rides with the body while each hold rides its own skin: a stretch shows as the gap between them.
+  - **While a strike plays** the clip owns the limbs, as in any move: the plan is dropped and the leash only drags.
+- **The code:** `RogueCharacterMoverComponent_TraversalRide.cpp`, where the mantles will go too.
+
 ## Cost (estimated)
 - **Per tick:** one surface line trace (the body's anchor, ~1 µs) and up to five three-corner skins (~50 ns each).
 - **Per new hold:** one line trace.
+- **A corner turn:** three line traces as it begins and one when End is found; per tick, three three-corner skins, and a trace for each hold still approaching.
 - **Stat:** `Climb: ride the skin (carry + anchors)` in `stat RogueClimbSurface`. The traces also count in `Surface: line traces`.
 
 ## Tuning
@@ -198,16 +226,18 @@ At rest the climber kept the roll the skin gave it until the stick moved it. The
   - with the skin still too fast: "turn in place waits: the skin turns N deg/s".
 - **The `[ClimbTurnInPlace]` log** gives each step (the roll, the steps to go, the split, the limbs in order) and how it ended ("upright", "cancelled by the stick", "stopped", "off the climb").
 - **The limbs:** `game.climbing.DebugDraw` shows their pins and swings, as for any retreat.
+- **The corner turn:** a magenta sphere at each spot's skin point, labelled `start`, `crease`, `new face` (then `end`) with its triangle; silver at the spot itself for one on static ground or riding the start's. As the turn begins, `[ClimbRide] corner turn rides: start ... | crease ... | new face ...` says what each spot found.
 - `GetClimbUpRollDegrees` and `IsClimbTurningInPlace` (Blueprint) give the roll and the turn in place, for the AnimBP or a HUD.
 
 ## Future plan: a corner the skin flattens
 Not built; kept here until PIE shows these cases actually happen. A stretching skin can flatten a corner during a corner turn. Nothing ends a turn early, so the climber stays in the corner turn, and the warp cancels the clip's turn that the real corner no longer has. The corner clip's root path is L-shaped, with the turn packed near the Mid, so most of each strike becomes a plain sideways move. The awkward part is the one hand per strike that swings 90° round the corner: the leading hand in strike 1, the trailing hand in strike 2. Its swing is the clip's FK, authored round a real corner, so on a flat face an outer corner's reach sinks into the surface and an inner corner's floats off it. It still lands on its mapped hold.
 - **The fix:** blend that hand's flight from the clip's FK swing to the re-grip swing (`EvaluateRegripSwing`: a Bézier from its last hold to its predicted hold, along the surface normals) by how far the live corner differs from the clip's (`LiveFrame` vs `ClipFrame` face normals). On a real corner the blend is 0 and the clip plays as authored. On a flat one it is 1 and the hand hops like a re-grip. In-between corners (a 90° clip on a 60° skin corner) get a partial blend.
-- **The End search's roll direction:** `FindCornerTurnEnd` picks which way to roll along the new face from the old face's normal. That test is sin(corner angle), which tends to 0 on a flat corner, so noise can roll the ball back over the old face. Take the direction from the turn's side (`CornerTurn.Side`) instead.
 - **A fallback guard, if it still looks bad:** at the corner rest, if the live corner angle has dropped below about half the clip's, don't start strike 2.
 
 ## Limits
-- **The sustained climb only.** A corner turn or a mantle still heads for targets kept in world space: on a moving giant it lags. The anchors are dropped during it and taken again on the first climbing tick back, so the ride resumes a tick later.
+- **Not the mantles yet.** A mantle still heads for targets kept in world space: on a moving giant it lags. The anchors are dropped during it and taken again on the first climbing tick back, so the ride resumes a tick later.
+- **The corner frame rides one triangle,** the crease's. A crease the skin opens or closes turns the frame's face normals a little wrong; the trace onto the real face absorbs that for the holds.
+- **End is checked once,** when it's found (the capsule fit, the new face's hand purchase), not again as the skin moves.
 - **A carry the world blocks** (the giant walks you into a cliff) leaves the body behind; the standoff pulls it back.
 - **The grab's approach speed** is the jump's own, measured in the world, not against the moving wall.
 - **Only a skin is ridden.** A hit on anything else counts as static ground: a moving platform isn't ridden yet (an anchor could be a component and an offset).
@@ -236,6 +266,11 @@ Verified: the body and the limbs ride the skin. The rest is checked as the test 
 - Hands and feet across a bending joint (elbow, knee): each stays on its hold.
 - At rest on a stretching part (the thigh or upper arm in an attack): a hold the skin pulls away is dragged (orange line) only until its step; then the limbs re-grip one support at a time (`[ClimbRetreat] dragged by the leash at rest: XX - joins the re-grip queue`, then a plan). A limb dragged while a plan runs goes in the next plan. Two limbs dragged at once never let go together.
 - At rest on a breathing giant: the legs and the surface map stay still (`game.climbing.DebugSurfaceMap`). `game.climbing.DebugClimbRide 1` logs `[ClimbMap] built again at rest: ...` with the reason; on a calm skin it should be rare.
+- A corner turn on a walking giant, an inner and an outer corner: the body and the holds stay on the skin through both strikes and at the corner rest. `game.climbing.DebugClimbRide 1` shows the three spots and logs `[ClimbRide] corner turn rides: ...`. Compare with `game.climbing.ClimbRidesSkin 0`.
+- Settle back to the start, and push on to the end: no pop at the hand-back, and the climb rides on at once.
+- A corner turn on a part that rolls: the turn ends rolled, and the settle takes it back as you move, with no snap upright.
+- At the corner rest on a stretching part: a hold the skin pulls away is dragged (orange line) only until its step; then the limbs re-grip to their rest holds one support at a time (`[ClimbRetreat] dragged by the leash at the corner rest: XX - joins the re-grip queue`, then a `corner rest plan`). Pushing on drops the plan at once.
+- A corner on a static wall: the turn as before. Held at the rest, a limb still on the climb's hold more than `LimbRegripMinDistance` from the corner clip's rest hold re-grips onto it once (`corner rest plan`).
 - Let go of, or jump off, a moving limb: you fly with it.
 - Grab a walking giant from a jump.
 - No "out-of-band" warnings from `LogMover` while climbing.
