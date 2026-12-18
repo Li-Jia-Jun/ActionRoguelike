@@ -190,7 +190,7 @@ warped = lerp(flat, warped, weight)        (the rotation the same way)
 | `HingeAxis`, `bLearnHingeAxis` | Node | learn | As in Climb Limb IK |
 
 ## Debug
-- `game.climbing.DebugSurfaceMap` (on by default):
+- `game.climbing.DebugSurfaceMap` (off by default; under the master `game.climbing.DebugDraw`):
   - **Wireframe** (its colour = the seed it was marched from): **teal** = the hand seed; **olive** = the feet seed (past a ledge or a gap). The seed rows' own segments are drawn thicker.
   - **Cell dots** carry the cell's class: the wireframe colour for a wall, **sky blue** = a walkable lean, **pink** = a ceiling (not touchable). Both are recorded, not stops.
   - **Orange** / **blue** lines = a cell's flat-wall spot → the cell, when the cell sits behind / in front of the flat wall (around a curve it also slides sideways).
@@ -203,7 +203,7 @@ warped = lerp(flat, warped, weight)        (the rotation the same way)
     - the frame arrow (white / orange / red, with its lean): see [Grab & hold](climb-enter-detection.md#debug);
     - **light yellow** = where the move direction was read (a dot ahead on the surface) and the direction moved.
   - **Purple** = a pin's flat-wall hold → its warped spot.
-  - Everything but the purple pin is drawn `game.climbing.DebugSurfaceMapLift` (2 cm) off the surface: each cell along its own normal, the flat-wall draws along the plane normal. A line between two cells is a chord, so without the lift it passes inside a convex curve (by spacing² / 8R, ~1 cm on a 75 cm radius) or through a bump between cells. The gap readout is measured unlifted.
+  - Everything but the purple pin is drawn 2 cm off the surface (`ClimbSurfaceMapDrawLift`): each cell along its own normal, the flat-wall draws along the plane normal. A line between two cells is a chord, so without the lift it passes inside a convex curve (by spacing² / 8R, ~1 cm on a 75 cm radius) or through a bump between cells. The gap readout is measured unlifted.
 - Node `DebugSettings`: **cyan** = flat → warped hand / foot; **orange** = the reach rule kicked in; fading toward **grey** as the warp fades past the wall's edge. `bDrawSurfaceMap` points are lifted by `SurfaceMapLift` (2 cm) the same way. In PIE this needs `ControlRig.EnableDrawInterfaceInGame 1`.
 - Node outputs: `Shift` (cm moved), `bReachLimited`, and `SurfaceWeight` (1 = on the wall, 0 = over a void, untouched).
 

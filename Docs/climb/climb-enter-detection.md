@@ -257,7 +257,7 @@ offset ← offset · 0.5^(dt / ClimbVisualEaseHalfLife)        ClimbVisualEaseHa
 | `ClimbIntoWallSpeed` (mode) | 40 cm/s | Standoff correction speed |
 
 ## Debug
-- **`game.climbing.DebugDraw`:**
+- **`game.climbing.DebugClimbMove`:**
   - **The grab's predicted capsule** (at the climb pose): gray = waiting for the body, green = the grab fires, red = arrived but it doesn't fit.
   - **The grab's gap:** a line from the capsule's nearer axis end to the frame's plane, yellow while waiting and green once fired, labelled `gap 31 / fires at 22`.
   - **The entry label** (orange, over the head), for example `climb entry: 12 cm to the wall | limb IK waits: Stance_HandL 0.41 / 0.67 | stick in 0.25 s`.

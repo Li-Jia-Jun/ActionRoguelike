@@ -4,6 +4,7 @@
 #include "AI/Giant/RogueClimbSurfaceComponent.h"
 #include "AI/Giant/RogueClimbSurfaceData.h"
 #include "AI/Giant/RogueClimbSurfaceSubsystem.h"
+#include "Player/Movement/RogueClimbDebug.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/Character.h"
 #include "CollisionShape.h"
@@ -427,7 +428,7 @@ void URogueClimbSurfaceComponent::TickComponent(float DeltaTime, ELevelTick Tick
 	++PoseSerial;
 
 #if ENABLE_DRAW_DEBUG
-	const int32 DebugLevel = CVarClimbSurfaceDebug.GetValueOnGameThread();
+	const int32 DebugLevel = RogueClimbDebug::Level(CVarClimbSurfaceDebug);
 	if (DebugLevel > 0 && EnsureUpdated())
 	{
 		// Drawn for the pose just updated: the regions the queries entered are skinned (and refit, for the leaf boxes);
@@ -911,7 +912,7 @@ bool URogueClimbSurfaceComponent::LineTrace(const FVector& Start, const FVector&
 	OutHit.Normal = OutHit.ImpactNormal = FVector::CrossProduct(B - A, C - A).GetSafeNormal();
 
 #if ENABLE_DRAW_DEBUG
-	if (CVarClimbSurfaceDebug.GetValueOnGameThread() > 0)
+	if (RogueClimbDebug::IsOn(CVarClimbSurfaceDebug))
 	{
 		DrawTriangle(BestTriangle, FColor::Yellow);
 	}
@@ -1096,7 +1097,7 @@ bool URogueClimbSurfaceComponent::SweepGeometry(const TGeometry& Geometry, doubl
 	}
 
 #if ENABLE_DRAW_DEBUG
-	if (CVarClimbSurfaceDebug.GetValueOnGameThread() > 0)
+	if (RogueClimbDebug::IsOn(CVarClimbSurfaceDebug))
 	{
 		DrawTriangle(BestTriangle, OutHit.bStartPenetrating ? FColor::Red : FColor::Cyan);
 	}
@@ -1280,7 +1281,7 @@ bool URogueClimbSurfaceComponent::OverlapAny(const FVector& Position, const FQua
 	}
 
 #if ENABLE_DRAW_DEBUG
-	if (Found != INDEX_NONE && CVarClimbSurfaceDebug.GetValueOnGameThread() > 0)
+	if (Found != INDEX_NONE && RogueClimbDebug::IsOn(CVarClimbSurfaceDebug))
 	{
 		DrawTriangle(Found, FColor::Red);
 	}

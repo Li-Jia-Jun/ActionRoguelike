@@ -119,7 +119,7 @@ The carry turns the capsule with the skin, but the climb mode then turned the bo
   - Their poses are gravity-upright.
   - The corner turn's first strike starts from the capsule's own rotation, so a small roll eases out rather than popping.
   - Pushing toward a corner or a ledge settles the climber first.
-- **Gravity's up every tick, as before,** with `game.climbing.ClimbRidesSkin 0`, or with `bAlignToClimbSurface` off (the body kept world-vertical).
+- **Gravity's up every tick, as before,** with `bAlignToClimbSurface` off (the body kept world-vertical).
 
 ## Turn in place
 At rest the climber kept the roll the skin gave it until the stick moved it. The idle retreat moves the limbs back to the idle pose in the body's own rolled frame, and it never turns the body. The "capsule glide" that once moved the body with all four limbs planted was removed for looking odd. So a climber at rest now turns back upright the way a lizard turns on a wall: the hands go first and the body bends after them, then the feet follow, one limb at a time. A roll R becomes n = ⌈|R| / 40°⌉ even steps of −R / n each. Each step is a turn A about the hips in two halves. The halves are driven by the hands' progress h and the feet's progress f (0 to 1), and the spine takes B = min(|A|, 25°): **chest = A·h**, **capsule = (A − B)·h + B·f**, **bend = B·(h − f)**.
@@ -210,7 +210,7 @@ The corner turn kept its strikes and its corner in world space, so on a walking 
 | `ClimbTurnInPlaceCalmTime` | 0.3 s | … for this long |
 | `ClimbTurnInPlacePivotBone` | pelvis | the bone the body turns about |
 
-`game.climbing.ClimbRidesSkin 0` turns the ride off, to compare. `game.climbing.ClimbTurnInPlace 0` turns the turn in place off.
+`game.climbing.ClimbTurnInPlace 0` turns the turn in place off.
 
 ## Debug
 `game.climbing.DebugClimbRide 1` draws the points ridden:
@@ -225,7 +225,7 @@ The corner turn kept its strikes and its corner in world space, so on a walking 
   - "climber's up" adds "turning in place" while it runs;
   - with the skin still too fast: "turn in place waits: the skin turns N deg/s".
 - **The `[ClimbTurnInPlace]` log** gives each step (the roll, the steps to go, the split, the limbs in order) and how it ended ("upright", "cancelled by the stick", "stopped", "off the climb").
-- **The limbs:** `game.climbing.DebugDraw` shows their pins and swings, as for any retreat.
+- **The limbs:** `game.climbing.DebugClimbMove` shows their pins and swings, as for any retreat.
 - **The corner turn:** a magenta sphere at each spot's skin point, labelled `start`, `crease`, `new face` (then `end`) with its triangle; silver at the spot itself for one on static ground or riding the start's. As the turn begins, `[ClimbRide] corner turn rides: start ... | crease ... | new face ...` says what each spot found.
 - `GetClimbUpRollDegrees` and `IsClimbTurningInPlace` (Blueprint) give the roll and the turn in place, for the AnimBP or a HUD.
 
@@ -253,9 +253,9 @@ Not built; kept here until PIE shows these cases actually happen. A stretching s
 
 ## To check in PIE
 Verified: the body and the limbs ride the skin. The rest is checked as the test scene grows:
-- A standing giant on its idle: the body stays put as the idle breathes. Compare with `game.climbing.ClimbRidesSkin 0`.
+- A standing giant on its idle: the body stays put as the idle breathes.
 - A walking giant: climb a leg, the torso, an arm. Body and limbs stay on their holds.
-- The side of a walking giant's foot: the body rolls with its holds, with no crossed arms. Compare with `game.climbing.ClimbRidesSkin 0`.
+- The side of a walking giant's foot: the body rolls with its holds, with no crossed arms.
 - `game.climbing.DebugClimbRide 1` with a roll: push the stick and the roll falls at about 60°/s ("settling"); let go and it stays.
 - Push toward a corner or a ledge while rolled more than 20°: the turn or the mantle waits, then starts with no pop.
 - The turn in place: roll on a walking giant's foot, then let it stand. After the idle delay, on a calm skin, the climber turns upright, hands first, then feet ("[ClimbTurnInPlace]" in the log). Try about 30° (one step), 50° (two of 25°) and 90° (three of 30°), both ways.
@@ -266,7 +266,7 @@ Verified: the body and the limbs ride the skin. The rest is checked as the test 
 - Hands and feet across a bending joint (elbow, knee): each stays on its hold.
 - At rest on a stretching part (the thigh or upper arm in an attack): a hold the skin pulls away is dragged (orange line) only until its step; then the limbs re-grip one support at a time (`[ClimbRetreat] dragged by the leash at rest: XX - joins the re-grip queue`, then a plan). A limb dragged while a plan runs goes in the next plan. Two limbs dragged at once never let go together.
 - At rest on a breathing giant: the legs and the surface map stay still (`game.climbing.DebugSurfaceMap`). `game.climbing.DebugClimbRide 1` logs `[ClimbMap] built again at rest: ...` with the reason; on a calm skin it should be rare.
-- A corner turn on a walking giant, an inner and an outer corner: the body and the holds stay on the skin through both strikes and at the corner rest. `game.climbing.DebugClimbRide 1` shows the three spots and logs `[ClimbRide] corner turn rides: ...`. Compare with `game.climbing.ClimbRidesSkin 0`.
+- A corner turn on a walking giant, an inner and an outer corner: the body and the holds stay on the skin through both strikes and at the corner rest. `game.climbing.DebugClimbRide 1` shows the three spots and logs `[ClimbRide] corner turn rides: ...`.
 - Settle back to the start, and push on to the end: no pop at the hand-back, and the climb rides on at once.
 - A corner turn on a part that rolls: the turn ends rolled, and the settle takes it back as you move, with no snap upright.
 - At the corner rest on a stretching part: a hold the skin pulls away is dragged (orange line) only until its step; then the limbs re-grip to their rest holds one support at a time (`[ClimbRetreat] dragged by the leash at the corner rest: XX - joins the re-grip queue`, then a `corner rest plan`). Pushing on drops the plan at once.

@@ -67,7 +67,7 @@ Here `Sᵢ` is a shoulder, `Hᵢ` its hand pin, `Lᵢ` the hand's leash limit at
 
 Also in `Mover|Climbing|FootIK`: `FootHangBlendSpeed` (10 /s), the hanging foot's release, `HangAlpha` and `WarpWeight`.
 
-### Debug (`game.climbing.DebugDraw`)
+### Debug (`game.climbing.DebugClimbMove`)
 - **Orange** line + sphere from the capsule centre = the body offset (the weight shift's style; it's off in a full hang).
 - Held hands draw their **green** pin sphere.
 - Log: `[ClimbDeadHang] hanging | X cm down, Y toward the wall, Z sideways | LH: span a -> b cm of reach R (limit L) | RH: …`, then `released`; `LH/RH was mid-swing - back to its last grip`.

@@ -147,7 +147,7 @@ Timing: the IK switches at the raw clip change (the component reads the unsmooth
 - **Fading the IK to the clip's own pose while a target is out of reach** - rejected at design time: the clip's limb mid-strike belongs to another motion (it would jump elsewhere, then back), and it costs two transitions plus hysteresis. → the reach cap (layer 5), which is continuous and stateless.
 
 ### Debugging and tuning
-- **One switch:** `game.climbing.DebugDraw` (on by default).
+- **One switch:** `game.climbing.DebugClimbMove` (off by default; the master `game.climbing.DebugDraw` turns every climb debug off).
   - cyan / green spheres - a pin approaching / locked (the LOGICAL pin);
   - white sphere (size = IK weight) + white line to the pin - the target the rig is ACTUALLY given (after the follow, a swing and the reach cap); a green pin the limb hasn't reached yet is the weight fading in, the follow easing, a swing in flight, or the cap;
   - orange - the retreat plan (move grip → idle grip, step numbers, 3 s), the swing's arc point and peeled normal;

@@ -51,7 +51,7 @@ corner = a bend that isn't a step, with the ball seen CornerLandingDepth past it
 | turn onto steeper overhangs | raise `MaxWallTiltFromVerticalDegrees` | 40° |
 | start a turn with less stick | lower `CornerTurnIntentThreshold` | 0.5 |
 
-**Debug.** `game.climbing.DebugDraw 1` logs each side's verdict when it changes (`[CornerTurn] left side: blocked: a step too deep to climb over, too shallow to turn round - the ball turns +90 deg 18 cm away, then back 86, 48 cm deep`). An offered turn's line ends with what the reading saw past the bend. `game.climbing.DebugRollingBall 1` draws the ball and logs its cost every 2 s.
+**Debug.** `game.climbing.DebugCornerTurn 1` logs each side's verdict when it changes (`[CornerTurn] left side: blocked: a step too deep to climb over, too shallow to turn round - the ball turns +90 deg 18 cm away, then back 86, 48 cm deep`). An offered turn's line ends with what the reading saw past the bend. `game.climbing.DebugRollingBall 1` draws the ball and logs its cost every 2 s.
 
 > **Outdated below.** The probe sections that follow ("The map draws the line", "Probing from the hand row's end", "Blocked → turn") still describe the old probe: the hand row's end (`GetClimbHandRowRunLength`) plus rays. The rolling ball above has replaced it. Those sections will be rewritten once the ball is verified in PIE.
 
@@ -104,7 +104,7 @@ Mid = strike 1 (round the corner), End = strike 2 (onto the new face) — matchi
 
 **Validation (always-succeed):** both poses fit the **real** climb capsule, with no skin. Where something pokes in (a curved or uneven face: the poses are placed against tangent planes), the pose is pushed out along its face normal by up to 10 cm: End along the new face's normal, Mid along the bisector. Beyond that, the turn isn't offered. *Why:* the turn moves unswept, so a pose left overlapping by the skin handed the climb a capsule already inside the wall, and its first sweep stuck. Then the surface map's **hand-row probe** (the grab's own test) is built **from the End pose** against face 2, requiring the **move** threshold — so the climb is guaranteed to hold the face at hand-off and a turn never strands you in a cling.
 
-**Debug (`game.climbing.DebugDraw`):** a white dot where the hand row ends (the probe's spot), inner ray yellow/red, edge test orange (edge) / silver (face continues), wrap ray yellow/red, a silver `inner/outer corner N cm away (arm M)` when it's beyond the arm, white corner line, Mid ghost cyan, End ghost green (available) / orange (new face lacks hands) / red (blocked), the End pose's hand row green (a hold) / red (none), label `R OUTER 90 deg`.
+**Debug (`game.climbing.DebugCornerTurn`):** a white dot where the hand row ends (the probe's spot), inner ray yellow/red, edge test orange (edge) / silver (face continues), wrap ray yellow/red, a silver `inner/outer corner N cm away (arm M)` when it's beyond the arm, white corner line, Mid ghost cyan, End ghost green (available) / orange (new face lacks hands) / red (blocked), the End pose's hand row green (a hold) / red (none), label `R OUTER 90 deg`.
 
 **Why the turn will be its own movement mode** (whatever its input model): mid-turn the body straddles two faces, so the climb's frame and gates mean nothing *by construction* — read as a climb, it would fail and the climb transition's exit-to-Falling would fire. Same reason the mantle is a distinct mode; in a traversal the climb surface pass keeps no frame and leaves the gate open ([Grab & hold](climb-enter-detection.md#5-stay--move-climbing)). A mode can still read input every tick, so "mode" does not mean "non-interactive".
 
@@ -122,7 +122,7 @@ probe        = only if run < search: from the hand row's end, with no arm limit
 - The probe itself is the [usual one, from the hand row's end](#probing-from-the-hand-rows-end); only the distance to that end changes.
 - A side with nothing to turn onto (a thin wall, a narrow gap) still finds no valid corner and **stays blocked** — stopping short of a dead end is intended.
 - `CornerBlockedMaxReach` (120 cm; 0 = off) caps the search. The farther the corner, the more the turn clip's warp stretches its path — a watch item.
-- **Debug** (`game.climbing.DebugDraw`), a label beside the body on the blocked side: `stride blocked: the hand row ends 85 cm away -> turn offered` (green) / `-> no corner to turn` (silver), or `the hand row runs on past 120 cm - no corner in reach`.
+- **Debug** (`game.climbing.DebugCornerTurn`), a label beside the body on the blocked side: `stride blocked: the hand row ends 85 cm away -> turn offered` (green) / `-> no corner to turn` (silver), or `the hand row runs on past 120 cm - no corner in reach`.
 
 ## Corner turns — input-driven turn (C++ done; clips + AnimBP pending)
 
@@ -153,7 +153,7 @@ Exact at both ends, zero correction while the clip body is still (reach phases),
 
 **Hang state through the turn — freeze, don't latch.** The foot probes self-gate on `IsClimbing()`, so in the turn's own mode they reset `IsLowerBodyHanging()` to false → the AnimBP's smoothed hang alpha decayed mid-turn and re-rose on hand-off. A separate latched `IsCornerTurnLowerBodyHanging()` was the first fix, but two hang bools means two smoothed alphas that reset on every climb↔corner switch. Now `RefreshFootProbes` simply **returns early while corner-turning**, freezing the per-foot results and the gross hang at their pre-turn values (the probes can't run meaningfully mid-turn anyway: one target plane while the body straddles two, from swinging foot bones). So `IsLowerBodyHanging()` is the single hang source for climb **and** corner; `IsCornerTurnLowerBodyHanging()` remains only as an equivalent for existing AnimBP nodes. Corollary: the idle foot latch carries over the hand-off — a turn that *settles* onto the new face (stick released) keeps hanging feet hanging until the player moves, even if the new face has footholds.
 
-**Debug (`game.climbing.DebugDraw`) during the turn:** cyan Mid / green End targets, silver = where the *unwarped* clip would end each strike (the silver→target gap is the warp correction — tune `CornerInner/OuterEndOffset` and Mid to shrink it), yellow = current capsule target (magenta while holding at the rest).
+**Debug (`game.climbing.DebugCornerTurn`) during the turn:** cyan Mid / green End targets, silver = where the *unwarped* clip would end each strike (the silver→target gap is the warp correction — tune `CornerInner/OuterEndOffset` and Mid to shrink it), yellow = current capsule target (magenta while holding at the rest).
 
 ## Predicted pins
 
@@ -189,7 +189,7 @@ real hold   = C + L·v + A_face·u, line-traced into that face along its normal;
 - **Fallback:** a clip or limb without baked holds keeps the reactive pins ([Limb IK](limb-ik.md#corner-turns-predicted-pins-reactive-fallback)). A baked clip that isn't root-locked logs a warning and stays reactive too.
 - **Setup:** bake each corner clip with `URogueClimbContactBaker`, with the same limb entries as the climb clips. Turn `bStampPhaseCurve` **off**: corner clips mustn't carry `ClimbPhase`. Force Root Lock stays on.
   - The baker samples the pose with the clip's own root lock applied (`bIncorporateRootMotionIntoPose` off). AnimPose's default ignores the lock. That baked the root's travel and turn into every hold, the turn then applied them a second time, and holds drifted off by up to ~75 cm late in the clip.
-- **Debug** (`game.climbing.DebugDraw`):
+- **Debug** (`game.climbing.DebugCornerTurn`):
   - **As the turn starts (3 s):** an orange line for the clip's corner and a white line for the real crease, each with its two faces' away arrows. Logs: `[CornerTurn] predicted holds: the clip's corner turns 90 deg, the real one 56 deg`, then where the start, middle and end capsules sit against each corner.
   - **Per plant (3 s):** an orange line from the clip's hold to its spot on the real face, then the trace (magenta = its face, silver = nothing there). Log, e.g. `[CornerTurn] LH plant 0.93s: clip hold off face1 +8 / face2 -20 cm -> face 1, u 20 v +80 h +8 -> trace: its face`.
   - **Spheres:** cyan = approaching, green = locked. A line is logged on each lock and each fallback.
@@ -212,7 +212,7 @@ The custom warp works better in replication. It is still a step function with mi
 | **Reversing / settling back** | ❌ Windows only work forward: a window activates only while the previous position is inside it, is removed once past its end or on a jump in position, and records its start position on activation (`RootMotionModifier.cpp:245-276, 313-317`). Scrubbing back into a finished window recreates it from wherever you are → the path drifts | ✅ Retraces exactly |
 | **Moving target / bumps** | ✅ Adapts (reads the actual position) | ❌ Ignores them (fine: static corner, unswept move) |
 | **Mover integration** | Through `FLayeredMove_AnimRootMotion`, which runs on the montage's own clock (forward only) | Direct, in the corner mode |
-| **Debug** | `a.MotionWarping.Debug` | Silver "unwarped clip end" ghosts under `game.climbing.DebugDraw` |
+| **Debug** | `a.MotionWarping.Debug` | Silver "unwarped clip end" ghosts under `game.climbing.DebugCornerTurn` |
 
 **Splitting each clip into two strike clips doesn't change this:** each half is still forward-only under the built-in warp. Splitting only enables the fully built-in pipeline for a *strike-gated* turn (each strike a forward-played montage, no scrubbing or settle-back). With the custom warp, one continuous clip is simpler: a single Sequence Evaluator, and the rest pose is just a time.
 

@@ -30,9 +30,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "MoverDataModelTypes.h"
-
-// Defined in RogueCharacterMoverComponent.cpp.
-extern TAutoConsoleVariable<bool> CVarClimbingDebugDrawing;
+#include "RogueClimbDebug.h"
 
 bool URogueCharacterMoverComponent::IsGettingUp() const
 {
@@ -95,14 +93,14 @@ void URogueCharacterMoverComponent::RefreshGetUpGround()
 	}
 
 	const double SlopeDegrees = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(UpDot, -1.0, 1.0)));
-	if (bLyingOnGround != bWasLying && CVarClimbingDebugDrawing.GetValueOnGameThread())
+	if (bLyingOnGround != bWasLying && RogueClimbDebug::IsOn(CVarClimbingDebugGetUp))
 	{
 		UE_LOG(LogTemp, Log, TEXT("[ClimbGetUp] %s (slope %.0f deg)"),
 			bLyingOnGround ? TEXT("lying on the ground - the next input gets up") : TEXT("off the ground"), SlopeDegrees);
 	}
 #if ENABLE_DRAW_DEBUG
 	const USceneComponent* Updated = GetUpdatedComponent();
-	if (bLyingOnGround && Updated && GetWorld() && CVarClimbingDebugDrawing.GetValueOnGameThread())
+	if (bLyingOnGround && Updated && GetWorld() && RogueClimbDebug::IsOn(CVarClimbingDebugGetUp))
 	{
 		DrawDebugString(GetWorld(), Updated->GetComponentLocation() + Normal * 40.0, FString::Printf(TEXT("lying: slope %.0f deg - any input gets up"),
 			SlopeDegrees), nullptr, FColor::Cyan, 0.0f, false, 1.0f);
@@ -259,7 +257,7 @@ bool URogueCharacterMoverComponent::BeginGetUp()
 	}
 	AddClimbVisualEase(FTransform::Identity, (Updated->GetComponentLocation() + OldRotation.RotateVector(BoomLocal)) - (Location + Frame.RotateVector(BoomLocal)));
 
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugGetUp))
 	{
 		const auto SlopeOf = [this](const FVector& Normal) { return FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Normal, GetUpDirection()), -1.0, 1.0))); };
 		UE_LOG(LogTemp, Log, TEXT("[ClimbGetUp] getting up: ground slope %.0f deg (%s; the body's plane %.0f deg), the capsule turned %.0f deg, moved %.0f cm; %s"),
@@ -443,7 +441,7 @@ void URogueCharacterMoverComponent::FollowGetUpSurface(float DeltaSeconds)
 	Updated->SetWorldLocationAndRotation(Location, Rotation, /*bSweep*/ false, nullptr, ETeleportType::TeleportPhysics);
 
 #if ENABLE_DRAW_DEBUG
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugGetUp))
 	{
 		// CYAN = the surface point the root is kept on, the floor's normal there.
 		DrawDebugPoint(World, Hit.ImpactPoint, 8.0f, FColor::Cyan, false, -1.0f);
@@ -454,7 +452,7 @@ void URogueCharacterMoverComponent::FollowGetUpSurface(float DeltaSeconds)
 
 void URogueCharacterMoverComponent::EndGetUp()
 {
-	if (!GetUpFloorNormal.IsZero() && CVarClimbingDebugDrawing.GetValueOnGameThread())
+	if (!GetUpFloorNormal.IsZero() && RogueClimbDebug::IsOn(CVarClimbingDebugGetUp))
 	{
 		UE_LOG(LogTemp, Log, TEXT("[ClimbGetUp] done: the root followed the surface - moved %+.1f cm off the clip's flat floor in all, %.1f cm in its largest tick"),
 			-GetUpSurfaceTotalGap, GetUpSurfaceMaxStep);

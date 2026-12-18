@@ -93,7 +93,7 @@ A mantle pulls the body up and over a lip. Where a slab leans back onto a gently
 | `MantleGetUpMaxBendDegrees` | 30° | a top the face meets at less than this isn't mantled: the climb crawls over and gets up |
 
 ## Debug
-`game.climbing.DebugDraw`:
+`game.climbing.DebugGetUp`:
 - **`[ClimbGetUp] lying on the ground (slope N deg) - the next input gets up`** / **`off the ground`** as it changes; a cyan label at the capsule while lying.
 - **`[ClimbGetUp] getting up: ground slope N deg (under the pelvis; the body's plane B deg), the capsule turned M deg, moved K cm; the clip's first frame: its pelvis H cm above its floor, its root turned R deg from where the montage locks it`**. "the body's plane" instead of "under the pelvis" means nothing walkable was traced there.
 - **`[ClimbGetUp] done: the root followed the surface - moved N cm off the clip's flat floor in all, M cm in its largest tick`** as the get-up ends; while it plays, a cyan point where the root is kept on the surface, with the floor's normal.

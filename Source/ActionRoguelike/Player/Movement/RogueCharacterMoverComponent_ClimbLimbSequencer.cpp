@@ -24,10 +24,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "MoveLibrary/MovementUtils.h"
-
-// Defined in RogueCharacterMoverComponent.cpp.
-extern TAutoConsoleVariable<bool> CVarClimbingDebugDrawing;
-extern TAutoConsoleVariable<bool> CVarClimbingDebugRide;
+#include "RogueClimbDebug.h"
 
 TAutoConsoleVariable<bool> CVarClimbTurnInPlace(TEXT("game.climbing.ClimbTurnInPlace"), true,
 	TEXT("At rest, a climber a moving skin left rolled past ClimbTurnInPlaceMinRollDegrees turns back upright by re-gripping, hands first ")
@@ -45,7 +42,7 @@ namespace RogueClimbTurnInPlace
 	// game.climbing.DebugDraw: the limbs the leash dragged (a bit per RogueClimbLimb) as a plan takes them in.
 	void LogDraggedJoinQueue(uint8 Dragged, const TCHAR* Where)
 	{
-		if (Dragged == 0 || !CVarClimbingDebugDrawing.GetValueOnGameThread())
+		if (Dragged == 0 || !RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove))
 		{
 			return;
 		}
@@ -347,7 +344,7 @@ void URogueCharacterMoverComponent::BuildRetreatPlanSteps(const float (&Displace
 		RetreatStepStartMs = FMath::Max(LastPreSimTimeMs, RetreatStepStartMs);
 	}
 
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove))
 	{
 		static const TCHAR* LimbNames[RogueClimbLimb::Count] = { TEXT("LF"), TEXT("RF"), TEXT("LH"), TEXT("RH") };
 		FString PlanText;
@@ -501,7 +498,7 @@ void URogueCharacterMoverComponent::RefreshClimbTurnInPlace(const FMoverInputCmd
 #if ENABLE_DRAW_DEBUG
 		// Rolled past the start but the skin is still turning: say what it waits for.
 		const float Roll = FMath::Abs(ClimbUpRollDegrees);
-		if (CVarClimbingDebugRide.GetValueOnGameThread() && GetWorld() && IsClimbing() && bClimbFrameValid && bClimbTurnInPlaceAtRest
+		if (RogueClimbDebug::IsOn(CVarClimbingDebugRide) && GetWorld() && IsClimbing() && bClimbFrameValid && bClimbTurnInPlaceAtRest
 			&& Roll > ClimbTurnInPlaceMinRollDegrees && Roll <= ClimbTurnInPlaceMaxRollDegrees
 			&& LastPreSimTimeMs - ClimbSkinLastFastTurnMs < ClimbTurnInPlaceCalmTime * 1000.0)
 		{
@@ -548,7 +545,7 @@ void URogueCharacterMoverComponent::RefreshClimbTurnInPlace(const FMoverInputCmd
 
 #if ENABLE_DRAW_DEBUG
 	// YELLOW = the hips the body turns about; GREEN = the up this step ends on, with the step's progress.
-	if (CVarClimbingDebugRide.GetValueOnGameThread() && GetWorld())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugRide) && GetWorld())
 	{
 		const FVector From = Pivot + N * 4.0;
 		const FVector Up = FVector::VectorPlaneProject(ClimbUp, N).GetSafeNormal();
@@ -636,7 +633,7 @@ void URogueCharacterMoverComponent::BeginClimbTurnInPlaceStep()
 	bRetreatFollowReleased = false;
 	bIdleRetreatPlanned = true;
 
-	if (CVarClimbingDebugRide.GetValueOnGameThread())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugRide))
 	{
 		UE_LOG(LogTemp, Log, TEXT("[ClimbTurnInPlace] step %d: roll %+.0f deg, %d step(s) to go -> turn %+.0f (spine %+.0f + capsule %+.0f with the hands, capsule %+.0f with the feet); limbs:%s"),
 			R.Step, Roll, StepsLeft, FMath::RadiansToDegrees(StepAngle), FMath::RadiansToDegrees(R.BendShare),
@@ -651,7 +648,7 @@ void URogueCharacterMoverComponent::EndClimbTurnInPlace(const TCHAR* Why)
 	{
 		return;
 	}
-	if (CVarClimbingDebugRide.GetValueOnGameThread())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugRide))
 	{
 		UE_LOG(LogTemp, Log, TEXT("[ClimbTurnInPlace] %s at step %d: roll %+.0f deg"), Why, ClimbTurnInPlace.Step, ClimbUpRollDegrees);
 	}
@@ -801,7 +798,7 @@ FVector URogueCharacterMoverComponent::EvaluateRegripSwing(FClimbLimbPin& Pin, c
 	}
 
 #if ENABLE_DRAW_DEBUG
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove) && GetWorld())
 	{
 		DrawDebugSphere(GetWorld(), Point, 4.0f, 8, FColor::Orange, false, -1.0f, 0, 0.5f);
 		DrawDebugLine(GetWorld(), Point, Point + OutNormal * 15.0f, FColor::Orange, false, -1.0f, 0, 0.5f);
@@ -975,7 +972,7 @@ void URogueCharacterMoverComponent::RefreshClimbWeightShift(const USkeletalMeshC
 
 #if ENABLE_DRAW_DEBUG
 	// Load-bearing centroid (amber) vs all-four centroid (white) on the wall, and the shift from the capsule centre.
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld() && GetUpdatedComponent())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove) && GetWorld() && GetUpdatedComponent())
 	{
 		if (bAnyUnloaded)
 		{

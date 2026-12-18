@@ -103,7 +103,7 @@ released                                → drop a pending turn; the strike comm
 - **Immediate:** a press from idle, any change inside the settled sector, and a release. It doesn't snap: inside a sector the stick passes through unchanged.
 - **Delayed:** only a real turn, by `ClimbDirectionSettleSeconds` (0.08 s). That's small next to the turn itself, since one neighbouring clip takes `45 / ClimbDirectionBlendSpeed` (0.375 s).
 - **A stick going back** to the settled sector before the time is up cancels the turn, so a stick wobbling across a sector boundary keeps its sector.
-- **Debug** (`game.climbing.DebugDraw`): `[ClimbInput] ignored a N ms turn to direction D before the release` (the two-key blip) or `(back to the settled one)`. Direction 0 = up, counting toward right.
+- **Debug** (`game.climbing.DebugClimbMove`): `[ClimbInput] ignored a N ms turn to direction D before the release` (the two-key blip) or `(back to the settled one)`. Direction 0 = up, counting toward right.
 
 ## The blendspace input: ring walk
 **Motive.** The component eases the blendspace input itself and hands it over (`GetClimbBlendInput`), with the blendspace's own smoothing off. That gives two things: **stateless weights**, so speed blending can read exactly the pose's weights (above); and control over the **path** the input takes, so a turn crossfades neighbouring clips instead of cutting across the square. It's the classic polar (direction × speed) blendspace idea, applied to the input.
@@ -205,7 +205,7 @@ pass = the lead hand's next hold is surface a hand may touch
 - **No turn limit by default.** The map already draws the climb / corner line: a bend it marches across is climbed, one it stops at is a corner. A per-stride limit would block a smooth cylinder: one ~90 cm strike round a 75 cm radius turns ~69°.
 - **Blocked → turn.** A blocked stride heading sideways (the corner turn's side rule: `|stick.y| ≥ CornerTurnIntentThreshold` and dominant) lets that side's corner probe reach to where the map's hand row ends ([Corner turns](corner-turns.md#blocked--turn)). So a turnable corner the climb stopped short of is offered, while a dead end (a thin wall) stays blocked.
 - Stopping a stride short of a dead end is intended. The check isn't relaxed to "the hands keep some purchase at the destination".
-- **Debug** (`game.climbing.DebugDraw`), while the stick is held:
+- **Debug** (`game.climbing.DebugClimbMove`), while the stick is held:
   - **The ghost capsule at the destination:** green = clear, red = doesn't fit, orange = fits but the holds, lean or turn fail.
   - **Each predicted hold:** green = surface, red = none.
   - **The log, on a change:** `[ClimbStride] direction 2 (Stance_HandR lifts off) BLOCKED: no hold to swing to`.

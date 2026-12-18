@@ -12,6 +12,7 @@
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "Player/Movement/RogueClimbDebug.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogRogueClimbFloor, Log, All);
 
@@ -135,7 +136,7 @@ void URogueClimbFloorComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 	INC_DWORD_STAT_BY(STAT_ClimbFloorRiders, Riders.Num());
 
 #if ENABLE_DRAW_DEBUG
-	if (CVarClimbFloorDebug.GetValueOnGameThread() > 0)
+	if (RogueClimbDebug::IsOn(CVarClimbFloorDebug))
 	{
 		DrawDebug();
 	}
@@ -247,7 +248,7 @@ void URogueClimbFloorComponent::UpdateRider(FRider& Rider)
 		if (bFound && Cut <= MaxStepUp)
 		{
 			Rider.ActiveTile = PlaceTile(Fit, Forward);
-			if (Rider.ActiveTile != INDEX_NONE && CVarClimbFloorDebug.GetValueOnGameThread() > 0)
+			if (Rider.ActiveTile != INDEX_NONE && RogueClimbDebug::IsOn(CVarClimbFloorDebug))
 			{
 				UE_LOG(LogRogueClimbFloor, Log, TEXT("[ClimbFloor] %s: first tile, %.1f cm below the feet, %.1f deg from flat"),
 					*GetNameSafe(Mover->GetOwner()), -Cut, FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Fit.Normal, Up), -1.0, 1.0))));
@@ -292,7 +293,7 @@ void URogueClimbFloorComponent::UpdateRider(FRider& Rider)
 	{
 		return;
 	}
-	if (CVarClimbFloorDebug.GetValueOnGameThread() > 0)
+	if (RogueClimbDebug::IsOn(CVarClimbFloorDebug))
 	{
 		UE_LOG(LogRogueClimbFloor, Log, TEXT("[ClimbFloor] %s: re-placed (%s%s%s) - off the plane %.1f cm, turned %.1f deg, %.0f cm from the centre"),
 			*GetNameSafe(Mover->GetOwner()), Height > HeightTolerance ? TEXT("height ") : TEXT(""), Angle > AngleTolerance ? TEXT("angle ") : TEXT(""),

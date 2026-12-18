@@ -51,20 +51,28 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 ## Tuning knobs
 `ClimbEntryContactGap` / `ClimbEntryLeadTime` / `ClimbEntryMaxGap` (when the grab fires), `MinHorizontalDegreesToStartClimbing`, `ClimbHandWindowHalfWidth` + `ClimbHandRowMinCells` (grab/cling) / `ClimbHandRowMinCellsToMove` (traverse), `ClimbHandRowLipSearch`, `MaxWallTiltFromVerticalDegrees` (the body's overhang) / `ClimbSurfaceCeilingDegrees` (per sample), `ClimbFitSkin`, `ClimbWallStandoff` (the body's distance from the wall) + `ClimbCapsuleRadius` / `ClimbCapsuleHalfHeight` / `ClimbCapsuleVerticalOffset` (the climb capsule), `ClimbVisualEaseHalfLife` + `bClimbCameraKeepsWalkingHeight` (the root ease), `bClimbFrameShapeNormals`, the map's extent + `ClimbSurfaceMapMaxTurnPerCell` (a curve vs a corner), `ClimbFrameNormalSmoothingSpeed`, `ClimbMoveLookahead`, the entry (`ClimbEntry*`), `CornerBlockedMaxReach`, `MantleMinLedgeHeightFromFeet` / `MantleMaxLedgeHeightFromFeet` + `MantleLipMarchStep` (when the top-out arms), `MantleMaxWalkableSlopeDegrees` (walkable vs face: the mantle's probes and landing, and the climb's hand-off to walking), per-foot IK search radius + interp/hysteresis, tuck offset. (Hang-blend smoothing lives in the AnimBP now, not a C++ knob.)
 
-## Debug draw legend
+## Debug
 
 **Switches:**
-- `game.climbing.DebugDraw` (on by default): the grab, the entry, the stride check, pins, corners, mantles.
-- `game.climbing.DebugSurfaceMap` (on by default): the surface map, drawn `game.climbing.DebugSurfaceMapLift` (2 cm) off the surface so it doesn't sink in.
-- The Control Rig nodes' `DebugSettings`: in PIE they need `ControlRig.EnableDrawInterfaceInGame 1`.
+One switch per feature, **all off by default**, under one master (`RogueClimbDebug.h`):
+- **`game.climbing.DebugDraw`, the master** (on by default): on leaves each switch below to itself; off turns every climb debug off at once, draws and logs, whatever its own switch says. It never turns one on.
+- `game.climbing.DebugClimbMove`: the sustained climb and its limbs: the grab, the entry, the stride check, the move input, the dead hang, feet and pins, the leash, the idle retreat and the weight shift.
+- `game.climbing.DebugCornerTurn`: the corner probes and their verdicts (with the blocked stride's "turn offered" label), and the turn.
+- `game.climbing.DebugMantle`: the mantle up and down.
+- `game.climbing.DebugGetUp`: lying and the get-up ([Get-up](get-up.md)).
+- `game.climbing.DebugSurfaceMap`: the surface map, drawn 2 cm off the surface (`ClimbSurfaceMapDrawLift`) so it doesn't sink in.
+- `game.climbing.DebugClimbRide`: the points a moving surface carries ([Climbing a moving giant](climb-moving-giant.md), [Rigid movers](climb-rigid-movers.md)).
+- `game.climbing.DebugRollingBall`: the corner probe's rolling balls.
 - `game.climbing.DebugLeash` only logs; it draws nothing.
-- `game.climbing.DebugShake` (off) only logs: one line per tick while climbing, with the body's motion in the climb frame, to find a jitter ([Grab & hold](climb-enter-detection.md#debug)).
+- `game.climbing.DebugShake` only logs: one line per tick while climbing, with the body's motion in the climb frame, to find a jitter ([Grab & hold](climb-enter-detection.md#debug)).
+- The giant's own: `game.climbing.DebugClimbSurface` and `game.climbing.DebugClimbFloor` (levels).
+- Not under the master: the Control Rig nodes' `DebugSettings` (in PIE they need `ControlRig.EnableDrawInterfaceInGame 1`), and the ground's `game.anim.DebugFootIK`, which isn't the climb's.
 
 **Rule of thumb** (a few draws differ; the tables are exact):
 - **Probes:** green = valid · orange = hit something, but it doesn't qualify · red = miss or blocked · silver = a side trace for information.
 - **Limbs and body:** orange = an adjustment in progress, not an error · yellow = the part a limb can't reach · red = a limit the system couldn't satisfy.
 
-### `game.climbing.DebugDraw`
+### `game.climbing.DebugClimbMove`
 
 **Grab, entry and stride** ([Grab & hold](climb-enter-detection.md), [Locomotion](climb-locomotion.md#stride-check))
 | Draw | Colors |
@@ -99,6 +107,8 @@ Logs: `[ClimbSurface] the climb can't hold: …` (why the climb dropped), `[Clim
 | Weight shift centroids | orange dot = holds still bearing weight · white dot = all four holds |
 | Dead hang ([Hang](hang.md#dead-hang-procedural)) | orange line + sphere from the capsule centre = the body offset (the weight shift is off in a full hang) |
 
+### `game.climbing.DebugCornerTurn`
+
 **Corner turns** ([Corner turns](corner-turns.md))
 | Draw | Colors |
 |---|---|
@@ -114,6 +124,8 @@ Logs: `[ClimbSurface] the climb can't hold: …` (why the climb dropped), `[Clim
 | During the turn | strike targets cyan (Mid) / green (End) vs silver = where the unwarped clip would end · capsule target yellow while turning, magenta while holding |
 | Corner frames (3 s, as the turn starts) | orange line = the clip's own corner · white = the real crease · arrows = each face's direction away from the line |
 | Predicted hold (3 s, per plant) | orange line = the clip's hold → its spot on the real face · trace magenta = its face, silver = nothing there |
+
+### `game.climbing.DebugMantle`
 
 **Mantle up** ([Mantle](mantle.md))
 | Draw | Colors |

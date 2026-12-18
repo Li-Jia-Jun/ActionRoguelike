@@ -18,10 +18,7 @@
 #include "MoveLibrary/MovementUtils.h"
 #include "RogueRideAnchor.h"
 #include "AI/Giant/RogueClimbSurfaceComponent.h"
-
-// Defined in RogueCharacterMoverComponent.cpp.
-extern TAutoConsoleVariable<bool> CVarClimbRidesSkin;
-extern TAutoConsoleVariable<bool> CVarClimbingDebugRide;
+#include "RogueClimbDebug.h"
 
 namespace RogueTraversalRide
 {
@@ -65,10 +62,6 @@ void URogueCharacterMoverComponent::AnchorCornerTurn()
 	{
 		Anchor = FClimbRideAnchor();
 	}
-	if (!CVarClimbRidesSkin.GetValueOnGameThread())
-	{
-		return;
-	}
 	const FRogueCornerTurnState& State = CornerTurn;
 
 	// THE START: the climb's body anchor, handed over - the skin under the climb frame, read in this tick's pose (RefreshClimbSkinAnchors
@@ -96,7 +89,7 @@ void URogueCharacterMoverComponent::AnchorCornerTurn()
 		EnsureClimbTicksAfter(Anchor.Ride);
 	}
 
-	if (CVarClimbingDebugRide.GetValueOnGameThread())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugRide))
 	{
 		auto Describe = [](const FClimbRideAnchor& Anchor)
 		{
@@ -111,10 +104,6 @@ void URogueCharacterMoverComponent::AnchorCornerTurn()
 
 void URogueCharacterMoverComponent::AnchorCornerTurnEnd()
 {
-	if (!CVarClimbRidesSkin.GetValueOnGameThread())
-	{
-		return;
-	}
 	// The End pose faces into the new face (CornerFacingQuat: forward = -its normal), the standoff off it: the skin under it.
 	const FTransform& End = CornerTurn.StrikeTarget[1];
 	const FVector Normal = -End.GetRotation().GetForwardVector();
@@ -246,11 +235,6 @@ void URogueCharacterMoverComponent::CarryCornerTurnWithSkin()
 
 void URogueCharacterMoverComponent::HandCornerTurnRideToClimb(bool bOntoNewFace)
 {
-	if (!CVarClimbRidesSkin.GetValueOnGameThread())
-	{
-		return;
-	}
-
 	// The face it ends on rides on as the climb's body, its skin read this tick: the climb's first carry measures from here, so no
 	// tick goes without a ride (the climb then moves its body anchor on to the point under its frame). A face with no skin found
 	// under it rode the start's.
@@ -275,7 +259,7 @@ void URogueCharacterMoverComponent::DrawCornerTurnRide() const
 {
 #if ENABLE_DRAW_DEBUG
 	UWorld* World = GetWorld();
-	if (!CVarClimbingDebugRide.GetValueOnGameThread() || !World)
+	if (!RogueClimbDebug::IsOn(CVarClimbingDebugRide) || !World)
 	{
 		return;
 	}

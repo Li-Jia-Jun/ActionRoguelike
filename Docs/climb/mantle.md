@@ -82,7 +82,7 @@ mantle if   MantleMinLedgeHeightFromFeet ≤ lip rise ≤ MantleMaxLedgeHeightFr
 - **One walkable threshold:** `MantleMaxWalkableSlopeDegrees` (30°) is the probes' face-vs-walkable rule, the landing's and its contact's slope limit, and where the climb's body lies on the ground ([Get up](get-up.md); without a get-up clip, its hand-off to walking). Shared on purpose.
   - A stricter value moves a rounded top's lip higher, since the slope must flatten more before a probe reads walkable.
   - It also makes the climb hold on to flatter slopes.
-- **Readout:** with `game.climbing.DebugDraw` on, a label over the rest capsule names every check that failed. The log line `[MantleProbe] ledge ready: …` / `lip in reach, can't mantle: …` gives the same reasons in full, logged once a verdict has held 0.15 s, so a reading on a threshold doesn't log every tick.
+- **Readout:** with `game.climbing.DebugMantle` on, a label over the rest capsule names every check that failed. The log line `[MantleProbe] ledge ready: …` / `lip in reach, can't mantle: …` gives the same reasons in full, logged once a verdict has held 0.15 s, so a reading on a threshold doesn't log every tick.
 
 ### Precise lip at commit (`ComputePreciseMantleEdge`)
 - The same lip march on `MantleLipLateralSamples` (3) columns across `±MantleLipScanHalfWidth`. Each column is refined with `MantleLipScanIterations` (6) bisections (error `step / 2ⁿ`), and the lips are averaged; a column with no lip is dropped. Run once, at commit.

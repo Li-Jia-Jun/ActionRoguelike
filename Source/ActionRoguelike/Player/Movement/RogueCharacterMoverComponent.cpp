@@ -14,6 +14,7 @@
 #include "RogueGetUpTransition.h"
 #include "RogueSharedGameplayTags.h"
 #include "RogueClimbRollingBall.h"
+#include "RogueClimbDebug.h"
 #include "RogueSurfaceQuery.h"
 #include "RogueGameTypes.h"
 #include "AI/Giant/RogueClimbSurfaceComponent.h"
@@ -47,8 +48,34 @@
 #include "Engine/SkeletalMeshSocket.h"
 #include "Curves/CurveFloat.h"
 
+// THE CLIMB'S DEBUG SWITCHES (RogueClimbDebug.h): one per feature, all off by default, under one master.
 TAutoConsoleVariable<bool> CVarClimbingDebugDrawing(TEXT("game.climbing.DebugDraw"), true,
-	TEXT("Enable climbing mover component debug rendering. (0 = off, 1 = enabled)"),
+	TEXT("THE MASTER over every climb debug switch (game.climbing.DebugClimbMove, DebugCornerTurn, DebugMantle, DebugGetUp, ")
+	TEXT("DebugSurfaceMap, DebugLeash, DebugShake, DebugRollingBall, DebugClimbRide, DebugClimbFloor, DebugClimbSurface): 1 leaves ")
+	TEXT("each to its own switch (all off by default); 0 turns every one off, draws and logs. It never turns one on. ")
+	TEXT("(0 = all off, 1 = each its own)"),
+	ECVF_Cheat);
+
+TAutoConsoleVariable<bool> CVarClimbingDebugClimbMove(TEXT("game.climbing.DebugClimbMove"), false,
+	TEXT("Draw and log the sustained climb and its limbs: the grab (entry), the climb surface's verdicts, the capsule's size, the ")
+	TEXT("stride check, the move input, the dead hang, the hand and foot probes, the limb pins, the reach leash (its drag log: ")
+	TEXT("DebugLeash), the idle retreat's plan, the re-grip swing and the weight shift. (0 = off, 1 = on; under game.climbing.DebugDraw)"),
+	ECVF_Cheat);
+
+TAutoConsoleVariable<bool> CVarClimbingDebugCornerTurn(TEXT("game.climbing.DebugCornerTurn"), false,
+	TEXT("Draw and log the corner turn: the corner probes and their verdicts (offered, blocked), the turn's Mid and End targets ")
+	TEXT("with their unwarped ghosts, the End search at the corner rest, the predicted holds and the contact frame. ")
+	TEXT("(0 = off, 1 = on; under game.climbing.DebugDraw)"),
+	ECVF_Cheat);
+
+TAutoConsoleVariable<bool> CVarClimbingDebugMantle(TEXT("game.climbing.DebugMantle"), false,
+	TEXT("Draw and log the mantle probes: up (the lip march, the landing and its fit) and down (the edge, the hang spot). ")
+	TEXT("(0 = off, 1 = on; under game.climbing.DebugDraw)"),
+	ECVF_Cheat);
+
+TAutoConsoleVariable<bool> CVarClimbingDebugGetUp(TEXT("game.climbing.DebugGetUp"), false,
+	TEXT("Draw and log the get-up: lying on the ground (its slope), the get-up's start, its surface follow and its summary. ")
+	TEXT("(0 = off, 1 = on; under game.climbing.DebugDraw)"),
 	ECVF_Cheat);
 
 TAutoConsoleVariable<bool> CVarClimbingDebugLeash(TEXT("game.climbing.DebugLeash"), false,
@@ -56,7 +83,7 @@ TAutoConsoleVariable<bool> CVarClimbingDebugLeash(TEXT("game.climbing.DebugLeash
 	TEXT("the plane, why, the limit (leash angle or the hold's plant distance), and how much of the drag was vertical. (0 = off, 1 = enabled)"),
 	ECVF_Cheat);
 
-TAutoConsoleVariable<bool> CVarClimbingDebugSurfaceMap(TEXT("game.climbing.DebugSurfaceMap"), true,
+TAutoConsoleVariable<bool> CVarClimbingDebugSurfaceMap(TEXT("game.climbing.DebugSurfaceMap"), false,
 	TEXT("Draw the climb surface map: the surface it found (teal points + wireframe + normals), the gap between the flat wall the ")
 	TEXT("clips are authored on and the real surface (orange = surface behind it, a flat-wall pose floats there; blue = in front, ")
 	TEXT("it would sink in), empty cells (red), and a gap readout. (0 = off, 1 = enabled)"),
@@ -68,23 +95,16 @@ TAutoConsoleVariable<bool> CVarClimbingDebugShake(TEXT("game.climbing.DebugShake
 	TEXT("check and the seed column - to find what jitters. One line per tick: capture a few seconds. (0 = off, 1 = enabled)"),
 	ECVF_Cheat);
 
-TAutoConsoleVariable<float> CVarClimbingDebugSurfaceMapLift(TEXT("game.climbing.DebugSurfaceMapLift"), 2.0f,
-	TEXT("Draw the climb surface map this many cm off the surface: each cell along its own normal, the flat-wall draws (empty ")
-	TEXT("cells, the outline) along the plane normal. A line between two cells is a chord, so on a convex curve or over a bump ")
-	TEXT("it passes inside the wall; the lift keeps it visible. Draw only - the map itself is unchanged. (0 = on the surface)"),
-	ECVF_Cheat);
+// The surface map's debug draws sit this far (cm) off the surface: each cell along its own normal, the flat-wall draws (empty cells,
+// the outline) along the plane normal. A line between two cells is a chord, so on a convex curve or over a bump it passes inside
+// the wall; the lift keeps it visible. Draw only - the map itself is unchanged.
+static constexpr double ClimbSurfaceMapDrawLift = 2.0;
 
 TAutoConsoleVariable<bool> CVarClimbingDebugRollingBall(TEXT("game.climbing.DebugRollingBall"), false,
 	TEXT("Draw the rolling balls the corner probe reads (both sides, every climbing tick) and every 2 s log their cost next to the ")
 	TEXT("surface map's build, plus each side's bends. Draws: cyan = the ball's centre path and the balls after long steps, blue = ")
 	TEXT("balls after short steps (refined near a bend), purple = contacts, orange = a concave bend, magenta = a convex bend. ")
 	TEXT("(0 = off, 1 = on)"),
-	ECVF_Cheat);
-
-TAutoConsoleVariable<bool> CVarClimbRidesSkin(TEXT("game.climbing.ClimbRidesSkin"), true,
-	TEXT("The sustained climb rides a moving skin (a climbable creature): before the climb runs, the body moves with a point of the ")
-	TEXT("skin under it and each held limb with its hold. 0 = off, to compare: the body then only follows the skin by its standoff, ")
-	TEXT("into the wall, and not at all along it. (0 = off, 1 = on)"),
 	ECVF_Cheat);
 
 TAutoConsoleVariable<bool> CVarClimbingDebugRide(TEXT("game.climbing.DebugClimbRide"), false,
@@ -533,7 +553,7 @@ void URogueCharacterMoverComponent::HandlePreSimulationTick(const FMoverTimeStep
 	RefreshFootProbes();   // per-foot foothold probes + the both-feet gross-hang flag (self-gates on IsClimbing)
 	RefreshLimbPins();     // per-limb world-locked plant/grip pins for the Control Rig (predictive climb, reactive corner)
 	RefreshCornerProbes(InputCmd); // inner/outer corner detection on the side the stick heads + Mid (self-gates on IsClimbing)
-	if (CVarClimbingDebugShake.GetValueOnGameThread())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugShake))
 	{
 		LogClimbShake(InputCmd); // the body's per-tick motion in the climb frame (game.climbing.DebugShake)
 	}
@@ -840,7 +860,7 @@ void URogueCharacterMoverComponent::RefreshClimbCapsuleSize()
 		{
 			Apply(PushedOut);
 			bDone = true;
-			if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+			if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove))
 			{
 				const FVector Push = PushedOut - MeshStill;
 				UE_LOG(LogTemp, Log, TEXT("[ClimbCapsule] out of the climb: the walking capsule overlapped where the mesh stands - pushed out %.1f cm (up %+.1f), eased"),
@@ -859,7 +879,7 @@ void URogueCharacterMoverComponent::RefreshClimbCapsuleSize()
 	else if (!bClimbCapsuleRestoreBlocked)
 	{
 		bClimbCapsuleRestoreBlocked = true;
-		if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+		if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove))
 		{
 			UE_LOG(LogTemp, Log, TEXT("%s"), bClimbSize
 				? TEXT("[ClimbCapsule] in the climb, but the capsule doesn't fit at its vertical offset here yet - shrunk in place, offset once it fits")
@@ -1046,12 +1066,12 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin()
 	// afresh.
 	USceneComponent* Updated = GetUpdatedComponent();
 	ClimbRideSpinSpeed = 0.0f;
-	if (Updated && IsCornerTurning() && CVarClimbRidesSkin.GetValueOnGameThread())
+	if (Updated && IsCornerTurning())
 	{
 		CarryCornerTurnWithSkin();
 		return;
 	}
-	if (!Updated || !IsClimbing() || !CVarClimbRidesSkin.GetValueOnGameThread())
+	if (!Updated || !IsClimbing())
 	{
 		ResetClimbSkinAnchors();
 		return;
@@ -1258,10 +1278,9 @@ void URogueCharacterMoverComponent::RefreshClimbUp(const FMoverInputCmdContext& 
 		return;
 	}
 	const FVector Gravity = GetUpDirection();
-	// The climb starts from gravity's up (the grab, a traversal's hand-back are upright), and so does its reference. With the ride off
-	// there's no skin roll to keep, and with the body kept world-vertical (bAlignToClimbSurface off) none to show: gravity's every tick,
-	// as before the climber had its own.
-	if (!bClimbUpValid || !CVarClimbRidesSkin.GetValueOnGameThread() || !bAlignToClimbSurface)
+	// The climb starts from gravity's up (the grab, a traversal's hand-back are upright), and so does its reference. With the body
+	// kept world-vertical (bAlignToClimbSurface off) there's no roll to show: gravity's every tick, as before the climber had its own.
+	if (!bClimbUpValid || !bAlignToClimbSurface)
 	{
 		if (!bClimbUpValid)
 		{
@@ -1293,7 +1312,7 @@ void URogueCharacterMoverComponent::RefreshClimbUp(const FMoverInputCmdContext& 
 			{
 				ClimbReferenceUp = ClimbUp;
 			}
-			if (CVarClimbingDebugRide.GetValueOnGameThread())
+			if (RogueClimbDebug::IsOn(CVarClimbingDebugRide))
 			{
 				UE_LOG(LogTemp, Log, TEXT("[ClimbRide] the climber's up: %s (the mover spins %.0f deg/s, the settle turns %.0f)"),
 					bClimbUpOnMoverFrame ? TEXT("the mover's frame - it rides the spin as its world") : TEXT("gravity's again, eased back in"),
@@ -1367,7 +1386,7 @@ void URogueCharacterMoverComponent::RefreshClimbUp(const FMoverInputCmdContext& 
 
 #if ENABLE_DRAW_DEBUG
 	UWorld* World = GetWorld();
-	if (CVarClimbingDebugRide.GetValueOnGameThread() && World && (FMath::Abs(ClimbUpRollDegrees) > 0.5f || FMath::Abs(ClimbUpGravityRollDegrees) > 0.5f))
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugRide) && World && (FMath::Abs(ClimbUpRollDegrees) > 0.5f || FMath::Abs(ClimbUpGravityRollDegrees) > 0.5f))
 	{
 		// From the frame's point: MAGENTA = the climber's up, GREY = gravity's up on the wall, CYAN = the mover's up while the climber
 		// rides a fast spin as its world; the roll from the reference.
@@ -1392,14 +1411,14 @@ void URogueCharacterMoverComponent::RefreshClimbSkinAnchors()
 	SCOPE_CYCLE_COUNTER(STAT_ClimbRideSkin);
 
 	const USceneComponent* Updated = GetUpdatedComponent();
-	if (Updated && IsCornerTurning() && CVarClimbRidesSkin.GetValueOnGameThread())
+	if (Updated && IsCornerTurning())
 	{
 		// The turn's spots stay on the skin points they were taken at (AnchorCornerTurn); its limbs anchor at each new hold, as here.
 		RefreshClimbLimbAnchors();
 		DrawCornerTurnRide();
 		return;
 	}
-	if (!Updated || !IsClimbing() || !CVarClimbRidesSkin.GetValueOnGameThread())
+	if (!Updated || !IsClimbing())
 	{
 		return; // CarryClimbWithSkin dropped the anchors
 	}
@@ -1428,7 +1447,7 @@ void URogueCharacterMoverComponent::RefreshClimbSkinAnchors()
 
 #if ENABLE_DRAW_DEBUG
 	UWorld* World = GetWorld();
-	if (CVarClimbingDebugRide.GetValueOnGameThread() && World)
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugRide) && World)
 	{
 		// MAGENTA = a point of a skin the climb rides (the body's: bigger, a line to the capsule, the skin's speed at the capsule
 		// from this tick's carry); GREY = a hold on static ground.
@@ -1540,7 +1559,7 @@ bool URogueCharacterMoverComponent::AdvanceRideAnchor(FRogueRideAnchor& Anchor, 
 		const double Turned = FMath::RadiansToDegrees(OutMotion.Rotation.GetAngle());
 		if (Moved > static_cast<double>(RideMaxSpeed) * Dt || Turned > static_cast<double>(RideMaxTurnSpeed) * Dt)
 		{
-			if (CVarClimbingDebugRide.GetValueOnGameThread())
+			if (RogueClimbDebug::IsOn(CVarClimbingDebugRide))
 			{
 				const USceneComponent* Ridden = Anchor.GetRiddenComponent();
 				UE_LOG(LogTemp, Log, TEXT("[ClimbRide] %s: %s jumped %.0f cm / %.0f deg in %.3f s (past RideMaxSpeed / RideMaxTurnSpeed) - let go of it"),
@@ -2027,7 +2046,7 @@ FVector URogueCharacterMoverComponent::ResolveClimbMoveInput(const FVector& RawI
 		return RawInput;
 	}
 
-	const bool bDebugLog = CVarClimbingDebugDrawing.GetValueOnGameThread();
+	const bool bDebugLog = RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove);
 	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 
 	// Commanding a stride: pass it through and remember it - unless it turns to ANOTHER of the 8 directions, which only counts
@@ -2316,7 +2335,7 @@ FClimbFootProbeResult URogueCharacterMoverComponent::ProbeFoot(const FVector& Fo
 	}
 
 #if ENABLE_DRAW_DEBUG
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove))
 	{
 		const FColor C = Result.bHanging ? FColor::Red : FColor::Green;
 		const FVector Marker = Result.bHasTarget ? Result.TargetLocation : End;
@@ -2361,7 +2380,7 @@ FClimbHandGrip URogueCharacterMoverComponent::ProbeContactToward(const FVector& 
 	}
 
 #if ENABLE_DRAW_DEBUG
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove))
 	{
 		const FColor C = Grip.bFound ? FColor::Magenta : FColor::Silver;
 		const FVector Marker = Grip.bFound ? Grip.Location : End;
@@ -2555,7 +2574,7 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		if (!bIdle && DominantClip && LastDominantClimbClip.IsValid() && LastDominantClimbClip.Get() != DominantClip)
 		{
 			ClimbClipSwitchMs = LastPreSimTimeMs;
-			if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+			if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove))
 			{
 				UE_LOG(LogTemp, Log, TEXT("[ClimbIK] blendspace clip switch: %s -> %s (limbs blend over %.2fs, from the blendspace)"),
 					*LastDominantClimbClip->GetName(), *DominantClip->GetName(), GetClimbClipSwitchBlendTime());
@@ -2673,7 +2692,7 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 			// WHITE = what the rig is actually given (after the spring, a swing and the reach cap), sized by the IK weight, with
 			// a line to the pin while they differ. The cyan/green sphere is the LOGICAL pin: the limb trails it while the weight
 			// fades in, the spring eases, a swing is in flight, or the cap holds it short.
-			if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld() && Pin->Weight > KINDA_SMALL_NUMBER)
+			if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove) && GetWorld() && Pin->Weight > KINDA_SMALL_NUMBER)
 			{
 				DrawDebugSphere(GetWorld(), ShownWorld, 1.5f + 3.5f * Pin->Weight, 6, FColor::White, false, -1.0f, 0, 0.5f);
 				if (FVector::DistSquared(ShownWorld, RawWorld) > 1.0f)
@@ -2802,7 +2821,7 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 			const TCHAR* RebuildReason = bMapWasHeld ? GetClimbMapRebuildReason(InputCmd, Center) : RogueClimbRide::MapRebuildMoving;
 			if (RebuildReason)
 			{
-				if (bMapWasHeld && RebuildReason != RogueClimbRide::MapRebuildMoving && CVarClimbingDebugRide.GetValueOnGameThread())
+				if (bMapWasHeld && RebuildReason != RogueClimbRide::MapRebuildMoving && RogueClimbDebug::IsOn(CVarClimbingDebugRide))
 				{
 					UE_LOG(LogTemp, Log, TEXT("[ClimbMap] built again at rest: %s"), RebuildReason);
 				}
@@ -2843,7 +2862,7 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 				bCanMoveOnWall = bCanClimb && Holds >= FMath::Max(ClimbHandRowMinCellsToMove, ClimbHandRowMinCells);
 			}
 		}
-		if (!bCanClimb && CVarClimbingDebugDrawing.GetValueOnGameThread())
+		if (!bCanClimb && RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove))
 		{
 			const double UpDot = bClimbFrameValid ? FVector::DotProduct(ClimbFrameNormal, GetUpDirection()) : 0.0;
 			UE_LOG(LogTemp, Log, TEXT("[ClimbSurface] the climb can't hold: %s"),
@@ -2883,7 +2902,7 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 			FVector HoldNormal = FVector::ZeroVector;
 			const int32 Holds = ClimbSurfaceMap.CountHandRowCells(ClimbHandWindowHalfWidth, &HoldPoint, &HoldNormal);
 #if ENABLE_DRAW_DEBUG
-			if (ClimbSurfaceMap.StartCell == INDEX_NONE && CVarClimbingDebugSurfaceMap.GetValueOnGameThread())
+			if (ClimbSurfaceMap.StartCell == INDEX_NONE && RogueClimbDebug::IsOn(CVarClimbingDebugSurfaceMap))
 			{
 				// The probe found nothing (the map isn't drawn then): its body-column trace, so a miss is visible.
 				const FVector ProbeStart = Center + Up * ProbeHandHeight;
@@ -2935,7 +2954,7 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 						+ FaceUp * (GetClimbCapsuleOffset() - ClimbCapsuleShift);
 					bCanClimb = bTriggered && DoesClimbCapsuleFit(Pose, N);
 #if ENABLE_DRAW_DEBUG
-					if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+					if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove))
 					{
 						// The predicted capsule: gray = waiting for the body (fit not tested yet), green = the grab fires, red =
 						// arrived but it doesn't fit. The gap: the capsule's nearest point to the frame's surface, labelled with
@@ -3387,7 +3406,7 @@ void URogueCharacterMoverComponent::DrawClimbSurfaceMapDebug(bool bSeedRowsFromI
 {
 #if ENABLE_DRAW_DEBUG
 	UWorld* World = GetWorld();
-	if (!World || !ClimbSurfaceMap.bValid || !CVarClimbingDebugSurfaceMap.GetValueOnGameThread())
+	if (!World || !ClimbSurfaceMap.bValid || !RogueClimbDebug::IsOn(CVarClimbingDebugSurfaceMap))
 	{
 		return;
 	}
@@ -3399,10 +3418,10 @@ void URogueCharacterMoverComponent::DrawClimbSurfaceMapDebug(bool bSeedRowsFromI
 	const FColor InFrontColor(60, 140, 255);   // blue: it sits in front - a flat-wall pose would sink in
 	const FColor PlaneColor(150, 150, 150);
 	const bool bSeedRows = ClimbSurfaceMap.HandRow != INDEX_NONE;
-	// Draw LIFTED off the surface (game.climbing.DebugSurfaceMapLift): a cell point sits exactly on the wall, and the
+	// Draw LIFTED off the surface (ClimbSurfaceMapDrawLift, 2 cm): a cell point sits exactly on the wall, and the
 	// wireframe line between two cells is a chord that passes inside a convex curve (by spacing^2 / 8R) or through a bump
 	// between them. Cells lift along their own normal; flat-wall draws along the plane normal. The gaps are measured unlifted.
-	const double Lift = FMath::Max(0.0f, CVarClimbingDebugSurfaceMapLift.GetValueOnGameThread());
+	const double Lift = ClimbSurfaceMapDrawLift;
 	const FVector PlaneLift = ClimbSurfaceMap.Normal * Lift;
 	auto LiftedCellPoint = [this, Lift](int32 Column, int32 Row)
 	{
@@ -3589,8 +3608,8 @@ bool URogueCharacterMoverComponent::SampleClimbStrip(const FVector2D& Offset, FV
 #if ENABLE_DRAW_DEBUG
 	// White dots = the strip's samples (bigger = more coverage) - for the body's own strip only.
 	UWorld* World = GetWorld();
-	const bool bDraw = Offset.IsNearlyZero() && World && CVarClimbingDebugSurfaceMap.GetValueOnGameThread();
-	const double Lift = FMath::Max(0.0f, CVarClimbingDebugSurfaceMapLift.GetValueOnGameThread());
+	const bool bDraw = Offset.IsNearlyZero() && World && RogueClimbDebug::IsOn(CVarClimbingDebugSurfaceMap);
+	const double Lift = ClimbSurfaceMapDrawLift;
 #endif
 	FVector NormalSum = FVector::ZeroVector;
 	FVector PointSum = FVector::ZeroVector;
@@ -3764,13 +3783,13 @@ bool URogueCharacterMoverComponent::RefreshClimbFrame()
 		GetClimbWallUp(FrameNormal));
 
 #if ENABLE_DRAW_DEBUG
-	if (CVarClimbingDebugSurfaceMap.GetValueOnGameThread() && GetWorld())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugSurfaceMap) && GetWorld())
 	{
 		// The frame arrow from its point: white = the surface under the body, orange = the strip's surface (nothing under the
 		// body), red = a lean the body can't climb at (walkable, or overhanging past MaxWallTiltFromVerticalDegrees). The label
 		// gives the lean from vertical: + a slab (facing up), - an overhang (facing down).
 		UWorld* World = GetWorld();
-		const double Lift = FMath::Max(0.0f, CVarClimbingDebugSurfaceMapLift.GetValueOnGameThread());
+		const double Lift = ClimbSurfaceMapDrawLift;
 		const bool bLeanOk = IsClimbableLean(FrameNormal);
 		const FColor FrameColor = !bLeanOk ? FColor::Red : (bClimbFramePointUnderBody ? FColor::White : FColor::Orange);
 		const FVector ArrowStart = FramePoint + FrameNormal * Lift;
@@ -3849,10 +3868,10 @@ bool URogueCharacterMoverComponent::GetClimbMoveBasis(const FVector2D& StickUpRi
 #if ENABLE_DRAW_DEBUG
 	// Light yellow: where the move direction was read (a dot on the surface ahead) and the direction the body moves along, from
 	// the frame's point (a lone dot = no stick).
-	if (CVarClimbingDebugSurfaceMap.GetValueOnGameThread() && GetWorld())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugSurfaceMap) && GetWorld())
 	{
 		const FColor MoveColor(255, 230, 120);
-		const double Lift = FMath::Max(0.0f, CVarClimbingDebugSurfaceMapLift.GetValueOnGameThread());
+		const double Lift = ClimbSurfaceMapDrawLift;
 		DrawDebugPoint(GetWorld(), AheadPoint + MoveNormal * Lift, 8.0f, MoveColor, false, -1.0f, 0);
 		const FVector Move = SurfaceUp * StickUpRight.X + SurfaceRight * StickUpRight.Y;
 		if (!Move.IsNearlyZero())
@@ -3965,7 +3984,7 @@ void URogueCharacterMoverComponent::RefreshClimbEntry()
 	{
 		bClimbPinsArmed = true;
 		bClimbEntryArrived = true;
-		if (bTimedOut && CVarClimbingDebugDrawing.GetValueOnGameThread())
+		if (bTimedOut && RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove))
 		{
 			UE_LOG(LogTemp, Log, TEXT("[ClimbEntry] timed out after %.2f s (%.0f cm short of the standoff, pose %s) - the limb IK arms anyway"),
 				Elapsed, FMath::Max(ToGo, 0.0), bPoseReady ? TEXT("ready") : TEXT("not ready"));
@@ -3979,7 +3998,7 @@ void URogueCharacterMoverComponent::RefreshClimbEntry()
 	}
 
 #if ENABLE_DRAW_DEBUG
-	if (bClimbEntryActive && Updated && CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
+	if (bClimbEntryActive && Updated && RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove) && GetWorld())
 	{
 		const FString Pose = (PoseWeight >= 0.0f)
 			? FString::Printf(TEXT("%s %.2f / %.2f"), *ClimbEntryPoseCurveName.ToString(), PoseWeight, ClimbEntryIKPoseWeight)
@@ -4064,7 +4083,7 @@ void URogueCharacterMoverComponent::RefreshClimbStrideCheck(const FMoverInputCmd
 		ClimbStrideCheckDirection = Direction;
 		ClimbStrideCheckClip = Clip;
 		ClimbStrideCheckLocation = Location;
-		if (CVarClimbingDebugDrawing.GetValueOnGameThread() && bClimbMoveBlocked != bWasBlocked)
+		if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove) && bClimbMoveBlocked != bWasBlocked)
 		{
 			const FClimbStrideCheckDebug& Verdict = ClimbStrideCheckDebug;
 			UE_LOG(LogTemp, Log, TEXT("[ClimbStride] direction %d%s %s%s%s%s%s%s"), Direction,
@@ -4090,7 +4109,7 @@ void URogueCharacterMoverComponent::RefreshClimbStrideCheck(const FMoverInputCmd
 	// The stride's destination, every tick while the stick is held (game.climbing.DebugDraw): the capsule there (green = clear,
 	// red = it doesn't fit, orange = it fits but the lean / turn / holds fail) and each hand's predicted hold (green = surface
 	// there, red = none).
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld() && ClimbStrideCheckDebug.bHasPose)
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove) && GetWorld() && ClimbStrideCheckDebug.bHasPose)
 	{
 		const FClimbStrideCheckDebug& Verdict = ClimbStrideCheckDebug;
 		float CapR = 0.0f;
@@ -4358,7 +4377,7 @@ void URogueCharacterMoverComponent::ResolveLimbPin(FClimbLimbPin& Pin, FName Sta
 	Pin.Weight = Pin.bPinned ? Alpha : 0.0f;
 
 #if ENABLE_DRAW_DEBUG
-	if (Pin.bPinned && CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
+	if (Pin.bPinned && RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove) && GetWorld())
 	{
 		// GREEN = the pin HELD this tick (world-locked, correct); RED = it (re)acquired this tick.
 		const FColor PinColor = (bWasPinned && Pin.bPinned) ? FColor::Green : FColor::Red;
@@ -4443,7 +4462,7 @@ FRogueCornerTurnState::FPredictedHold URogueCharacterMoverComponent::PredictCorn
 			TraceResult = FString::Printf(TEXT("REJECTED (n.own %.2f, n.other %.2f)"), OwnDot, OtherDot);
 		}
 	}
-	if (bReport && CVarClimbingDebugDrawing.GetValueOnGameThread())
+	if (bReport && RogueClimbDebug::IsOn(CVarClimbingDebugCornerTurn))
 	{
 		// Where the clip holds relative to its own corner, and where that lands on the real one.
 		UE_LOG(LogTemp, Log, TEXT("[CornerTurn] %s plant %.2fs: clip hold off face1 %+.0f / face2 %+.0f cm -> face %d, u %.0f v %+.0f h %+.0f -> trace: %s"),
@@ -4452,7 +4471,7 @@ FRogueCornerTurnState::FPredictedHold URogueCharacterMoverComponent::PredictCorn
 	}
 
 #if ENABLE_DRAW_DEBUG
-	if (bReport && CVarClimbingDebugDrawing.GetValueOnGameThread())
+	if (bReport && RogueClimbDebug::IsOn(CVarClimbingDebugCornerTurn))
 	{
 		// Resolved once per plant, so kept 3 s: ORANGE = the clip's hold -> its spot on the real face's plane; the trace into
 		// that face, MAGENTA = it found its face, SILVER = nothing of that face there.
@@ -4555,7 +4574,7 @@ void URogueCharacterMoverComponent::ResolveCornerPinPredicted(FClimbLimbPin& Pin
 				Pin.bHasLastPin = true;
 				Pin.LastPinLocation = Pin.Location;
 				Pin.LastPinNormal = Pin.Normal;
-				if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+				if (RogueClimbDebug::IsOn(CVarClimbingDebugCornerTurn))
 				{
 					UE_LOG(LogTemp, Log, TEXT("[CornerTurn] limb %d locks on face %d at %.2fs"), Limb, Hold.Face + 1, Playhead);
 				}
@@ -4563,7 +4582,7 @@ void URogueCharacterMoverComponent::ResolveCornerPinPredicted(FClimbLimbPin& Pin
 		}
 		else
 		{
-			if (bNewHold && CVarClimbingDebugDrawing.GetValueOnGameThread())
+			if (bNewHold && RogueClimbDebug::IsOn(CVarClimbingDebugCornerTurn))
 			{
 				UE_LOG(LogTemp, Log, TEXT("[CornerTurn] limb %d: no hold on face %d at %.2fs - %s"), Limb, Hold.Face + 1, Playhead,
 					(bIsArm && Pin.bHasLastPin) ? TEXT("back toward its last grip") : TEXT("unpinned"));
@@ -4592,7 +4611,7 @@ void URogueCharacterMoverComponent::ResolveCornerPinPredicted(FClimbLimbPin& Pin
 	Pin.Weight = (WeightSpeed > 0.0f && Dt > 0.0f) ? FMath::FInterpTo(Pin.Weight, W, Dt, WeightSpeed) : W;
 
 #if ENABLE_DRAW_DEBUG
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugCornerTurn) && GetWorld())
 	{
 		// CYAN = approaching its predicted hold, GREEN = locked/held - as in the climb.
 		DrawDebugSphere(GetWorld(), Pin.Location, 6.0f, 10, Pin.bPinned ? FColor::Green : FColor::Cyan, false, -1.0f, 0, 0.75f);
@@ -4751,7 +4770,7 @@ void URogueCharacterMoverComponent::ResolveLimbPinPredictive(FClimbLimbPin& Pin,
 			Pin.Location = Pin.LastPinLocation;
 			Pin.Normal = Pin.LastPinNormal;
 			Pin.LeashPlantDistance = -1.0f; // the leash measures the hold again
-			if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+			if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove))
 			{
 				UE_LOG(LogTemp, Log, TEXT("[ClimbDeadHang] %s was mid-swing - back to its last grip"),
 					Limb == RogueClimbLimb::LeftHand ? TEXT("LH") : TEXT("RH"));
@@ -4763,7 +4782,7 @@ void URogueCharacterMoverComponent::ResolveLimbPinPredictive(FClimbLimbPin& Pin,
 			: 1.0f;
 #if ENABLE_DRAW_DEBUG
 		// GREEN = held, as everywhere else in the climb.
-		if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
+		if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove) && GetWorld())
 		{
 			DrawDebugSphere(GetWorld(), Pin.Location, 6.0f, 10, FColor::Green, false, -1.0f, 0, 0.75f);
 		}
@@ -4887,7 +4906,7 @@ void URogueCharacterMoverComponent::ResolveLimbPinPredictive(FClimbLimbPin& Pin,
 		: W;
 
 #if ENABLE_DRAW_DEBUG
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove) && GetWorld())
 	{
 		// CYAN = approaching (target re-resolving toward the plant); GREEN = locked/held.
 		const FColor PinColor = Pin.bPinned ? FColor::Green : FColor::Cyan;
@@ -4937,7 +4956,7 @@ FClimbHandGrip URogueCharacterMoverComponent::ResolvePlantTarget(const FRogueCli
 
 #if ENABLE_DRAW_DEBUG
 	// PURPLE = the surface-map warp of this hold: the clip's flat-wall spot -> where it was moved before the trace.
-	if (CVarClimbingDebugSurfaceMap.GetValueOnGameThread() && GetWorld() && !Anchor.Equals(FlatAnchor, 0.5))
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugSurfaceMap) && GetWorld() && !Anchor.Equals(FlatAnchor, 0.5))
 	{
 		DrawDebugLine(GetWorld(), FlatAnchor, Anchor, FColor(170, 80, 255), false, -1.0f, 0, 1.0f);
 		DrawDebugPoint(GetWorld(), FlatAnchor, 5.0f, FColor(170, 80, 255), false, -1.0f, 0);
@@ -5165,7 +5184,7 @@ void URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalM
 #if ENABLE_DRAW_DEBUG
 				// The leash, taut (limb root -> the dragged target) while it drags the limb: MAGENTA = along the clip's line,
 				// ORANGE = to the nearest spot in reach. CYAN = the clip's line at the pin.
-				if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
+				if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove) && GetWorld())
 				{
 					DrawDebugLine(GetWorld(), Root, Target + Delta, bAlongClip ? FColor::Magenta : FColor::Orange, false, -1.0f, 0, 1.0f);
 					const FVector ClipOnFace = FVector::VectorPlaneProject(ClipLine, N).GetSafeNormal();
@@ -5175,7 +5194,7 @@ void URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalM
 					}
 				}
 #endif
-				if (CVarClimbingDebugLeash.GetValueOnGameThread())
+				if (RogueClimbDebug::IsOn(CVarClimbingDebugLeash))
 				{
 					const FVector Up = GetUpDirection();
 					const FVector2D Intent = ComputeRoundClimbWallIntent(*this).GetSafeNormal(); // X = up, Y = right
@@ -5204,7 +5223,7 @@ void URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalM
 		{
 			BeginRegripSwing(Pin);
 			DropLimbFromRetreatPlan(Limb);
-			if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+			if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove))
 			{
 				UE_LOG(LogTemp, Log, TEXT("[ClimbReach] %s can't stay on its face within reach (%.0f%% of its reach) - re-grips"),
 					LimbNames[Limb], FVector::Dist(Root, Target) / Reach * 100.0);
@@ -5218,7 +5237,7 @@ void URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalM
 		}
 #if ENABLE_DRAW_DEBUG
 		// RED = a pinned limb the leash couldn't keep in reach (2 s for a climb re-grip; per tick while a corner pin holds).
-		if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
+		if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove) && GetWorld())
 		{
 			DrawDebugLine(GetWorld(), Root, Target, FColor::Red, false, bPredictive ? 2.0f : -1.0f, 0, 1.5f);
 		}
@@ -5270,7 +5289,7 @@ void URogueCharacterMoverComponent::RegripLockedLimbsOnClipSwitch(const UAnimSeq
 
 		BeginRegripSwing(GetLimbPin(Limb));
 		Pin.bClipSwitchRegripped = true;
-		if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+		if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove))
 		{
 			UE_LOG(LogTemp, Log, TEXT("[ClimbIK] %s re-grips onto %s's plant (%.0fcm away)"), LimbNames[Limb], *Clip->GetName(), Distance);
 		}
@@ -5321,7 +5340,7 @@ FVector URogueCharacterMoverComponent::CapToLimbReach(const USkeletalMeshCompone
 
 #if ENABLE_DRAW_DEBUG
 	// YELLOW = the part of the target the limb can't reach (shown point -> real target).
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove) && GetWorld())
 	{
 		DrawDebugLine(GetWorld(), Shown, Target, FColor::Yellow, false, -1.0f, 0, 1.0f);
 	}
@@ -5636,7 +5655,7 @@ void URogueCharacterMoverComponent::RefreshDeadHang(const USkeletalMeshComponent
 	}
 	DeadHangDropWorld = DeadHangOffsetWorld * DeadHangAlpha;
 
-	if (bActive != bDeadHangWasActive && CVarClimbingDebugDrawing.GetValueOnGameThread())
+	if (bActive != bDeadHangWasActive && RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove))
 	{
 		if (bActive)
 		{
@@ -5652,7 +5671,7 @@ void URogueCharacterMoverComponent::RefreshDeadHang(const USkeletalMeshComponent
 #if ENABLE_DRAW_DEBUG
 	// The body's offset, from the capsule centre (orange, like the weight shift - an adjustment in progress; the weight shift
 	// is off in a full hang, so the two never overlap).
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld() && GetUpdatedComponent() && !DeadHangDropWorld.IsNearlyZero(0.1))
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove) && GetWorld() && GetUpdatedComponent() && !DeadHangDropWorld.IsNearlyZero(0.1))
 	{
 		const FVector Center = GetUpdatedComponent()->GetComponentLocation();
 		DrawDebugLine(GetWorld(), Center, Center + DeadHangDropWorld, FColor::Orange, false, -1.0f, 0, 1.0f);
@@ -5875,7 +5894,7 @@ void URogueCharacterMoverComponent::RefreshCornerProbes(const FMoverInputCmdCont
 		Corner = ProbeCorner(Side, Row, Reading, /*bArmLimited*/ !bBlockedThisSide);
 
 		// The verdict, logged when it changes (game.climbing.DebugDraw): why this side's corner is or isn't offered.
-		if (Corner.VerdictCode != LastCornerVerdictCode[SideIndex] && CVarClimbingDebugDrawing.GetValueOnGameThread())
+		if (Corner.VerdictCode != LastCornerVerdictCode[SideIndex] && RogueClimbDebug::IsOn(CVarClimbingDebugCornerTurn))
 		{
 			const FString What = (Corner.Type != ERogueClimbCornerType::None)
 				? FString::Printf(TEXT("%s %.0f deg, the bend starts %.0f cm away%s - "), Corner.Type == ERogueClimbCornerType::Inner ? TEXT("INNER") : TEXT("OUTER"),
@@ -5885,7 +5904,7 @@ void URogueCharacterMoverComponent::RefreshCornerProbes(const FMoverInputCmdCont
 		}
 		LastCornerVerdictCode[SideIndex] = Corner.VerdictCode;
 #if ENABLE_DRAW_DEBUG
-		if (bBlockedThisSide && CVarClimbingDebugDrawing.GetValueOnGameThread())
+		if (bBlockedThisSide && RogueClimbDebug::IsOn(CVarClimbingDebugCornerTurn))
 		{
 			const FVector N = ClimbDominantSurfaceNormalCache.GetSafeNormal();
 			const FVector WallRight = FVector::CrossProduct(N, FVector::VectorPlaneProject(GetUpDirection(), N).GetSafeNormal());
@@ -5896,7 +5915,7 @@ void URogueCharacterMoverComponent::RefreshCornerProbes(const FMoverInputCmdCont
 #endif
 	}
 
-	if (CVarClimbingDebugRollingBall.GetValueOnGameThread())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugRollingBall))
 	{
 		DrawClimbRollingBallDebug(BallMs, ClimbBallRows[0].Sweeps + ClimbBallRows[1].Sweeps);
 	}
@@ -6229,7 +6248,7 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, c
 	}
 
 #if ENABLE_DRAW_DEBUG
-	const bool bDebug = CVarClimbingDebugDrawing.GetValueOnGameThread();
+	const bool bDebug = RogueClimbDebug::IsOn(CVarClimbingDebugCornerTurn);
 #endif
 
 	float CapR = 0.0f;
@@ -6407,7 +6426,7 @@ bool URogueCharacterMoverComponent::FindCornerTurnEnd(FTransform& OutEnd, uint8&
 		return false;
 	}
 #if ENABLE_DRAW_DEBUG
-	const bool bDebug = CVarClimbingDebugDrawing.GetValueOnGameThread();
+	const bool bDebug = RogueClimbDebug::IsOn(CVarClimbingDebugCornerTurn);
 #endif
 	const bool bInner = (State.Type == ERogueClimbCornerType::Inner);
 	// Built in the turn's own up, not gravity's: a mover that rolled the climber at the corner rest rolled the corner with it, and
@@ -6449,7 +6468,7 @@ bool URogueCharacterMoverComponent::FindCornerTurnEnd(FTransform& OutEnd, uint8&
 	Row.Extend(FMath::Max(EndOffset - StartAlong, 0.0) + BallSettings.Radius + FMath::Max(static_cast<double>(ClimbBallStep), 1.0), SweepBall);
 	const TArray<FClimbRollingBallSample>& Samples = Row.Samples;
 #if ENABLE_DRAW_DEBUG
-	if (CVarClimbingDebugRollingBall.GetValueOnGameThread())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugRollingBall))
 	{
 		for (int32 Index = 1; Index < Samples.Num(); ++Index)
 		{
@@ -6777,7 +6796,7 @@ void URogueCharacterMoverComponent::SetupCornerTurnContactFrame(const FClimbCorn
 	State.bContactFrameValid = true;
 
 #if ENABLE_DRAW_DEBUG
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread() && GetWorld())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugCornerTurn) && GetWorld())
 	{
 		// The two corners for 3 s: ORANGE = the clip's own (played from here), WHITE = the real crease; each face's away direction.
 		const float LiveTurn = static_cast<float>(FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(LiveN0, LiveN1), -1.0, 1.0))));
@@ -6916,7 +6935,7 @@ ERogueCornerTurnStep URogueCharacterMoverComponent::AdvanceCornerTurn(float Stic
 			Time = Rest1;
 			bEndBlocked = true;
 		}
-		if (Code != State.EndVerdictCode && CVarClimbingDebugDrawing.GetValueOnGameThread())
+		if (Code != State.EndVerdictCode && RogueClimbDebug::IsOn(CVarClimbingDebugCornerTurn))
 		{
 			UE_LOG(LogTemp, Log, TEXT("[CornerTurn] at the corner: %s%s"), *Verdict, bEndBlocked ? TEXT(" - holding at the corner (pull back to return)") : TEXT(""));
 		}
@@ -6931,7 +6950,7 @@ ERogueCornerTurnStep URogueCharacterMoverComponent::AdvanceCornerTurn(float Stic
 	OutCapsuleTarget = EvaluateCornerTurnStrike(Strike, Time);
 
 #if ENABLE_DRAW_DEBUG
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugCornerTurn))
 	{
 		float CapR = 0.0f;
 		float CapHH = 0.0f;
@@ -7108,7 +7127,7 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 	// march's probes, one standoff off the face at any tilt (world-down would put them on or behind a ~40 deg slab).
 	// The mesh's feet hang the walking half height plus the climb capsule's offset (GetClimbCapsuleShift) below its centre.
 	const FVector Feet = Updated->GetComponentLocation() - WallUp * (CapHH + ClimbCapsuleShift) + UpBias;
-	const bool bDebug = CVarClimbingDebugDrawing.GetValueOnGameThread() != 0;
+	const bool bDebug = RogueClimbDebug::IsOn(CVarClimbingDebugMantle);
 
 	// (a) The LIP (FindMantleLip): march probes up the wall through the band; the lip is where they stop reading the face - a
 	// sharp edge (they miss) or where a rounded top turns walkable (they hit a walkable slope). The gate is the lip's height
@@ -7434,7 +7453,7 @@ bool URogueCharacterMoverComponent::ComputePreciseMantleEdge(FTransform& OutEdge
 	OutEdge = FTransform(LandingRot.Quaternion(), LipPoint + WallUp * MantleEdgeUp - IntoWall * MantleEdgeBackward);
 
 #if ENABLE_DRAW_DEBUG
-	if (CVarClimbingDebugDrawing.GetValueOnGameThread())
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugMantle))
 	{
 		DrawDebugSphere(GetWorld(), OutEdge.GetLocation(), 10.0f, 12, FColor::Cyan, false, 3.0f, 0, 2.0f);  // precise lip (feet target)
 		DrawDebugSphere(GetWorld(), LipPoint, 5.0f, 8, FColor::White, false, 3.0f, 0, 1.5f);                // raw averaged lip hit on the face
@@ -7482,7 +7501,7 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 	const bool bGateBlocked = RogueSurfaceQuery::OverlapAnyTest(GetWorld(), GateCenter, FQuat::Identity, CLIMB_CHANNEL, GateShape, ClimbQueryParams);
 
 #if ENABLE_DRAW_DEBUG
-	const bool bDebugDraw = CVarClimbingDebugDrawing.GetValueOnGameThread();
+	const bool bDebugDraw = RogueClimbDebug::IsOn(CVarClimbingDebugMantle);
 	if (bDebugDraw)
 	{
 		DrawDebugCapsule(GetWorld(), GateCenter, MantleDownGateHalfHeight, MantleDownGateRadius, FQuat::Identity, bGateBlocked ? FColor::Red : FColor::Green, false, -1.0f, 0, 0.6f);
