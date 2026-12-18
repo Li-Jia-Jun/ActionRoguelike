@@ -14,7 +14,7 @@ namespace RogueClimbSurfaceStretch
 	 *    the animated mesh, the climb mesh's own bind, linear blend).
 	 *  - Draws pairs of skin points along the skin (not across a gap) in distance bands, and measures per pair, over each clip:
 	 *    how much their distance changes, how far one drifts in the other's frame (the error if it rode the other's anchor,
-	 *    FRogueSkinAnchor), and how much the angle between their normals changes.
+	 *    FRogueRideAnchor), and how much the angle between their normals changes.
 	 *  - Writes a markdown report and a CSV of every pair under Saved/ClimbSurface, and a summary to the Output Log.
 	 * Docs/climb/climb-skin-stretch.md.
 	 */

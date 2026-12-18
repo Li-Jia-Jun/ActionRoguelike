@@ -465,9 +465,10 @@ void URogueCharacterMoverComponent::DropLimbFromRetreatPlan(int32 Limb)
 
 void URogueCharacterMoverComponent::RefreshClimbTurnInPlace(const FMoverInputCmdContext& InputCmd)
 {
-	// The skin's turn at the body, from this tick's carry (nothing carried: nothing turning). A turn in place waits for it to calm.
+	// The skin's turn at the body, from this tick's carry (nothing carried: nothing turning). A turn in place waits for it to calm. On a
+	// fast-spinning mover ridden as the climber's world (bClimbUpOnMoverFrame) the reference turns with it: relative to it, nothing turns.
 	const float Dt = LastPreSimDeltaSeconds;
-	ClimbSkinTurnSpeed = (bClimbCarriedThisTick && Dt > 0.0f)
+	ClimbSkinTurnSpeed = (bClimbCarriedThisTick && Dt > 0.0f && !bClimbUpOnMoverFrame)
 		? FMath::RadiansToDegrees(static_cast<float>(ClimbCarryRotation.GetAngle())) / Dt
 		: 0.0f;
 	if (ClimbSkinTurnSpeed > ClimbTurnInPlaceCalmTurnSpeed)
@@ -499,7 +500,7 @@ void URogueCharacterMoverComponent::RefreshClimbTurnInPlace(const FMoverInputCmd
 
 #if ENABLE_DRAW_DEBUG
 		// Rolled past the start but the skin is still turning: say what it waits for.
-		const float Roll = FMath::Abs(GetClimbUpRollDegrees());
+		const float Roll = FMath::Abs(ClimbUpRollDegrees);
 		if (CVarClimbingDebugRide.GetValueOnGameThread() && GetWorld() && IsClimbing() && bClimbFrameValid && bClimbTurnInPlaceAtRest
 			&& Roll > ClimbTurnInPlaceMinRollDegrees && Roll <= ClimbTurnInPlaceMaxRollDegrees
 			&& LastPreSimTimeMs - ClimbSkinLastFastTurnMs < ClimbTurnInPlaceCalmTime * 1000.0)

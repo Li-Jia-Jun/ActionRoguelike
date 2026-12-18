@@ -84,7 +84,7 @@ Then Mover runs `CheckForExternalMovement` (below) and the climb mode's own move
 
 ### Tick order
 - **Without it, the body trails by a frame.** Mover's `SimulateMovement` tick runs the pre-sim tick. Unordered, it may run before the giant's animation this frame: the carry would read last frame's pose.
-- **`EnsureClimbTicksAfter`:** the first time the climb rides a creature, the Standalone backend's `AddTickDependency(Surface, Before, SimulateMovement)`.
+- **`EnsureClimbTicksAfter`:** the first time the climb rides a creature, the Standalone backend's `AddTickDependency(Surface, Before, SimulateMovement)` (a rigid mover: its actor's ticking components, its actor's Tick and its level Blueprint's Tick, [Rigid movers](climb-rigid-movers.md#tick-order)).
   - The climb surface ticks after the giant's mesh, and the mesh's tick doesn't complete until its parallel animation has.
   - A prerequisite added during a tick holds from the next frame.
   - No cycle: the giant never waits on the climber.
@@ -159,7 +159,7 @@ The corner turn kept its strikes and its corner in world space, so on a walking 
 
 ![Three panels. 1, top view of an inner corner: three spots ride the skin. The start, under the climb frame on the old face, carries strike 1's start, the old face and the clip's own corner. The crease, at the corner line under Mid, carries Mid, strike 1's target and strike 2's start, the corner line and the corner frame the clip's holds are mapped through. The new face, under End, carries its plane and End. Each locked hold rides its own triangle. 2, a strike between carried ends: the skin stretches, so the start and the target move differently, each by its own spot's motion; the clip is played from the carried start, and the warp adds the gap between where it ends and the carried target in proportion to its progress, so the body starts exactly on the start's skin and ends exactly on the target's. 3, handed over and back: the climb's body anchor becomes the start as the turn begins; settling back to the start hands the start back to the climb, reaching the end hands over the new face; the limbs keep their own anchors throughout, and the climber's up starts as the capsule's.](images/climb-moving-giant-corner-turn.svg)
 
-- **Three spots** (`RogueCornerRide`), each an `FRogueSkinAnchor`:
+- **Three spots** (`RogueCornerRide`), each an `FRogueRideAnchor`:
 
 | Spot | Taken | What rides it |
 |---|---|---|
@@ -240,7 +240,7 @@ Not built; kept here until PIE shows these cases actually happen. A stretching s
 - **End is checked once,** when it's found (the capsule fit, the new face's hand purchase), not again as the skin moves.
 - **A carry the world blocks** (the giant walks you into a cliff) leaves the body behind; the standoff pulls it back.
 - **The grab's approach speed** is the jump's own, measured in the world, not against the moving wall.
-- **Only a skin is ridden.** A hit on anything else counts as static ground: a moving platform isn't ridden yet (an anchor could be a component and an offset).
+- **A skin, or an opted-in rigid mover.** The anchor (`FRogueRideAnchor`, renamed from `FRogueSkinAnchor`) also rides a rigid component tagged `Climb.RidesMover` (the component or its actor): see [Rigid movers](climb-rigid-movers.md). A hit on anything else counts as static ground.
 - **One triangle's turn.** The point is barycentric, so it follows the skin's stretch, but the frame turns as its triangle does.
 - **A bending joint still shears.** The body rolls with the skin under its frame point. Holds on another part (hands on the shin, feet on the foot) turn by the joint's bend; the reach leash drags them if they part too far, and at rest they join the idle retreat's re-grip queue. A hold pushed toward the body (a crease closing) isn't caught yet: the limb folds.
 - **At rest, a roll waits for a calm skin.** A climber on a limb that keeps turning faster than 15°/s keeps its roll until the limb calms or the stick moves it.

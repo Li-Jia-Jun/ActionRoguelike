@@ -16,7 +16,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "MoveLibrary/MovementUtils.h"
-#include "RogueSkinAnchor.h"
+#include "RogueRideAnchor.h"
 #include "AI/Giant/RogueClimbSurfaceComponent.h"
 
 // Defined in RogueCharacterMoverComponent.cpp.
@@ -26,14 +26,14 @@ extern TAutoConsoleVariable<bool> CVarClimbingDebugRide;
 namespace RogueTraversalRide
 {
 	// A pose rides the motion: its point moves, its orientation turns.
-	void MoveTransform(const FRogueSkinMotion& Motion, FTransform& Transform)
+	void MoveTransform(const FRogueRideMotion& Motion, FTransform& Transform)
 	{
 		Transform.SetLocation(Motion.MovePoint(Transform.GetLocation()));
 		Transform.SetRotation(Motion.MoveRotation(Transform.GetRotation()));
 	}
 
 	// A corner as the pins read it rides rigidly: its line's point moves, its directions turn.
-	void MoveCornerFrame(const FRogueSkinMotion& Motion, FRogueCornerTurnState::FCornerFrame& Frame)
+	void MoveCornerFrame(const FRogueRideMotion& Motion, FRogueCornerTurnState::FCornerFrame& Frame)
 	{
 		Frame.Point = Motion.MovePoint(Frame.Point);
 		Frame.Dir = Motion.MoveVector(Frame.Dir);
@@ -61,9 +61,9 @@ namespace RogueTraversalRide
 
 void URogueCharacterMoverComponent::AnchorCornerTurn()
 {
-	for (FClimbSkinAnchor& Anchor : CornerTurnAnchors)
+	for (FClimbRideAnchor& Anchor : CornerTurnAnchors)
 	{
-		Anchor = FClimbSkinAnchor();
+		Anchor = FClimbRideAnchor();
 	}
 	if (!CVarClimbRidesSkin.GetValueOnGameThread())
 	{
@@ -81,28 +81,28 @@ void URogueCharacterMoverComponent::AnchorCornerTurn()
 	const FVector LineDir = State.CornerDirection.GetSafeNormal();
 	const FVector LinePoint = State.CornerPoint + LineDir * FVector::DotProduct(Mid - State.CornerPoint, LineDir);
 	const FVector Out = Mid - LinePoint;
-	FClimbSkinAnchor& Crease = CornerTurnAnchors[RogueCornerRide::Crease];
+	FClimbRideAnchor& Crease = CornerTurnAnchors[RogueCornerRide::Crease];
 	if (!Out.IsNearlyZero())
 	{
-		AnchorClimbPoint(LinePoint, Out.GetSafeNormal(), FMath::Max(Out.Size(), static_cast<double>(ClimbBodyAnchorReach)), Crease.Skin, Crease.bStatic);
+		AnchorClimbPoint(LinePoint, Out.GetSafeNormal(), FMath::Max(Out.Size(), static_cast<double>(ClimbBodyAnchorReach)), Crease.Ride, Crease.bStatic);
 	}
 
 	// THE NEW FACE: where the probe's ball first rested on it - End's search starts there (FindCornerTurnEnd).
-	FClimbSkinAnchor& NewFace = CornerTurnAnchors[RogueCornerRide::NewFace];
-	AnchorClimbPoint(State.NewWallLocation, State.NewWallNormal, ClimbBodyAnchorReach, NewFace.Skin, NewFace.bStatic);
+	FClimbRideAnchor& NewFace = CornerTurnAnchors[RogueCornerRide::NewFace];
+	AnchorClimbPoint(State.NewWallLocation, State.NewWallNormal, ClimbBodyAnchorReach, NewFace.Ride, NewFace.bStatic);
 
-	for (const FClimbSkinAnchor& Anchor : CornerTurnAnchors)
+	for (const FClimbRideAnchor& Anchor : CornerTurnAnchors)
 	{
-		EnsureClimbTicksAfter(Anchor.Skin.Surface.Get());
+		EnsureClimbTicksAfter(Anchor.Ride);
 	}
 
 	if (CVarClimbingDebugRide.GetValueOnGameThread())
 	{
-		auto Describe = [](const FClimbSkinAnchor& Anchor)
+		auto Describe = [](const FClimbRideAnchor& Anchor)
 		{
-			return Anchor.Skin.IsSet()
-				? FString::Printf(TEXT("%s triangle %d"), *GetNameSafe(Anchor.Skin.Surface->GetOwner()), Anchor.Skin.Triangle)
-				: FString(Anchor.bStatic ? TEXT("static ground") : TEXT("no skin found (rides the start's)"));
+			return Anchor.Ride.IsSet()
+				? Anchor.Ride.Describe()
+				: FString(Anchor.bStatic ? TEXT("static ground") : TEXT("nothing ridden found (rides the start's)"));
 		};
 		UE_LOG(LogTemp, Log, TEXT("[ClimbRide] corner turn rides: start %s | crease %s | new face %s"),
 			*Describe(CornerTurnAnchors[RogueCornerRide::Start]), *Describe(Crease), *Describe(NewFace));
@@ -118,12 +118,12 @@ void URogueCharacterMoverComponent::AnchorCornerTurnEnd()
 	// The End pose faces into the new face (CornerFacingQuat: forward = -its normal), the standoff off it: the skin under it.
 	const FTransform& End = CornerTurn.StrikeTarget[1];
 	const FVector Normal = -End.GetRotation().GetForwardVector();
-	FClimbSkinAnchor Fresh;
-	AnchorClimbPoint(End.GetLocation() - Normal * GetClimbStandoff(), Normal, ClimbBodyAnchorReach, Fresh.Skin, Fresh.bStatic);
-	if (Fresh.Skin.IsSet() || Fresh.bStatic)
+	FClimbRideAnchor Fresh;
+	AnchorClimbPoint(End.GetLocation() - Normal * GetClimbStandoff(), Normal, ClimbBodyAnchorReach, Fresh.Ride, Fresh.bStatic);
+	if (Fresh.Ride.IsSet() || Fresh.bStatic)
 	{
 		CornerTurnAnchors[RogueCornerRide::NewFace] = Fresh;
-		EnsureClimbTicksAfter(Fresh.Skin.Surface.Get());
+		EnsureClimbTicksAfter(Fresh.Ride);
 	}
 	// A miss keeps the search point's: the same face, the end offset away.
 }
@@ -142,19 +142,19 @@ void URogueCharacterMoverComponent::CarryCornerTurnWithSkin()
 
 	// Each spot's motion since last tick. A spot with no skin found under it rides the start's (the turn's spots are a stride or two
 	// apart on one creature); one on static ground holds still.
-	FRogueSkinMotion Motion[RogueCornerRide::Count];
+	FRogueRideMotion Motion[RogueCornerRide::Count];
 	bool bMoves[RogueCornerRide::Count] = {};
 	for (int32 Spot = 0; Spot < RogueCornerRide::Count; ++Spot)
 	{
-		if (CornerTurnAnchors[Spot].Skin.IsSet())
+		if (CornerTurnAnchors[Spot].Ride.IsSet())
 		{
-			bMoves[Spot] = CornerTurnAnchors[Spot].Skin.Advance(Motion[Spot]);
+			bMoves[Spot] = AdvanceRideAnchor(CornerTurnAnchors[Spot].Ride, Motion[Spot], RogueTraversalRide::SpotName(Spot, State.bEndReady));
 		}
 	}
 	for (int32 Spot = RogueCornerRide::Start + 1; Spot < RogueCornerRide::Count; ++Spot)
 	{
-		const FClimbSkinAnchor& Anchor = CornerTurnAnchors[Spot];
-		if (!Anchor.Skin.IsSet() && !Anchor.bStatic && bMoves[RogueCornerRide::Start])
+		const FClimbRideAnchor& Anchor = CornerTurnAnchors[Spot];
+		if (!Anchor.Ride.IsSet() && !Anchor.bStatic && bMoves[RogueCornerRide::Start])
 		{
 			Motion[Spot] = Motion[RogueCornerRide::Start];
 			bMoves[Spot] = true;
@@ -180,7 +180,7 @@ void URogueCharacterMoverComponent::CarryCornerTurnWithSkin()
 	// the start).
 	if (bMoves[RogueCornerRide::Start])
 	{
-		const FRogueSkinMotion& M = Motion[RogueCornerRide::Start];
+		const FRogueRideMotion& M = Motion[RogueCornerRide::Start];
 		MoveTransform(M, State.StrikeStart[0]);
 		MoveTransform(M, State.StrikeClipEnd[0]);
 		State.OldWallLocation = M.MovePoint(State.OldWallLocation);
@@ -192,7 +192,7 @@ void URogueCharacterMoverComponent::CarryCornerTurnWithSkin()
 	// searched from; the live corner frame the clip's holds are mapped through; and End itself until it's found (it holds Mid's place).
 	if (bMoves[RogueCornerRide::Crease])
 	{
-		const FRogueSkinMotion& M = Motion[RogueCornerRide::Crease];
+		const FRogueRideMotion& M = Motion[RogueCornerRide::Crease];
 		MoveTransform(M, State.StrikeTarget[0]);
 		MoveTransform(M, State.StrikeStart[1]);
 		MoveTransform(M, State.StrikeClipEnd[1]);
@@ -209,7 +209,7 @@ void URogueCharacterMoverComponent::CarryCornerTurnWithSkin()
 	// THE NEW FACE: its plane (End's search starts there; the climb resumes on it; the inner corner's IK plane), and End once found.
 	if (bMoves[RogueCornerRide::NewFace])
 	{
-		const FRogueSkinMotion& M = Motion[RogueCornerRide::NewFace];
+		const FRogueRideMotion& M = Motion[RogueCornerRide::NewFace];
 		State.NewWallLocation = M.MovePoint(State.NewWallLocation);
 		State.NewWallNormal = M.MoveVector(State.NewWallNormal);
 		if (State.bEndReady)
@@ -252,11 +252,11 @@ void URogueCharacterMoverComponent::HandCornerTurnRideToClimb(bool bOntoNewFace)
 	// The face it ends on rides on as the climb's body, its skin read this tick: the climb's first carry measures from here, so no
 	// tick goes without a ride (the climb then moves its body anchor on to the point under its frame). A face with no skin found
 	// under it rode the start's.
-	const FClimbSkinAnchor& Face = CornerTurnAnchors[bOntoNewFace ? RogueCornerRide::NewFace : RogueCornerRide::Start];
-	ClimbBodyAnchor = (Face.Skin.IsSet() || Face.bStatic) ? Face : CornerTurnAnchors[RogueCornerRide::Start];
-	for (FClimbSkinAnchor& Anchor : CornerTurnAnchors)
+	const FClimbRideAnchor& Face = CornerTurnAnchors[bOntoNewFace ? RogueCornerRide::NewFace : RogueCornerRide::Start];
+	ClimbBodyAnchor = (Face.Ride.IsSet() || Face.bStatic) ? Face : CornerTurnAnchors[RogueCornerRide::Start];
+	for (FClimbRideAnchor& Anchor : CornerTurnAnchors)
 	{
-		Anchor = FClimbSkinAnchor();
+		Anchor = FClimbRideAnchor();
 	}
 
 	// THE CLIMBER'S OWN UP starts as the capsule's. The turn's poses are upright, but a skin that turned under them turned them too:
@@ -285,20 +285,20 @@ void URogueCharacterMoverComponent::DrawCornerTurnRide() const
 		State.bEndReady ? State.StrikeTarget[1].GetLocation() : State.NewWallLocation };
 	for (int32 Spot = 0; Spot < RogueCornerRide::Count; ++Spot)
 	{
-		const FClimbSkinAnchor& Anchor = CornerTurnAnchors[Spot];
-		const bool bSkin = Anchor.Skin.IsSet();
-		const FVector At = bSkin ? Anchor.Skin.Frame.GetLocation() : Where[Spot];
+		const FClimbRideAnchor& Anchor = CornerTurnAnchors[Spot];
+		const bool bSkin = Anchor.Ride.IsSet();
+		const FVector At = bSkin ? Anchor.Ride.Frame.GetLocation() : Where[Spot];
 		const FColor Color = bSkin ? FColor::Magenta : FColor::Silver;
 		DrawDebugSphere(World, At, 5.0f, 8, Color, false, -1.0f, 0, 1.0f);
 		DrawDebugString(World, At, FString::Printf(TEXT("%s: %s"), RogueTraversalRide::SpotName(Spot, State.bEndReady),
-			bSkin ? *FString::Printf(TEXT("triangle %d"), Anchor.Skin.Triangle) : (Anchor.bStatic ? TEXT("static") : TEXT("rides the start's"))),
+			bSkin ? *Anchor.Ride.Describe() : (Anchor.bStatic ? TEXT("static") : TEXT("rides the start's"))),
 			nullptr, Color, -1.0f, false, 1.0f);
 	}
-	for (const FClimbSkinAnchor& Anchor : ClimbLimbAnchors)
+	for (const FClimbRideAnchor& Anchor : ClimbLimbAnchors)
 	{
-		if (Anchor.Skin.IsSet())
+		if (Anchor.Ride.IsSet())
 		{
-			DrawDebugSphere(World, Anchor.Skin.Frame.GetLocation(), 3.0f, 6, FColor::Magenta, false, -1.0f, 0, 0.75f);
+			DrawDebugSphere(World, Anchor.Ride.Frame.GetLocation(), 3.0f, 6, FColor::Magenta, false, -1.0f, 0, 0.75f);
 		}
 		else if (Anchor.bStatic)
 		{

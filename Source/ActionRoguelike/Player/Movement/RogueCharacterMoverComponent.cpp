@@ -41,6 +41,8 @@
 #include "CollisionQueryParams.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
+#include "Engine/Level.h"
+#include "Engine/LevelScriptActor.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkeletalMeshSocket.h"
 #include "Curves/CurveFloat.h"
@@ -947,6 +949,10 @@ void URogueCharacterMoverComponent::HandleMovementModeChanged(const FName& Previ
 	{
 		bClimbUpValid = false;
 		ClimbUpRollDegrees = 0.0f;
+		ClimbUpGravityRollDegrees = 0.0f;
+		ClimbReferenceUp = GetUpDirection();
+		bClimbUpOnMoverFrame = false;
+		ClimbMoverFrameSwitchSinceMs = -1.0;
 	}
 
 	// Letting go of a moving skin into the air keeps the skin's velocity (CheckForExternalMovement adds it next sim tick: the air
@@ -1005,7 +1011,7 @@ void URogueCharacterMoverComponent::UpdateClimbCreatureIgnore(bool bInClimbMode)
 namespace RogueClimbRide
 {
 	// A cached world point rides the motion; a zero point is an unset cache and stays unset.
-	static void MovePoint(const FRogueSkinMotion& Motion, FVector& Point)
+	static void MovePoint(const FRogueRideMotion& Motion, FVector& Point)
 	{
 		if (!Point.IsZero())
 		{
@@ -1014,7 +1020,7 @@ namespace RogueClimbRide
 	}
 
 	// A direction or an offset turns with it.
-	static void TurnVector(const FRogueSkinMotion& Motion, FVector& Vector)
+	static void TurnVector(const FRogueRideMotion& Motion, FVector& Vector)
 	{
 		Vector = Motion.MoveVector(Vector);
 	}
@@ -1039,6 +1045,7 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin()
 	// they keep in world space, which would undo a carry of the capsule alone. Out of these nothing is ridden; the next climb anchors
 	// afresh.
 	USceneComponent* Updated = GetUpdatedComponent();
+	ClimbRideSpinSpeed = 0.0f;
 	if (Updated && IsCornerTurning() && CVarClimbRidesSkin.GetValueOnGameThread())
 	{
 		CarryCornerTurnWithSkin();
@@ -1050,10 +1057,23 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin()
 		return;
 	}
 
-	// THE BODY: the skin point under last tick's climb frame (RefreshClimbSkinAnchors), as it has moved since.
-	FRogueSkinMotion Body;
-	const bool bBodyRides = ClimbBodyAnchor.Skin.IsSet() && ClimbBodyAnchor.Skin.Advance(Body);
+	// THE BODY: the point under last tick's climb frame (RefreshClimbSkinAnchors) - a creature's skin or a rigid mover - as it has
+	// moved since. A rigid mover it rides is ignored by the capsule's sweeps first (only that piece: the next blade still collides).
+	UpdateClimbRideIgnore(Cast<UPrimitiveComponent>(ClimbBodyAnchor.Ride.Component.Get()));
+	FRogueRideMotion Body;
+	const bool bBodyRides = AdvanceRideAnchor(ClimbBodyAnchor.Ride, Body, TEXT("the body"));
 	ClimbCarryVelocity = FVector::ZeroVector;
+
+	// A rigid mover's spin about the climb frame's normal (deg/s), for the climber's up (RefreshClimbUp: the mover's frame on a
+	// fast spin). The normal is last tick's - the frame is carried below.
+	if (bBodyRides && ClimbBodyAnchor.Ride.IsMover() && LastPreSimDeltaSeconds > 0.0f)
+	{
+		const FVector SpinAxis = ClimbFrameNormal.GetSafeNormal();
+		if (!SpinAxis.IsZero())
+		{
+			ClimbRideSpinSpeed = static_cast<float>(FMath::Abs(FMath::RadiansToDegrees(Body.Rotation.GetTwistAngle(SpinAxis))) / LastPreSimDeltaSeconds);
+		}
+	}
 
 	CarryClimbLimbsWithSkin(bBodyRides ? &Body : nullptr);
 
@@ -1102,6 +1122,11 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin()
 	{
 		TurnVector(Body, ClimbUp);
 	}
+	// On a fast spin the reference up is the mover's own: it turns with it too.
+	if (bClimbUpOnMoverFrame)
+	{
+		TurnVector(Body, ClimbReferenceUp);
+	}
 	MovePoint(Body, ClimbStrideCheckLocation);
 	MovePoint(Body, ClimbStrideCheckDebug.CapsuleCenter);
 	ClimbStrideCheckDebug.CapsuleRotation = Body.MoveRotation(ClimbStrideCheckDebug.CapsuleRotation);
@@ -1128,7 +1153,7 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin()
 	}
 }
 
-void URogueCharacterMoverComponent::CarryClimbLimbsWithSkin(const FRogueSkinMotion* Body)
+void URogueCharacterMoverComponent::CarryClimbLimbsWithSkin(const FRogueRideMotion* Body)
 {
 	using namespace RogueClimbRide;
 
@@ -1136,12 +1161,13 @@ void URogueCharacterMoverComponent::CarryClimbLimbsWithSkin(const FRogueSkinMoti
 	// elbow bends. A hold on static ground stays where it is; one not anchored (its trace missed) rides with the body.
 	for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
 	{
-		FClimbSkinAnchor& Anchor = ClimbLimbAnchors[Limb];
-		FRogueSkinMotion Motion;
+		FClimbRideAnchor& Anchor = ClimbLimbAnchors[Limb];
+		FRogueRideMotion Motion;
 		bool bMoves = false;
-		if (Anchor.Skin.IsSet())
+		if (Anchor.Ride.IsSet())
 		{
-			bMoves = Anchor.Skin.Advance(Motion);
+			static const TCHAR* LimbNames[RogueClimbLimb::Count] = { TEXT("LF's hold"), TEXT("RF's hold"), TEXT("LH's hold"), TEXT("RH's hold") };
+			bMoves = AdvanceRideAnchor(Anchor.Ride, Motion, LimbNames[Limb]);
 		}
 		else if (!Anchor.bStatic && Body)
 		{
@@ -1217,41 +1243,104 @@ void URogueCharacterMoverComponent::RefreshClimbUp(const FMoverInputCmdContext& 
 	{
 		bClimbUpValid = false;
 		ClimbUpRollDegrees = 0.0f;
+		ClimbUpGravityRollDegrees = 0.0f;
+		bClimbUpOnMoverFrame = false;
+		ClimbMoverFrameSwitchSinceMs = -1.0;
 		return;
 	}
 	const FVector Gravity = GetUpDirection();
-	// The climb starts from gravity's up (the grab, a traversal's hand-back are upright). With the ride off there's no skin roll to
-	// keep, and with the body kept world-vertical (bAlignToClimbSurface off) none to show: gravity's every tick, as before the
-	// climber had its own.
+	// The climb starts from gravity's up (the grab, a traversal's hand-back are upright), and so does its reference. With the ride off
+	// there's no skin roll to keep, and with the body kept world-vertical (bAlignToClimbSurface off) none to show: gravity's every tick,
+	// as before the climber had its own.
 	if (!bClimbUpValid || !CVarClimbRidesSkin.GetValueOnGameThread() || !bAlignToClimbSurface)
 	{
+		if (!bClimbUpValid)
+		{
+			ClimbReferenceUp = Gravity;
+			bClimbUpOnMoverFrame = false;
+			ClimbMoverFrameSwitchSinceMs = -1.0;
+		}
 		ClimbUp = Gravity;
 		bClimbUpValid = true;
 	}
+
+	// THE REFERENCE UP the climber settles toward, and the turn in place turns to: gravity's - or, on a rigid mover spinning about the
+	// climb frame's normal faster than the settle could turn back (ClimbRideSpinSpeed past ClimbUpSettleSpeed) for
+	// ClimbUpMoverFrameTime, the mover's own: the climber's up as the spin is taken up (nothing to turn), carried with the mover since
+	// (CarryClimbWithSkin). The climber then rides the spin as its world. Below that speed for as long, gravity's again, eased back in
+	// at the settle speed. Only a rigid mover spins this way: on a creature the reference stays gravity's, as before.
+	const bool bFastSpin = ClimbUpSettleSpeed > 0.0f && ClimbRideSpinSpeed > ClimbUpSettleSpeed;
+	if (bFastSpin != bClimbUpOnMoverFrame)
+	{
+		if (ClimbMoverFrameSwitchSinceMs < 0.0)
+		{
+			ClimbMoverFrameSwitchSinceMs = LastPreSimTimeMs;
+		}
+		if (LastPreSimTimeMs - ClimbMoverFrameSwitchSinceMs >= ClimbUpMoverFrameTime * 1000.0)
+		{
+			bClimbUpOnMoverFrame = bFastSpin;
+			ClimbMoverFrameSwitchSinceMs = -1.0;
+			if (bClimbUpOnMoverFrame)
+			{
+				ClimbReferenceUp = ClimbUp;
+			}
+			if (CVarClimbingDebugRide.GetValueOnGameThread())
+			{
+				UE_LOG(LogTemp, Log, TEXT("[ClimbRide] the climber's up: %s (the mover spins %.0f deg/s, the settle turns %.0f)"),
+					bClimbUpOnMoverFrame ? TEXT("the mover's frame - it rides the spin as its world") : TEXT("gravity's again, eased back in"),
+					ClimbRideSpinSpeed, ClimbUpSettleSpeed);
+			}
+		}
+	}
+	else
+	{
+		ClimbMoverFrameSwitchSinceMs = -1.0;
+	}
+	if (!bClimbUpOnMoverFrame)
+	{
+		const FVector From = ClimbReferenceUp.GetSafeNormal();
+		const double Gap = From.IsZero() ? 0.0 : FMath::Acos(FMath::Clamp(FVector::DotProduct(From, Gravity), -1.0, 1.0));
+		const double MaxStep = FMath::DegreesToRadians(static_cast<double>(ClimbUpSettleSpeed)) * LastPreSimDeltaSeconds;
+		ClimbReferenceUp = (Gap > MaxStep && MaxStep > 0.0)
+			? FQuat::Slerp(FQuat::Identity, FQuat::FindBetweenNormals(From, Gravity), MaxStep / Gap).RotateVector(From)
+			: Gravity;
+	}
+
 	if (!bClimbFrameValid)
 	{
 		ClimbUpRollDegrees = 0.0f;
+		ClimbUpGravityRollDegrees = 0.0f;
 		return;
 	}
 
-	// On the climb frame's plane (carried with the body this tick): the climber's up and gravity's, and the roll between them.
+	// On the climb frame's plane (carried with the body this tick): the climber's up, the reference's and gravity's, and the rolls.
 	const FVector N = ClimbFrameNormal.GetSafeNormal();
 	const FVector GravityOnWall = FVector::VectorPlaneProject(Gravity, N).GetSafeNormal();
+	FVector ReferenceOnWall = FVector::VectorPlaneProject(ClimbReferenceUp, N).GetSafeNormal();
+	if (ReferenceOnWall.IsZero())
+	{
+		ReferenceOnWall = GravityOnWall;
+	}
 	FVector Up = FVector::VectorPlaneProject(ClimbUp, N).GetSafeNormal();
 	if (Up.IsZero())
 	{
-		Up = GravityOnWall;
+		Up = ReferenceOnWall;
 	}
-	if (Up.IsZero() || GravityOnWall.IsZero())
+	if (Up.IsZero() || ReferenceOnWall.IsZero())
 	{
 		// A frame facing straight up or down: no roll to measure (the climb can't hold such a lean anyway - IsClimbableLean).
 		ClimbUp = Up.IsZero() ? Gravity : Up;
 		ClimbUpRollDegrees = 0.0f;
+		ClimbUpGravityRollDegrees = 0.0f;
 		return;
 	}
 	// Signed about the normal: + = the head turned toward the climber's right (clockwise, seen from behind the climber):
 	// FQuat(N, +a) swings an up toward N x Up, the climber's right.
-	double Roll = FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(GravityOnWall, Up), N), FVector::DotProduct(GravityOnWall, Up));
+	auto RollFrom = [&N](const FVector& From, const FVector& To)
+	{
+		return FMath::Atan2(FVector::DotProduct(FVector::CrossProduct(From, To), N), FVector::DotProduct(From, To));
+	};
+	double Roll = RollFrom(ReferenceOnWall, Up);
 
 	// THE SETTLE: only while the stick moves the body. The strides re-grip as the body turns, so each new hold lands in the turned
 	// frame; at rest the limbs hold their holds and the body stays rolled with them (the ride alone).
@@ -1265,16 +1354,23 @@ void URogueCharacterMoverComponent::RefreshClimbUp(const FMoverInputCmdContext& 
 	}
 	ClimbUp = Up;
 	ClimbUpRollDegrees = static_cast<float>(FMath::RadiansToDegrees(Roll));
+	ClimbUpGravityRollDegrees = GravityOnWall.IsZero() ? 0.0f : static_cast<float>(FMath::RadiansToDegrees(RollFrom(GravityOnWall, Up)));
 
 #if ENABLE_DRAW_DEBUG
 	UWorld* World = GetWorld();
-	if (CVarClimbingDebugRide.GetValueOnGameThread() && World && FMath::Abs(ClimbUpRollDegrees) > 0.5f)
+	if (CVarClimbingDebugRide.GetValueOnGameThread() && World && (FMath::Abs(ClimbUpRollDegrees) > 0.5f || FMath::Abs(ClimbUpGravityRollDegrees) > 0.5f))
 	{
-		// From the frame's point: MAGENTA = the climber's up, GREY = gravity's up on the wall, and the roll between them.
+		// From the frame's point: MAGENTA = the climber's up, GREY = gravity's up on the wall, CYAN = the mover's up while the climber
+		// rides a fast spin as its world; the roll from the reference.
 		const FVector From = ClimbFrameLocation + N * 4.0;
 		DrawDebugDirectionalArrow(World, From, From + Up * 45.0, 6.0f, FColor::Magenta, false, -1.0f, 0, 1.5f);
 		DrawDebugDirectionalArrow(World, From, From + GravityOnWall * 45.0, 6.0f, FColor::Silver, false, -1.0f, 0, 1.0f);
-		DrawDebugString(World, From + Up * 50.0, FString::Printf(TEXT("climber's up: roll %+.0f deg%s%s"), ClimbUpRollDegrees,
+		if (bClimbUpOnMoverFrame)
+		{
+			DrawDebugDirectionalArrow(World, From, From + ReferenceOnWall * 45.0, 6.0f, FColor::Cyan, false, -1.0f, 0, 1.0f);
+		}
+		DrawDebugString(World, From + Up * 50.0, FString::Printf(TEXT("climber's up: roll %+.0f deg from %s%s%s"), ClimbUpRollDegrees,
+			bClimbUpOnMoverFrame ? TEXT("the mover's up") : TEXT("gravity's"),
 			bSettling ? TEXT(", settling") : ClimbTurnInPlace.bActive ? TEXT(", turning in place") : TEXT(""),
 			IsClimbUpUpright() ? TEXT("") : TEXT(" (no corner turn / mantle up)")),
 			nullptr, FColor::Magenta, 0.0f, false, 1.0f);
@@ -1304,20 +1400,20 @@ void URogueCharacterMoverComponent::RefreshClimbSkinAnchors()
 	// A miss keeps the last point (still the skin, near the body); static ground rides nothing.
 	if (bClimbFrameValid)
 	{
-		FRogueSkinAnchor Skin;
+		FRogueRideAnchor Point;
 		bool bStatic = false;
-		if (AnchorClimbPoint(ClimbFrameLocation, ClimbFrameNormal, ClimbBodyAnchorReach, Skin, bStatic))
+		if (AnchorClimbPoint(ClimbFrameLocation, ClimbFrameNormal, ClimbBodyAnchorReach, Point, bStatic))
 		{
-			ClimbBodyAnchor.Skin = Skin;
+			ClimbBodyAnchor.Ride = Point;
 			ClimbBodyAnchor.bStatic = false;
 		}
 		else if (bStatic)
 		{
-			ClimbBodyAnchor = FClimbSkinAnchor();
+			ClimbBodyAnchor = FClimbRideAnchor();
 			ClimbBodyAnchor.bStatic = true;
 		}
 	}
-	EnsureClimbTicksAfter(ClimbBodyAnchor.Skin.Surface.Get());
+	EnsureClimbTicksAfter(ClimbBodyAnchor.Ride);
 
 	RefreshClimbLimbAnchors();
 
@@ -1328,13 +1424,14 @@ void URogueCharacterMoverComponent::RefreshClimbSkinAnchors()
 		// MAGENTA = a point of a skin the climb rides (the body's: bigger, a line to the capsule, the skin's speed at the capsule
 		// from this tick's carry); GREY = a hold on static ground.
 		const FVector Center = Updated->GetComponentLocation();
-		if (ClimbBodyAnchor.Skin.IsSet())
+		if (ClimbBodyAnchor.Ride.IsSet())
 		{
-			const FVector At = ClimbBodyAnchor.Skin.Frame.GetLocation();
+			const FVector At = ClimbBodyAnchor.Ride.Frame.GetLocation();
 			DrawDebugSphere(World, At, 5.0f, 8, FColor::Magenta, false, -1.0f, 0, 1.0f);
 			DrawDebugLine(World, At, Center, FColor::Magenta, false, -1.0f, 0, 0.5f);
-			DrawDebugString(World, At + ClimbFrameNormal * 12.0f, FString::Printf(TEXT("riding %s: triangle %d, skin %.0f cm/s"),
-				*GetNameSafe(ClimbBodyAnchor.Skin.Surface->GetOwner()), ClimbBodyAnchor.Skin.Triangle, ClimbCarryVelocity.Size()),
+			DrawDebugString(World, At + ClimbFrameNormal * 12.0f, FString::Printf(TEXT("riding %s: %.0f cm/s%s"),
+				*ClimbBodyAnchor.Ride.Describe(), ClimbCarryVelocity.Size(),
+				ClimbBodyAnchor.Ride.IsMover() ? *FString::Printf(TEXT(", spin %.0f deg/s%s"), ClimbRideSpinSpeed, bClimbUpOnMoverFrame ? TEXT(" (its frame)") : TEXT("")) : TEXT("")),
 				nullptr, FColor::Magenta, -1.0f, false, 1.0f);
 		}
 		else
@@ -1342,11 +1439,11 @@ void URogueCharacterMoverComponent::RefreshClimbSkinAnchors()
 			DrawDebugString(World, Center, ClimbBodyAnchor.bStatic ? TEXT("climb ride: static ground") : TEXT("climb ride: no skin found"),
 				nullptr, FColor::Silver, -1.0f, false, 1.0f);
 		}
-		for (const FClimbSkinAnchor& Anchor : ClimbLimbAnchors)
+		for (const FClimbRideAnchor& Anchor : ClimbLimbAnchors)
 		{
-			if (Anchor.Skin.IsSet())
+			if (Anchor.Ride.IsSet())
 			{
-				DrawDebugSphere(World, Anchor.Skin.Frame.GetLocation(), 3.0f, 6, FColor::Magenta, false, -1.0f, 0, 0.75f);
+				DrawDebugSphere(World, Anchor.Ride.Frame.GetLocation(), 3.0f, 6, FColor::Magenta, false, -1.0f, 0, 0.75f);
 			}
 			else if (Anchor.bStatic)
 			{
@@ -1364,43 +1461,92 @@ void URogueCharacterMoverComponent::RefreshClimbLimbAnchors()
 	for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
 	{
 		const FClimbLimbPin& Pin = GetLimbPin(Limb);
-		FClimbSkinAnchor& Anchor = ClimbLimbAnchors[Limb];
+		FClimbRideAnchor& Anchor = ClimbLimbAnchors[Limb];
 		if (!Pin.bHasLastPin)
 		{
-			Anchor = FClimbSkinAnchor();
+			Anchor = FClimbRideAnchor();
 			continue;
 		}
 		if (Anchor.bTried && Anchor.AnchoredAt.Equals(Pin.LastPinLocation, 0.5))
 		{
 			continue;
 		}
-		Anchor = FClimbSkinAnchor();
+		Anchor = FClimbRideAnchor();
 		Anchor.bTried = true;
 		Anchor.AnchoredAt = Pin.LastPinLocation;
 		// A new hold is placed on the map as it is now (the resolvers read it): it hasn't moved away from it yet.
 		ClimbMapLimbDrift[Limb] = FVector::ZeroVector;
 		ClimbMapLimbTurn[Limb] = FQuat::Identity;
-		AnchorClimbPoint(Pin.LastPinLocation, Pin.LastPinNormal, ClimbLimbAnchorReach, Anchor.Skin, Anchor.bStatic);
-		EnsureClimbTicksAfter(Anchor.Skin.Surface.Get());
+		AnchorClimbPoint(Pin.LastPinLocation, Pin.LastPinNormal, ClimbLimbAnchorReach, Anchor.Ride, Anchor.bStatic);
+		EnsureClimbTicksAfter(Anchor.Ride);
 	}
 }
 
 void URogueCharacterMoverComponent::ResetClimbSkinAnchors()
 {
-	ClimbBodyAnchor = FClimbSkinAnchor();
-	for (FClimbSkinAnchor& Anchor : ClimbLimbAnchors)
+	ClimbBodyAnchor = FClimbRideAnchor();
+	for (FClimbRideAnchor& Anchor : ClimbLimbAnchors)
 	{
-		Anchor = FClimbSkinAnchor();
+		Anchor = FClimbRideAnchor();
 	}
-	for (FClimbSkinAnchor& Anchor : CornerTurnAnchors)
+	for (FClimbRideAnchor& Anchor : CornerTurnAnchors)
 	{
-		Anchor = FClimbSkinAnchor();
+		Anchor = FClimbRideAnchor();
 	}
 	ClimbCarryVelocity = FVector::ZeroVector;
+	UpdateClimbRideIgnore(nullptr);
+}
+
+void URogueCharacterMoverComponent::UpdateClimbRideIgnore(UPrimitiveComponent* Ridden)
+{
+	UPrimitiveComponent* Capsule = Cast<UPrimitiveComponent>(GetUpdatedComponent());
+	UPrimitiveComponent* Current = ClimbIgnoredRideComponent.Get();
+	if (!Capsule || Current == Ridden)
+	{
+		return;
+	}
+	if (Current)
+	{
+		Capsule->IgnoreComponentWhenMoving(Current, false);
+	}
+	ClimbIgnoredRideComponent = Ridden;
+	if (Ridden)
+	{
+		Capsule->IgnoreComponentWhenMoving(Ridden, true);
+	}
+}
+
+bool URogueCharacterMoverComponent::AdvanceRideAnchor(FRogueRideAnchor& Anchor, FRogueRideMotion& OutMotion, const TCHAR* What)
+{
+	if (!Anchor.IsSet() || !Anchor.Advance(OutMotion))
+	{
+		return false;
+	}
+
+	// THE TELEPORT GUARD: faster than any ride over this tick = a jump (a teleport, a snapped rotation), not a move.
+	const float Dt = LastPreSimDeltaSeconds;
+	if (Dt > 0.0f)
+	{
+		const double Moved = FVector::Dist(OutMotion.From, OutMotion.To);
+		const double Turned = FMath::RadiansToDegrees(OutMotion.Rotation.GetAngle());
+		if (Moved > static_cast<double>(RideMaxSpeed) * Dt || Turned > static_cast<double>(RideMaxTurnSpeed) * Dt)
+		{
+			if (CVarClimbingDebugRide.GetValueOnGameThread())
+			{
+				const USceneComponent* Ridden = Anchor.GetRiddenComponent();
+				UE_LOG(LogTemp, Log, TEXT("[ClimbRide] %s: %s jumped %.0f cm / %.0f deg in %.3f s (past RideMaxSpeed / RideMaxTurnSpeed) - let go of it"),
+					What, *GetNameSafe(Ridden ? Ridden->GetOwner() : nullptr), Moved, Turned, Dt);
+			}
+			Anchor.Reset();
+			OutMotion = FRogueRideMotion();
+			return false;
+		}
+	}
+	return true;
 }
 
 bool URogueCharacterMoverComponent::AnchorClimbPoint(const FVector& Point, const FVector& Normal, double Reach,
-	FRogueSkinAnchor& OutAnchor, bool& bOutStatic) const
+	FRogueRideAnchor& OutAnchor, bool& bOutStatic) const
 {
 	OutAnchor.Reset();
 	bOutStatic = false;
@@ -1411,7 +1557,7 @@ bool URogueCharacterMoverComponent::AnchorClimbPoint(const FVector& Point, const
 		return false;
 	}
 	// The climb's own query (the physics world on the Climb channel and the creatures' skins, nearest wins), so the point rides
-	// whatever the climb itself is on.
+	// whatever the climb itself is on: a creature's skin, a rigid mover (FRogueRideAnchor::SetFromHit), or nothing (static).
 	FHitResult Hit;
 	if (!RogueSurfaceQuery::LineTraceSingle(World, Hit, Point + Along * Reach, Point - Along * Reach, CLIMB_CHANNEL, ClimbQueryParams))
 	{
@@ -1425,29 +1571,84 @@ bool URogueCharacterMoverComponent::AnchorClimbPoint(const FVector& Point, const
 	return false;
 }
 
-void URogueCharacterMoverComponent::EnsureClimbTicksAfter(URogueClimbSurfaceComponent* Surface)
+void URogueCharacterMoverComponent::EnsureClimbTicksAfter(const FRogueRideAnchor& Anchor)
 {
-	if (!Surface || ClimbTickPrerequisites.ContainsByPredicate([Surface](const TWeakObjectPtr<URogueClimbSurfaceComponent>& Known)
+	// A skin: its climb surface (it ticks after its animated mesh). A rigid mover: whatever may set its transform - every ticking
+	// component of its actor (a rotating or interp movement component, a timeline; its mesh doesn't tick, so waiting on it would do
+	// nothing), its actor's own Tick (a Blueprint that turns itself), and its level's level Blueprint Tick (a level that turns it).
+	// A Level Sequence, or another actor's Tick, can't be waited on this way: ridden a frame late.
+	if (URogueClimbSurfaceComponent* Skin = Anchor.Surface.Get())
+	{
+		AddClimbTickPrerequisite(Skin);
+	}
+	else if (const USceneComponent* Mover = Anchor.Component.Get())
+	{
+		if (AActor* MoverActor = Mover->GetOwner())
 		{
-			return Known.Get() == Surface;
-		}))
+			TInlineComponentArray<UActorComponent*> Components(MoverActor);
+			for (UActorComponent* Candidate : Components)
+			{
+				if (Candidate && Candidate != this && Candidate->PrimaryComponentTick.bCanEverTick)
+				{
+					AddClimbTickPrerequisite(Candidate);
+				}
+			}
+			AddClimbTickPrerequisite(MoverActor);
+			if (ULevel* Level = MoverActor->GetLevel())
+			{
+				AddClimbTickPrerequisite(Level->GetLevelScriptActor());
+			}
+		}
+	}
+}
+
+void URogueCharacterMoverComponent::AddClimbTickPrerequisite(AActor* Actor)
+{
+	if (!Actor || Actor == GetOwner() || !Actor->PrimaryActorTick.bCanEverTick
+		|| ClimbTickPrerequisiteActors.ContainsByPredicate([Actor](const TWeakObjectPtr<AActor>& Known) { return Known.Get() == Actor; }))
 	{
 		return;
 	}
-	ClimbTickPrerequisites.Add(Surface);
+	ClimbTickPrerequisiteActors.Add(Actor);
 
-	// The SimulateMovement tick runs the pre-sim tick (the carry, then the probes) and the modes. Without this it may run before the
-	// creature's animation this frame: the carry would read last frame's pose and the body trail the skin by a frame. A
-	// prerequisite added now holds from the next frame. The creature never waits on the climber, so it makes no cycle.
-	if (UMoverStandaloneLiaisonComponent* Liaison = Cast<UMoverStandaloneLiaisonComponent>(BackendLiaisonComp.GetObject()))
+	// An actor's own tick isn't a component's, so it goes straight onto the backend's SimulateMovement tick function. Nothing ridden
+	// waits on the climber, so it makes no cycle.
+	UMoverStandaloneLiaisonComponent* Liaison = Cast<UMoverStandaloneLiaisonComponent>(BackendLiaisonComp.GetObject());
+	if (FTickFunction* SimulateMovement = Liaison ? Liaison->FindTickFunction(EMoverTickPhase::SimulateMovement) : nullptr)
 	{
-		Liaison->AddTickDependency(Surface, EMoverTickDependencyOrder::Before, EMoverTickPhase::SimulateMovement);
+		SimulateMovement->AddPrerequisite(Actor, Actor->PrimaryActorTick);
 	}
 	else if (!bWarnedNoStandaloneLiaison)
 	{
 		bWarnedNoStandaloneLiaison = true;
 		UE_LOG(LogTemp, Warning, TEXT("[ClimbRide] %s: no Mover Standalone backend - the climb can't be made to tick after %s, so it may ride a frame late."),
-			*GetNameSafe(GetOwner()), *GetNameSafe(Surface->GetOwner()));
+			*GetNameSafe(GetOwner()), *GetNameSafe(Actor));
+	}
+}
+
+void URogueCharacterMoverComponent::AddClimbTickPrerequisite(UActorComponent* Component)
+{
+	if (!Component || ClimbTickPrerequisites.ContainsByPredicate([Component](const TWeakObjectPtr<UActorComponent>& Known)
+		{
+			return Known.Get() == Component;
+		}))
+	{
+		return;
+	}
+	ClimbTickPrerequisites.Add(Component);
+
+	// The SimulateMovement tick runs the pre-sim tick (the carry, then the probes) and the modes. Without this it may run before the
+	// ridden thing moves this frame: the carry would read last frame's pose and the body trail it by a frame. A prerequisite added
+	// now holds from the next frame. What's ridden never waits on the climber, so it makes no cycle.
+	if (UMoverStandaloneLiaisonComponent* Liaison = Cast<UMoverStandaloneLiaisonComponent>(BackendLiaisonComp.GetObject()))
+	{
+		Liaison->AddTickDependency(Component, EMoverTickDependencyOrder::Before, EMoverTickPhase::SimulateMovement);
+	}
+	else if (!bWarnedNoStandaloneLiaison)
+	{
+		bWarnedNoStandaloneLiaison = true;
+		UE_LOG(LogTemp, Warning, TEXT("[ClimbRide] %s: no Mover Standalone backend - the climb can't be made to tick after %s, so it may ride a frame late."),
+			*GetNameSafe(GetOwner()), *GetNameSafe(Component->GetOwner()));
 	}
 }
 

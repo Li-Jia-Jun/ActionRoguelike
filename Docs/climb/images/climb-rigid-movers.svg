@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="430" viewBox="0 0 960 430" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif">
+<title>Three panels. 1, one anchor, two sources: a creature's skin, a triangle with barycentric weights read every tick, and a rigid mover, a fan blade with the ridden point kept in the blade component's own space; between two ticks either gives the same rigid motion, the point moved from From to To and the frame turned by delta R, and whatever rides it moves by P' = To + delta R (P - From). 2, the climber's up on a fast spin: a windmill blade turning about the wall's normal; below the settle speed, 60 degrees a second, the climber settles back toward gravity's up as on the giant; spinning faster for half a second, it rides the spin as its world, its reference up carried with the blade; slower again for as long, gravity's returns, eased in. 3, opting in: the tag Climb.RidesMover on the component or its actor, the component Movable and not simulating physics, moved by a ticking component such as a rotating movement component, its actor's Tick or the level Blueprint's Tick, which the climb ticks after; the capsule ignores only the ridden component, so the next blade still collides; a jump faster than 30 metres or 720 degrees a second drops the anchor; a let-go keeps the blade's tangential velocity.</title>
+<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke"/></marker></defs>
+<rect x="0.5" y="0.5" width="959" height="429" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<line x1="320.0" y1="20.0" x2="320.0" y2="410.0" stroke="#d0d7de" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="640.0" y1="20.0" x2="640.0" y2="410.0" stroke="#d0d7de" stroke-width="1.2" stroke-linecap="round"/>
+<text x="20.0" y="32.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">1. One anchor, two sources</text>
+<text x="20.0" y="50.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">The same motion from a skin or a rigid mover.</text>
+<polygon points="40.0,150.0 120.0,95.0 135.0,170.0" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.4" stroke-linejoin="round"/>
+<circle cx="100.0" cy="140.0" r="4" fill="#bf3989" stroke="#ffffff" stroke-width="1.2"/>
+<text x="38.0" y="190.0" fill="#1f2328" font-size="11" font-weight="600" text-anchor="start">a creature's skin:</text>
+<text x="38.0" y="206.0" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="start">a triangle + barycentric</text>
+<text x="38.0" y="220.0" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="start">weights, read every tick</text>
+<polygon points="237.1,151.7 259.7,93.8 242.6,88.3 226.9,148.3" fill="none" stroke="#8c959f" stroke-width="1.4" stroke-linejoin="round" stroke-dasharray="4 3"/>
+<polygon points="228.0,153.6 266.8,202.1 280.2,190.1 236.0,146.4" fill="none" stroke="#8c959f" stroke-width="1.4" stroke-linejoin="round" stroke-dasharray="4 3"/>
+<polygon points="230.9,144.7 169.5,154.1 173.2,171.7 233.1,155.3" fill="none" stroke="#8c959f" stroke-width="1.4" stroke-linejoin="round" stroke-dasharray="4 3"/>
+<polygon points="237.4,150.0 241.0,88.0 223.0,88.0 226.6,150.0" fill="#eaf2fc" stroke="#2f7fd6" stroke-width="1.4" stroke-linejoin="round"/>
+<polygon points="229.3,154.7 281.2,188.8 290.2,173.2 234.7,145.3" fill="#eaf2fc" stroke="#2f7fd6" stroke-width="1.4" stroke-linejoin="round"/>
+<polygon points="229.3,145.3 173.8,173.2 182.8,188.8 234.7,154.7" fill="#eaf2fc" stroke="#2f7fd6" stroke-width="1.4" stroke-linejoin="round"/>
+<circle cx="232.0" cy="150.0" r="9" fill="#ffffff" stroke="#1f2328" stroke-width="1.4"/>
+<circle cx="246.8" cy="104.3" r="4" fill="#ffffff" stroke="#bf3989" stroke-width="1.4" stroke-dasharray="2 2"/>
+<circle cx="232.0" cy="102.0" r="4" fill="#bf3989" stroke="#ffffff" stroke-width="1.2"/>
+<path d="M 246.8 104.3 A 48 48 0 0 0 236.0 103.0" fill="none" stroke="#bf3989" stroke-width="1.4" stroke-linecap="round" marker-end="url(#arr)"/>
+<text x="218.0" y="106.0" fill="#bf3989" font-size="10.5" font-weight="600" text-anchor="end">To</text>
+<text x="254.8" y="106.3" fill="#bf3989" font-size="10.5" font-weight="600" text-anchor="start">From</text>
+<text x="178.0" y="220.0" fill="#1f2328" font-size="11" font-weight="600" text-anchor="start">a rigid mover: the point</text>
+<text x="178.0" y="236.0" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="start">in the blade's own space</text>
+<text x="20.0" y="268.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">Between two ticks, either gives:</text>
+<text x="20.0" y="288.0" fill="#1f2328" font-size="12" font-weight="600" text-anchor="start">P′ = To + ΔR (P − From)</text>
+<text x="20.0" y="306.0" fill="#1f2328" font-size="11.5" font-weight="600" text-anchor="start">ΔR = R(now) · R(last)⁻¹</text>
+<text x="20.0" y="332.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">The body, each held limb and the corner</text>
+<text x="20.0" y="348.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">turn's spots ride it, unchanged: holds on</text>
+<text x="20.0" y="364.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">two pieces each follow their own; the leash</text>
+<text x="20.0" y="380.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">and the re-grip queue handle a gap.</text>
+<text x="20.0" y="402.0" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="start">FRogueRideAnchor (was FRogueSkinAnchor).</text>
+<text x="340.0" y="32.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">2. The climber's up on a fast spin</text>
+<text x="340.0" y="50.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">A windmill blade: a spin about the wall's normal.</text>
+<polygon points="447.8,226.5 505.0,139.4 479.0,124.4 432.2,217.5" fill="#eaf2fc" stroke="#2f7fd6" stroke-width="1.4" stroke-linejoin="round"/>
+<circle cx="440.0" cy="222.0" r="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.4"/>
+<path d="M 486.0 228.0 A 46 46 0 0 0 470.0 187.0" fill="none" stroke="#2f7fd6" stroke-width="1.6" stroke-linecap="round" marker-end="url(#arr)"/>
+<text x="494.0" y="214.0" fill="#2f7fd6" font-size="10.5" font-weight="600" text-anchor="start">spin</text>
+<circle cx="473.0" cy="164.8" r="5" fill="#bf3989" stroke="#ffffff" stroke-width="1.2"/>
+<line x1="473.0" y1="164.8" x2="492.0" y2="131.9" stroke="#bf3989" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arr)"/>
+<text x="496.0" y="127.9" fill="#bf3989" font-size="10.5" font-weight="600" text-anchor="start">climber's up</text>
+<line x1="473.0" y1="164.8" x2="473.0" y2="124.8" stroke="#8c959f" stroke-width="1.6" stroke-linecap="round" marker-end="url(#arr)"/>
+<text x="467.0" y="120.8" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="end">gravity's</text>
+<line x1="473.0" y1="164.8" x2="494.9" y2="142.9" stroke="#1b9aaa" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="4 3" marker-end="url(#arr)"/>
+<text x="340.0" y="268.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">Slower than the settle (60°/s): gravity's up,</text>
+<text x="340.0" y="284.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">as on the giant - settle while moving, the turn</text>
+<text x="340.0" y="300.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">in place at rest.</text>
+<text x="340.0" y="324.0" fill="#1f2328" font-size="11" font-weight="600" text-anchor="start">Faster for 0.5 s: the mover's frame - the</text>
+<text x="340.0" y="340.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">reference up (cyan) rides the blade, so the</text>
+<text x="340.0" y="356.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">settle and the turn in place don't fight it.</text>
+<text x="340.0" y="380.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">Slower again for 0.5 s: gravity's, eased in.</text>
+<text x="340.0" y="400.0" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="start">Corner turns and mantles still need upright.</text>
+<text x="660.0" y="32.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">3. Opting in</text>
+<text x="660.0" y="50.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">Explicit, per component or actor.</text>
+<text x="660.0" y="84.0" fill="#2f7fd6" font-size="11" font-weight="600" text-anchor="start">Tag</text>
+<text x="740.0" y="84.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">Climb.RidesMover, on the</text>
+<text x="740.0" y="100.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">component or its actor</text>
+<text x="660.0" y="124.0" fill="#2f7fd6" font-size="11" font-weight="600" text-anchor="start">Component</text>
+<text x="740.0" y="124.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">Movable, not simulating</text>
+<text x="740.0" y="140.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">physics</text>
+<text x="660.0" y="164.0" fill="#2f7fd6" font-size="11" font-weight="600" text-anchor="start">Moved by</text>
+<text x="740.0" y="164.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">a ticking component, its actor's</text>
+<text x="740.0" y="180.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">Tick or the level Blueprint's:</text>
+<text x="740.0" y="196.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">the climb ticks after it</text>
+<text x="660.0" y="220.0" fill="#2f7fd6" font-size="11" font-weight="600" text-anchor="start">Collision</text>
+<text x="740.0" y="220.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">only the ridden piece is</text>
+<text x="740.0" y="236.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">ignored: the next blade collides</text>
+<text x="660.0" y="260.0" fill="#2f7fd6" font-size="11" font-weight="600" text-anchor="start">Teleport</text>
+<text x="740.0" y="260.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">past 30 m/s or 720°/s in a tick:</text>
+<text x="740.0" y="276.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">the anchor is dropped</text>
+<text x="660.0" y="300.0" fill="#2f7fd6" font-size="11" font-weight="600" text-anchor="start">Let-go</text>
+<text x="740.0" y="300.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">keeps the blade's velocity</text>
+<text x="660.0" y="360.0" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="start">Not ridden: anything simulating physics,</text>
+<text x="660.0" y="376.0" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="start">a piece without the tag (static ground).</text>
+<text x="660.0" y="398.0" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="start">Turned by a Level Sequence: a frame late.</text>
+</svg>
