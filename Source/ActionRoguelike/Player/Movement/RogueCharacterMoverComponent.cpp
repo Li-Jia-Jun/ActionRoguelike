@@ -963,8 +963,9 @@ void URogueCharacterMoverComponent::HandleMovementModeChanged(const FName& Previ
 	const UBaseMovementMode* NewMode = FindMovementModeByName(NewMovementModeName);
 	UpdateClimbCreatureIgnore(NewMode && NewMode->HasGameplayTag(RogueSharedGameplayTags::Mover_Climb, /*bExactMatch*/ false));
 
-	// The climber's own up belongs to the sustained climb: out of it (a traversal heads for gravity-upright poses, the air and the
-	// ground stand upright) it's gravity's again, and the next climb starts from gravity's (RefreshClimbUp).
+	// The climber's own up belongs to the sustained climb: out of it (a traversal builds its own poses - the mantle's
+	// gravity-upright, the corner turn's along its corner line -, the air and the ground stand upright) it's gravity's again, and
+	// the next climb starts from gravity's (RefreshClimbUp), or from the capsule a corner turn hands back (HandCornerTurnRideToClimb).
 	if (!NewMode || !NewMode->HasGameplayTag(RogueSharedGameplayTags::Mover_Climb_Sustained, /*bExactMatch*/ true))
 	{
 		bClimbUpValid = false;
@@ -6388,16 +6389,20 @@ FClimbCornerProbeResult URogueCharacterMoverComponent::ProbeCorner(float Side, c
 	}
 
 	// Mid (strike 1): rounding the corner, facing into the bisector - the ball where half the bend is turned, pushed out to the
-	// standoff and slid down to the body's height. Inner: the standoff off BOTH faces (nestled) -> Gap / cos(theta/2) along the
-	// bisector; outer: orbiting the edge at the standoff. In a clean crease that's the corner frame's own Mid; with clutter or a
-	// rounding, it's where the ball fit.
+	// standoff and slid along the corner line to the body's place on it. Inner: the standoff off BOTH faces (nestled) ->
+	// Gap / cos(theta/2) along the bisector; outer: orbiting the edge at the standoff. In a clean crease that's the corner frame's
+	// own Mid; with clutter or a rounding, it's where the ball fit.
+	// IN THE CORNER LINE'S FRAME: its up is the line (it lies across the bisector), so a leaning edge leans the body with it, as the
+	// clip's holds already do (the corner frame, SetupCornerTurnContactFrame) - not gravity's up flattened there, which crossed the
+	// edge by its lean; and the slide from the ball's hand-row height runs along the line, not gravity's, which moved Mid off a
+	// leaning edge. On an upright edge the line is gravity's up: as before.
 	const FVector Bisector = (N1 + N2).GetSafeNormal();
 	const float HalfCos = FMath::Cos(FMath::DegreesToRadians(Result.TurnDegrees * 0.5f));
 	const double MidPush = bInner ? Gap / FMath::Max(static_cast<double>(HalfCos), 0.1) : Gap;
-	const FQuat MidQuat = CornerFacingQuat(Up, Bisector);
-	FVector MidLoc = CornerPoseAtHeight(Up, Center, Samples[Reading.Mid].Center + Bisector * MidPush, Bisector);
+	const FQuat MidQuat = CornerFacingQuat(LineDir, Bisector);
+	FVector MidLoc = CornerPoseAtHeight(LineDir, Center, Samples[Reading.Mid].Center + Bisector * MidPush, Bisector);
 
-	// --- Stage 3: Mid fits the REAL climb capsule (the turn moves with collision relaxed: a pose left overlapping hands the
+	// --- Stage 3: Mid fits the REAL climb capsule (the turn's move is unswept: a pose left overlapping hands the
 	// climb a capsule inside the wall), pushed out along the bisector by up to 10 cm where something pokes in (the ball only
 	// felt the hand row's height). The new face's End - its room, fit and hand purchase - is the turn's to find as it reaches
 	// the corner (FindCornerTurnEnd): until then the turn can't go past the corner rest.
@@ -6451,10 +6456,11 @@ bool URogueCharacterMoverComponent::FindCornerTurnEnd(FTransform& OutEnd, uint8&
 	const bool bDebug = RogueClimbDebug::IsOn(CVarClimbingDebugCornerTurn);
 #endif
 	const bool bInner = (State.Type == ERogueClimbCornerType::Inner);
-	// Built in the turn's own up, not gravity's: a mover that rolled the climber at the corner rest rolled the corner with it, and
-	// the second half goes on round it in its frame - the ball's row, the End's facing and its height along the corner line. Where
-	// that puts the climber is the climb's to judge as it takes over: onto a face gravity calls ground, it lies there and the next
-	// input gets up (RefreshGetUpGround). On a static corner it's gravity's up, as before.
+	// Built in the turn's own up, the corner line (as Mid is), not gravity's: on a leaning edge the ball rolls straight away from it
+	// on the new face and End stands along it, level with Mid; a mover that rolled the climber at the corner rest rolled the line
+	// with it, and the second half goes on round it in its frame - the ball's row, the End's facing and its height along the line.
+	// Where that puts the climber is the climb's to judge as it takes over: onto a face gravity calls ground, it lies there and the
+	// next input gets up (RefreshGetUpGround). On an upright static corner it's gravity's up, as before.
 	const FVector Up = State.TurnUp.IsNearlyZero() ? GetUpDirection() : State.TurnUp.GetSafeNormal();
 	const FClimbRollingBallSettings BallSettings = MakeClimbBallSettings();
 	// The ball's centre rests a ball radius off the surface; the body rests the standoff off it - this much farther out.
@@ -6631,7 +6637,8 @@ UAnimSequence* URogueCharacterMoverComponent::GetCornerTurnAnimationFor(ERogueCl
 
 bool URogueCharacterMoverComponent::CanBeginCornerTurn(bool bRight) const
 {
-	// Upright enough (IsClimbUpUpright): the turn's poses are gravity-upright, and its first strike only eases a small roll away.
+	// Upright enough (IsClimbUpUpright): the probe reads the corner for an upright climber; the first strike rolls the body from
+	// there onto the corner line (Mid and End stand along it).
 	const FClimbCornerProbeResult& Corner = bRight ? RightCorner : LeftCorner;
 	return Corner.bAvailable && IsClimbUpUpright() && GetCornerTurnAnimationFor(Corner.Type, bRight) && CacheOwnerCharacter
 		&& CacheOwnerCharacter->GetMesh();
@@ -6688,8 +6695,8 @@ bool URogueCharacterMoverComponent::BeginCornerTurn(bool bRight)
 	CornerTurn.CornerDirection = Corner.CornerDirection;
 	CornerTurn.OldFaceNormalAtCorner = Corner.OldWallNormalAtCorner;
 	CornerTurn.TurnDegrees = Corner.TurnDegrees;
-	// The up the probe built Mid in (gravity's; the turn starts upright to it), carried with the crease from here.
-	CornerTurn.TurnUp = GetUpDirection();
+	// The turn's own up: the corner line (pointing up), the up the probe built Mid in - carried with the crease from here.
+	CornerTurn.TurnUp = Corner.CornerDirection.IsNearlyZero() ? GetUpDirection() : Corner.CornerDirection.GetSafeNormal();
 
 	// Per-strike warp, fixed for the whole turn: strike 1 = here -> Mid, strike 2 = Mid -> End. Cache where the UNWARPED
 	// clip would end each strike (and how far it rotates) - the warp maps that onto the target. Strike 2's End isn't known

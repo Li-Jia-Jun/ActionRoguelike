@@ -245,9 +245,10 @@ void URogueCharacterMoverComponent::HandCornerTurnRideToClimb(bool bOntoNewFace)
 		Anchor = FClimbRideAnchor();
 	}
 
-	// THE CLIMBER'S OWN UP starts as the capsule's. The turn's poses are upright, but a skin that turned under them turned them too:
-	// the climb keeps that roll (RefreshClimbUp; the settle takes it back as the body moves) rather than standing the body upright
-	// under its holds in one tick. On static ground it's the face's own up: no roll.
+	// THE CLIMBER'S OWN UP starts as the capsule's. The turn's poses stand along the corner line (a leaning edge leaves the body
+	// rolled with it), and a skin that turned under them turned them too: the climb keeps that roll (RefreshClimbUp; the settle takes
+	// it back as the body moves, the turn in place at rest) rather than standing the body upright under its holds in one tick. On an
+	// upright static corner it's the face's own up: no roll.
 	if (const USceneComponent* Updated = GetUpdatedComponent())
 	{
 		ClimbUp = Updated->GetComponentQuat().GetUpVector();

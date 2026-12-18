@@ -97,8 +97,8 @@ arms       : end ≤ standoff + CornerInnerArmDistance (inner) / CornerOuterArmD
 **Corner frame — no edge scan.** The corner is the exact intersection line of the two planes (`FMath::IntersectPlanes2`), oriented up and slid to the character's height. Both poses are built off it, same formula for both types:
 ```
 Away2 = ⊥ to the line, in face 2, pointing away from the corner   (toward +N1 inner, −N1 outer)
-End   = C + N2·standoff + Away2·EndOffset,   rot = MakeFromZX(WallUp2, −N2)   // climb's own pose → seamless hand-off
-Mid   = C + Bisector·r,   r = inner ? standoff / cos(θ/2) : standoff          // inner: off BOTH faces; outer: orbit the edge
+End   = C + N2·standoff + Away2·EndOffset,   rot = MakeFromZX(L, −N2)         // L = the corner line, pointing up
+Mid   = C + Bisector·r,   r = inner ? standoff / cos(θ/2) : standoff,   rot = MakeFromZX(L, −Bisector)   // inner: off BOTH faces; outer: orbit the edge
 ```
 Mid = strike 1 (round the corner), End = strike 2 (onto the new face) — matching the clips' two strikes, and the two warp targets later. `standoff` = the climb's one standoff (`GetClimbStandoff`, `ClimbWallStandoff`), so the End pose is what the climb holds.
 
@@ -140,8 +140,11 @@ rot(t)   = Slerp(I, Target·ClipEnd⁻¹, β(t)) · Clip(t).rot,   β = clip rot
 ```
 Exact at both ends, zero correction while the clip body is still (reach phases), deterministic under scrubbing. No layered move / montage for this traversal.
 
-**Strike 2 in the turn's own up.** The turn starts upright to gravity (`IsClimbUpUpright`), and the probe builds Mid in gravity's up. Strike 2's End is searched only as the playhead passes the corner rest (`FindCornerTurnEnd`; until the new face takes it, the turn holds at the rest), and it's built in the **turn's own up** (`FRogueCornerTurnState::TurnUp`): gravity's as the turn began, carried with the crease on a moving surface like the corner line.
-- A mover that rolls the climber while it rests at the corner rolls the second half too: the ball rolls along the new face in that frame, End faces the face and keeps Mid's height along the corner line. On a static corner it's gravity's up, as before.
+**The turn in the corner line's frame.** The turn starts with the climber upright to gravity (`IsClimbUpUpright`), but its poses stand along the **corner line L** (pointing up), not along gravity's up. Mid faces the bisector with L as its up, and slides along L from the ball's hand-row height to the body's place on the line. Strike 2's End is searched only as the playhead passes the corner rest (`FindCornerTurnEnd`; until the new face takes it, the turn holds at the rest), and it's built in the **turn's own up** (`FRogueCornerTurnState::TurnUp`): L as the turn began, carried with the crease on a moving surface.
+- **A leaning edge leans the body with it,** as the clip's holds already did (they're mapped through the corner frame, whose up is L). Gravity's up flattened onto the bisector crossed the edge by its lean, and sliding Mid along it moved Mid off the edge, by about the drop × tan(lean). On an upright edge L is gravity's up: as before.
+- **Strike 1 rolls the body onto the line,** and the turn hands the climb a body rolled with the edge. The climb keeps it (the climber's own up starts as the capsule's) and settles it back toward gravity's as the stick moves; at rest the turn in place re-grips it upright.
+- **No cap on the edge's lean yet:** a nearly horizontal edge would warp the sideways clip round what's really a ledge. Add a cap if a case looks awkward.
+- A mover that rolls the climber while it rests at the corner rolls the line too: the ball rolls straight away from the edge on the new face, End faces the face and keeps Mid's height along the line.
 - In the turn the climber's frame on a face is that up as well (`GetClimbWallUp`), so the End's hand-row check reads the face in it.
 - **No gravity check on the new face:** the climb judges it as it takes over. Rolled 90° on a spinning slab, the side face is now the slab's top: strike 2 ends lying on it and the next input gets up ([Get-up](get-up.md)). Its underside, a ceiling, has no touchable cells for the hand-row check (gravity still judges each cell), so the turn holds at the rest until ceiling climbing exists.
 

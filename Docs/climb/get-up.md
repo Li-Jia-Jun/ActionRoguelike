@@ -14,7 +14,7 @@ A climb can end up lying on walkable ground: a giant's skin turns under a restin
 | A corner strike (the playhead moving), mantle up / down, the get-up itself | doesn't: a fixed clip is playing |
 | Walking, falling | doesn't |
 
-- **The surface the body lies against, n:** the climb frame's normal; at a corner turn's rest, the crease's bisector (Mid's pose faces into it). On a moving giant both ride the skin. This is the body's plane: the climb frame is the surface along the body's whole column, feet to hands, eased. The get-up then stands on the ground under the pelvis, which can differ ([below](#the-get-up)).
+- **The surface the body lies against, n:** the climb frame's normal; at a corner turn's rest, the crease's bisector (Mid's pose faces into it, standing along the corner line). On a moving giant both ride the skin. This is the body's plane: the climb frame is the surface along the body's whole column, feet to hands, eased. The get-up then stands on the ground under the pelvis, which can differ ([below](#the-get-up)).
 - **Lying** (`RefreshGetUpGround`, in the pre-sim tick right after the climb surface):
   - starts once n · up ≥ cos `GetUpLieSlopeDegrees` (25°) has held for `GetUpLieSettleSeconds` (0.2 s);
   - ends once n · up < cos `MantleMaxWalkableSlopeDegrees` (30°).

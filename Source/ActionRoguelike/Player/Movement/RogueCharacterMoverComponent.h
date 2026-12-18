@@ -323,9 +323,10 @@ struct FRogueCornerTurnState
 	FVector CornerDirection = FVector::UpVector;
 	FVector OldFaceNormalAtCorner = FVector::ZeroVector;
 	float TurnDegrees = 0.0f;
-	// The turn's own up: the up its poses were built in (gravity's - the turn starts upright to it, IsClimbUpUpright), carried with
-	// the crease as the corner line is. Strike 2's End is built in it (FindCornerTurnEnd), and in the turn it's the climber's frame
-	// on a face (GetClimbWallUp): a mover that rolls the climber at the corner rest rolls the turn's second half with it.
+	// The turn's own up: the corner line, pointing up (CornerDirection as the turn began) - the up its poses are built in, Mid's
+	// and End's, so a leaning edge leans the body with it. Carried with the crease as the corner line is. Strike 2's End is built in
+	// it (FindCornerTurnEnd), and in the turn it's the climber's frame on a face (GetClimbWallUp): a mover that rolls the climber
+	// at the corner rest rolls the turn's second half with it.
 	FVector TurnUp = FVector::UpVector;
 	// Strike 2's target (StrikeTarget[1]) is found and valid. Until then the turn can't go past the corner rest.
 	bool bEndReady = false;
@@ -531,7 +532,8 @@ public:
 	float GetClimbUpRollDegrees() const { return bClimbUpValid ? ClimbUpGravityRollDegrees : 0.0f; }
 
 	// The climber is upright enough for a traversal (the corner turn, the mantle up): rolled no more than
-	// ClimbUpTraversalMaxRollDegrees from gravity's up. Those head for gravity-upright poses; their first strike eases the rest.
+	// ClimbUpTraversalMaxRollDegrees from gravity's up. The mantle heads for gravity-upright poses, the corner turn for its corner
+	// line's; their first strike eases the rest.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Moving Surface")
 	bool IsClimbUpUpright() const { return FMath::Abs(GetClimbUpRollDegrees()) <= ClimbUpTraversalMaxRollDegrees; }
 
@@ -1137,7 +1139,7 @@ protected:
 	// face, or a hair's penetration, isn't a miss.
 	bool DoesClimbCapsuleFit(const FVector& Center, const FVector& FaceNormal) const;
 
-	// A pose for a strike that moves with collision relaxed (the corner turn): it must fit the REAL climb capsule, no skin. Where
+	// A pose for a strike that moves unswept (the corner turn): it must fit the REAL climb capsule, no skin. Where
 	// something pokes in, it's pushed out along OutDirection by up to 10 cm (Location moved to the spot that fits). False if
 	// nothing within that fits.
 	bool FitClimbCapsulePushedOut(FVector& Location, const FQuat& Rotation, const FVector& OutDirection) const;
