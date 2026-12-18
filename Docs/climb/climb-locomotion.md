@@ -194,16 +194,16 @@ pass = the lead hand's next hold is surface a hand may touch
 - **The playhead:** the clean move phase, or the **last** one at idle. The clip stands frozen where it stopped and resumes from there. Checking from phase 0 there would judge another strike: it passes, takes one strike, blocks again, and stutters.
 - **The lead hand's next hold:**
   1. Take the clip the stick plays (`GetClimbClipForIntent`, the square intent) and that hand's next baked plant from the playhead, round the loop.
-  2. Its landing is placed by the mesh now, then carried along by the body's travel until it plants (the clip's `ClimbDistance` advance from the playhead to the plant).
+  2. Its landing is placed by the mesh now, then carried along by the body's travel until it plants (the clip's `ClimbDistance` advance from the playhead to the plant), **at most `ClimbSurfaceMapMoveLead`** (70 cm): the map reaches that far past the holds, and a longer stride is checked again as each hand lets go, the body closer by then.
   3. On the map, it's a hold if there's surface within half the snap radius that a hand may touch.
   - From idle or after a turn there's no lead hand: either hand's next hold will do, and the body is checked at the farther one.
 - **The top edge:** striding **up**, a hold past where the wall ends (no surface at all, not a ceiling) takes the edge itself: the first holdable surface below it, down to the hand row. So the climb goes on to a wall's top, where the mantle takes over, instead of stopping a stride short of the mantle's height band.
 - **The body at the destination:**
-  - The strip's frame, shifted along the surface by the stride (`SampleClimbStrip` with an offset). Its point is the surface under the destination body where there is some.
+  - The strip's frame, shifted along the surface by the stride, at most the lead (`SampleClimbStrip` with an offset). Its point is the surface under the destination body where there is some.
   - The overhang limit applies to that frame. A walkable destination is fine: arriving, the body lies there and the held stick gets up ([Get up](get-up.md)).
   - The climb capsule there (`ClimbCapsuleRadius`) is moved to the standoff off that surface, facing it, and fit-tested skin-shrunk (`DoesClimbCapsuleFit`, `ClimbFitSkin`).
 - **No turn limit by default.** The map already draws the climb / corner line: a bend it marches across is climbed, one it stops at is a corner. A per-stride limit would block a smooth cylinder: one ~90 cm strike round a 75 cm radius turns ~69°.
-- **Blocked → turn.** A blocked stride heading sideways (the corner turn's side rule: `|stick.y| ≥ CornerTurnIntentThreshold` and dominant) lets that side's corner probe reach to where the map's hand row ends ([Corner turns](corner-turns.md#blocked--turn)). So a turnable corner the climb stopped short of is offered, while a dead end (a thin wall) stays blocked.
+- **Blocked → turn.** A blocked stride heading sideways (the corner turn's side rule: `|stick.y| ≥ CornerTurnIntentThreshold` and dominant) lets that side's corner probe roll its ball out to `CornerBlockedMaxReach` (120 cm) instead of the arms ([Corner turns](corner-turns.md#blocked--turn)); the ball rolls on its own sweeps, past the map. So a turnable corner the climb stopped short of is offered, while a dead end (a thin wall) stays blocked.
 - Stopping a stride short of a dead end is intended. The check isn't relaxed to "the hands keep some purchase at the destination".
 - **Debug** (`game.climbing.DebugClimbMove`), while the stick is held:
   - **The ghost capsule at the destination:** green = clear, red = doesn't fit, orange = fits but the holds, lean or turn fail.

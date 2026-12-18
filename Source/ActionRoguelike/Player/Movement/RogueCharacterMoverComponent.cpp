@@ -3087,61 +3087,82 @@ URogueCharacterMoverComponent::FClimbMapShape URogueCharacterMoverComponent::Mak
 
 	// The HEADING in (s, t) = (right, up): the settled stick, as the stride check reads it right after this.
 	const FVector2D Heading = GetClimbStickHeading(InputCmd);
-	// A stride's travel along the surface: the farthest a stride check has measured, at least the fallback.
-	const double Travel = FMath::Max(static_cast<double>(ClimbStrideFallbackDistance), ClimbStrideMaxBodyTravel);
+	// THE LEAD: how far past the limbs' holds the map reaches toward the stick - the next strike's holds and the body there (the
+	// stride check reads no farther ahead). The map is built round the body every tick, so it needn't see a whole stride ahead.
+	const double Lead = FMath::Max(0.0f, ClimbSurfaceMapMoveLead);
 	// An axis LEADS when the push's part along it is at least sin 22.5 deg: the four straight directions lead on one axis, the
 	// four diagonals on both.
 	const double LeadPart = RogueClimbHeading::LeadPart;
 
+	// THE LIMBS' HOLDS in the frame the map is built in (s across, t up, from the capsule centre): the outermost on each side,
+	// the highest and the lowest. Where no limb holds yet (the grab), the idle clip's hand and feet rows stand in.
+	const FVector N = PlaneNormal.GetSafeNormal();
+	const FVector WallUp = GetClimbWallUp(N); // the climber's frame, as the map is built in
+	const FVector Right = FVector::CrossProduct(N, WallUp).GetSafeNormal();
+	double PinReach[2] = { 0.0, 0.0 }; // left, right
+	double HandRowHeight = 0.0;
+	double FeetRowHeight = 0.0;
+	GetClimbSeedRowHeights(HandRowHeight, FeetRowHeight);
+	double LimbTop = HandRowHeight;
+	double LimbBottom = FeetRowHeight;
+	if (!Right.IsZero())
 	{
-		// SIDEWAYS. The side heading out reaches past the blocked -> turn search (CornerBlockedMaxReach - past the map's edge the
-		// hand row would only "run on"); the other side(s) reach the corner arming, the hand window and the planted limbs (s in
-		// the frame the map is built in), plus a cell - every corner the probe publishes each tick stays measured.
-		const FVector N = PlaneNormal.GetSafeNormal();
-		const FVector WallUp = GetClimbWallUp(N); // the climber's frame, as the map is built in
-		const FVector Right = FVector::CrossProduct(N, WallUp).GetSafeNormal();
-		double PinReach[2] = { 0.0, 0.0 }; // left, right
-		if (!Right.IsZero())
+		for (const FClimbLimbPin* Pin : { &LeftFootPin, &RightFootPin, &LeftHandPin, &RightHandPin })
 		{
-			for (const FClimbLimbPin* Pin : { &LeftFootPin, &RightFootPin, &LeftHandPin, &RightHandPin })
+			if (Pin->bPinned)
 			{
-				if (Pin->bPinned)
-				{
-					const double S = FVector::DotProduct(Pin->Location - Center, Right);
-					double& Reach = PinReach[(S > 0.0) ? 1 : 0];
-					Reach = FMath::Max(Reach, FMath::Abs(S));
-				}
+				const FVector Offset = Pin->Location - Center;
+				const double S = FVector::DotProduct(Offset, Right);
+				double& Reach = PinReach[(S > 0.0) ? 1 : 0];
+				Reach = FMath::Max(Reach, FMath::Abs(S));
+				const double T = FVector::DotProduct(Offset, WallUp);
+				LimbTop = FMath::Max(LimbTop, T);
+				LimbBottom = FMath::Min(LimbBottom, T);
 			}
-		}
-		const double LeadReach = FMath::Max(HalfWidth, (CornerBlockedMaxReach > 0.0f) ? CornerBlockedMaxReach + SpacingX : 0.0);
-		const double HomeReach = FMath::Max(GetCornerArmReach(), static_cast<double>(ClimbHandWindowHalfWidth));
-		for (int32 SideIndex = 0; SideIndex < 2; ++SideIndex)
-		{
-			const double Side = (SideIndex == 0) ? -1.0 : 1.0;
-			const bool bLeads = Heading.X * Side >= LeadPart;
-			const double Reach = bLeads ? LeadReach : FMath::Min(FMath::Max(HomeReach, PinReach[SideIndex]) + SpacingX, LeadReach);
-			(SideIndex == 0 ? Shape.Left : Shape.Right) = Reach;
-		}
-
-		// UP / DOWN: the edge the stick heads moves out by the stride's travel up or down, plus a cell - the destination body
-		// (the stride check's strip) and the next holds get the coverage the body has now.
-		if (Heading.Y >= LeadPart)
-		{
-			Shape.ExtraAbove = Heading.Y * Travel + SpacingY;
-		}
-		else if (Heading.Y <= -LeadPart)
-		{
-			Shape.ExtraBelow = -Heading.Y * Travel + SpacingY;
 		}
 	}
 
 	{
-		// THE BODY BAND: the body's column to the stride's destination along s, +- the strip's half width and the cell the shape
-		// normal reads on either side. Straight up or down it's the body's own columns.
-		const double Lead = Heading.X * Travel;
+		// SIDEWAYS: each side reaches the corner arming, the hand window and the planted limbs (s in the frame the map is built
+		// in), plus a cell - every corner the probe publishes each tick stays measured; the side the stick heads reaches the lead
+		// past its outermost limb too. (The corner probe rolls its own ball from the map's seed: a blocked stride's corner search
+		// needs no map out there.)
+		const double HomeReach = FMath::Max(GetCornerArmReach(), static_cast<double>(ClimbHandWindowHalfWidth));
+		for (int32 SideIndex = 0; SideIndex < 2; ++SideIndex)
+		{
+			const double Side = (SideIndex == 0) ? -1.0 : 1.0;
+			const double Push = Heading.X * Side;
+			double Reach = FMath::Max(HomeReach, PinReach[SideIndex]) + SpacingX;
+			if (Push >= LeadPart)
+			{
+				Reach = FMath::Max(Reach, PinReach[SideIndex] + Push * Lead);
+			}
+			(SideIndex == 0 ? Shape.Left : Shape.Right) = Reach;
+		}
+	}
+
+	{
+		// UP / DOWN: the edge the stick heads moves out to the lead past the highest hold going up (the hands'), the lowest going
+		// down (the feet's) - the next holds and the body there get the coverage the body has now. Rows only in the body band.
+		const double MapTop = ClimbSurfaceMapTop - ClimbCapsuleShift; // as BuildClimbSurfaceMap places them: from the capsule centre
+		const double MapBottom = ClimbSurfaceMapBottom - ClimbCapsuleShift;
+		if (Heading.Y >= LeadPart)
+		{
+			Shape.ExtraAbove = FMath::Max(0.0, LimbTop + Heading.Y * Lead - MapTop);
+		}
+		else if (Heading.Y <= -LeadPart)
+		{
+			Shape.ExtraBelow = FMath::Max(0.0, MapBottom - (LimbBottom + Heading.Y * Lead));
+		}
+	}
+
+	{
+		// THE BODY BAND: the body's column to the lead along s, +- the strip's half width and the cell the shape normal reads on
+		// either side. Straight up or down it's the body's own columns.
+		const double LeadS = Heading.X * Lead;
 		const double Margin = FMath::Max(0.0f, ClimbFrameStripHalfWidth) + SpacingX;
-		Shape.BandMinS = FMath::Min(0.0, Lead) - Margin;
-		Shape.BandMaxS = FMath::Max(0.0, Lead) + Margin;
+		Shape.BandMinS = FMath::Min(0.0, LeadS) - Margin;
+		Shape.BandMaxS = FMath::Max(0.0, LeadS) + Margin;
 	}
 	return Shape;
 }
@@ -4143,6 +4164,9 @@ bool URogueCharacterMoverComponent::ValidateClimbStride(const FVector& StickUpRi
 		return true; // nothing to judge by: don't block
 	}
 	const FVector Up = GetUpDirection();
+	// Read no farther ahead than the map's lead (ClimbSurfaceMapMoveLead): the hold a hand swings to, and the body there, at most
+	// that far on. A longer stride is checked again as each hand lets go, the body closer by then.
+	const double Lead = FMath::Max(0.0f, ClimbSurfaceMapMoveLead);
 
 	// --- THE CLIP'S OWN ANSWER: the clip this stick plays (Clip, at PhaseTime), each hand's next hold in it, and how far the
 	// body travels until that hand plants (its ClimbDistance advance from the playhead, round the loop). With a LeadHand (the
@@ -4202,9 +4226,9 @@ bool URogueCharacterMoverComponent::ValidateClimbStride(const FVector& StickUpRi
 			BodyTravel = FMath::Max(BodyTravel, HandTravel);
 
 			// Where it lands: the baked hold on the flat wall now (the in-place clip's landing on today's root), carried along by
-			// the body's travel until it plants - read on the map. Surface there (within half the snap radius, where the warp is
-			// full) that a hand may touch = a hold.
-			const FVector2D HoldUV = Map.ToUV(MeshXform.TransformPosition(Next->Landing.GetLocation())) + Heading * HandTravel;
+			// the body's travel until it plants (at most the lead) - read on the map. Surface there (within half the snap radius,
+			// where the warp is full) that a hand may touch = a hold.
+			const FVector2D HoldUV = Map.ToUV(MeshXform.TransformPosition(Next->Landing.GetLocation())) + Heading * FMath::Min(HandTravel, Lead);
 			FVector2D SurfaceUV = HoldUV;
 			double SnapDistance = 0.0;
 			bool bHold = Map.FindSurface(HoldUV, SurfaceUV, SnapDistance) && SnapDistance <= 0.5 * Map.SnapRadius;
@@ -4244,27 +4268,25 @@ bool URogueCharacterMoverComponent::ValidateClimbStride(const FVector& StickUpRi
 		BodyTravel = ClimbStrideFallbackDistance; // the clip can't say (no holds / no ClimbDistance): a nominal stride
 	}
 	Verdict.BodyTravel = BodyTravel;
-	ClimbStrideMaxBodyTravel = FMath::Max(ClimbStrideMaxBodyTravel, BodyTravel); // the map's band and up / down lead reach this far
 	// HANDS DECIDE: the lifting hand's next hold - or, from idle / a turn, at least one hand's - on the surface (no baked holds
 	// to check = no verdict from them).
 	Verdict.bHandsOk = HandsChecked == 0 || HandsOnSurface > 0;
 
-	// --- THE BODY AT THE DESTINATION: the strip's frame there (shifted along the surface by the stride), its point the surface
-	// under the destination body where there is some.
-	const FVector2D Offset = Heading * BodyTravel;
+	// --- THE BODY AT THE DESTINATION: the strip's frame there (shifted along the surface by the stride, at most the lead), its
+	// point the surface under the destination body where there is some.
+	const FVector2D Offset = Heading * FMath::Min(BodyTravel, Lead);
 	if (!bWarnedStrideOutsideBand && Map.Columns > 1)
 	{
 		// The strip there (+- its half width and the shape normal's cell) should lie inside the map's body band, where the rows
-		// between the rails are measured. A stride longer than any before (the band follows ClimbStrideMaxBodyTravel from now on)
-		// or a narrow band reaches past it - said once.
+		// between the rails are measured. A strip wider than the band's margin reaches past it - said once.
 		const double Reach = FMath::Max(0.0f, ClimbFrameStripHalfWidth) + Map.Spacing().X;
 		const double BandMin = Map.CellUV(Map.BandFirstColumn, 0).X;
 		const double BandMax = Map.CellUV(Map.BandLastColumn, 0).X;
 		if ((Map.BandFirstColumn > 0 && Offset.X - Reach < BandMin - 1.0) || (Map.BandLastColumn < Map.Columns - 1 && Offset.X + Reach > BandMax + 1.0))
 		{
 			bWarnedStrideOutsideBand = true;
-			UE_LOG(LogTemp, Log, TEXT("[ClimbMap] the stride check's destination strip (s %.0f .. %.0f cm, a %.0f cm stride) reaches past the map's body band (s %.0f .. %.0f cm) - its rows there are extended from the rails, not measured. The band follows the longest stride from now on (said once)."),
-				Offset.X - Reach, Offset.X + Reach, BodyTravel, BandMin, BandMax);
+			UE_LOG(LogTemp, Log, TEXT("[ClimbMap] the stride check's destination strip (s %.0f .. %.0f cm, %.0f cm on) reaches past the map's body band (s %.0f .. %.0f cm) - its rows there are extended from the rails, not measured (said once)."),
+				Offset.X - Reach, Offset.X + Reach, Offset.Size(), BandMin, BandMax);
 		}
 	}
 	FVector DestNormal;

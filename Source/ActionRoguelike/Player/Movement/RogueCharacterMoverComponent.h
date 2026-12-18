@@ -1054,15 +1054,16 @@ protected:
 		double BandMaxS = TNumericLimits<double>::Max();
 	};
 
-	// The shape for this climbing tick, from the stick (the settled input the stride
-	// check reads right after) - each of the 8 directions leads on its own axes:
-	//  - SIDEWAYS: the side the stick heads (its sideways part >= sin 22.5 deg) reaches max(ClimbSurfaceMapHalfWidth,
-	//    CornerBlockedMaxReach + a cell) - the blocked -> turn search sees its full reach; any other side (both, with no
-	//    sideways push) reaches the corner arming (GetCornerArmReach), the hand window and the planted limbs, plus a cell.
-	//  - UP / DOWN: the edge the stick heads moves out by a stride (the stride check's travel x the push's up part) plus a cell,
-	//    so the destination body and the next holds are measured, not extended past the edge.
-	//  - THE BAND: the body's column to the stride's destination (the push's sideways part x the travel), +- the strip's half
-	//    width and a cell (the shape normal reads one cell either side).
+	// The shape for this climbing tick, from the stick (the settled input the stride check reads right after) and the limbs'
+	// holds - each of the 8 directions leads on its own axes, the map reaching ClimbSurfaceMapMoveLead past the holds it heads for:
+	//  - SIDEWAYS: each side reaches the corner arming (GetCornerArmReach), the hand window and the planted limbs, plus a cell;
+	//    the side the stick heads (its sideways part >= sin 22.5 deg) also the lead past its outermost limb (x that part).
+	//  - UP / DOWN: the edge the stick heads moves out to the lead (x the push's up part) past the highest hold going up (the
+	//    hands', at least the idle clip's hand row), the lowest going down (the feet's, at least its feet row) - so the next
+	//    holds and the body there are measured, not extended past the edge.
+	//  - THE BAND: the body's column to the lead (x the push's sideways part), +- the strip's half width and a cell (the shape
+	//    normal reads one cell either side).
+	// The corner and mantle probes trace on their own (the corner's ball only starts from the map's seed): no reach for them.
 	FClimbMapShape MakeClimbMapShape(const FMoverInputCmdContext& InputCmd, const FVector& Center, const FVector& PlaneNormal) const;
 
 	// The stick's HEADING on the wall, (right, up) normalized: the settled stick - zero in the entry's brace (the stick is
@@ -1789,6 +1790,13 @@ protected:
 
 	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm"))
 	float ClimbSurfaceMapTop = 90.0f;
+
+	// THE MOVE'S LEAD: how far past the limbs' holds the map reaches toward the stick (cm, along the surface) - past the hands'
+	// going up, the feet's going down, the outermost limb's sideways (MakeClimbMapShape). The next strike's holds and the body
+	// there are read within it: the stride check looks no farther ahead, and checks again as each hand lets go. The map is built
+	// round the body every tick, so it needn't see a whole stride ahead; the corner and mantle probes trace on their own.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float ClimbSurfaceMapMoveLead = 70.0f;
 
 	// The START trace (the one cell traced straight into the wall; the rest are marched) begins this far IN FRONT of the
 	// plane (cm) - past anything that bulges toward the climber (a hold), so it begins in free space.
@@ -2755,9 +2763,6 @@ protected:
 		TArray<TPair<FVector, bool>, TInlineAllocator<2>> Holds; // each hand's predicted hold, and whether there's surface there
 	};
 	FClimbStrideCheckDebug ClimbStrideCheckDebug;
-	// The farthest a stride check has measured the body travelling (cm): with ClimbStrideFallbackDistance, how far the map's body
-	// band and its up / down lead reach toward the stick (MakeClimbMapShape).
-	double ClimbStrideMaxBodyTravel = 0.0;
 	// One warning per session when a stride check's destination strip reaches past the map's body band (ValidateClimbStride).
 	bool bWarnedStrideOutsideBand = false;
 	// BOTH feet lack a reachable foothold -> the whole lower body hangs (dead-hang upper body). Set from the foot probes.

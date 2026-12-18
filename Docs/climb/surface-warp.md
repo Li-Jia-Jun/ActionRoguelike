@@ -11,7 +11,7 @@ The clip's flat `(u, v)` become **distances along the surface**. Its clearance `
 ## Pipeline
 ```
 component (pre-sim):  march the surface map (hand row → feet row → flood) → climb frame (rebase) → gates, stride check
-                      → pins through the map, leash on the map → corner probes where the hand row ends
+                      → pins through the map, leash on the map → corner probes (their ball from the hand seed)
 rig (anim):           input pose → weight shift → Climb Surface Warp → Climb Limb IK (stance curve)
 ```
 - The stance curve stays a pure IK weight, and the [Climb Limb IK](limb-ik.md) node is unchanged.
@@ -27,6 +27,11 @@ rig (anim):           input pose → weight shift → Climb Surface Warp → Cli
   - `Up` = gravity flattened onto the plane; `Right` = the climber's right (`Normal × Up`); `Normal` = out of the wall.
   - Built in the frame the climb had last tick (or the grab's holds). Then **rebased** onto this tick's climb frame (`Rebase`): the cells and their `(s, t)` stay, and the small turn between the two frames moves `(s, t)` only to second order.
 - **Grid:** `Columns × Rows` cells over `[Min, Max]` in **surface coordinates `(s, t)`**, in cm **along the surface**. Row 0 is the lowest.
+- **Its shape while climbing** (`MakeClimbMapShape`): the base grid (`ClimbSurfaceMapHalfWidth`, `Bottom` / `Top`) set the spacing, and each tick whole cells are added or dropped round it from the stick and the limbs' holds. The map is built round the body every tick, so it only needs the next strike's holds, not a whole stride ahead:
+  - **toward the stick:** `ClimbSurfaceMapMoveLead` (70 cm) past the holds it heads for (times the push's part on that axis): the hands' going up, the feet's going down, the outermost limb's sideways. Where no limb holds yet, the idle clip's hand and feet rows stand in;
+  - **each side otherwise:** the corner arming, the hand window or the planted limbs, plus a cell;
+  - **rows off the hand and feet rows** only in the body band: the body's column to the lead sideways, ± the strip's half width and a cell.
+  - The corner and mantle probes trace on their own (the corner's ball only starts from the map's seed): the map doesn't reach out for them.
 - **Per cell:**
   - `bValid`, plus the world `Point` and `Normal` of the surface;
   - its **class**, as data: `bTouchable` (a hand or a foot may touch it: not a ceiling) and `UpDot` (its lean);
@@ -75,7 +80,7 @@ The map **describes**; each reader decides for itself.
 | The climb frame | The body strip's coverage-weighted shape normals (`SampleShapeNormal`), the surface under the body |
 | The move direction ([Locomotion](climb-locomotion.md#move-direction-along-the-surface)) | The surface's shape normal a little ahead |
 | The stride check ([Locomotion](climb-locomotion.md#stride-check)) | The next hold (`FindSurface`), the destination strip |
-| The corner probe ([Corner turns](corner-turns.md)) | Where the hand row ends (`GetClimbHandRowRunLength`): face 1's normal and point there, its height |
+| The corner probe ([Corner turns](corner-turns.md)) | The hand seed (`StartCell`): where its rolling ball starts; the ball rolls on its own sweeps |
 | The warp, the pins, the leash (below) | `Sample`, `FindSurface`, `Locate`, the reach searches |
 
 **Retired: the 3×5 coverage grid.** Until 2026-11-28 a separate grid of 15 traces (plus a sweep) decided the climb and produced one averaged, smoothed "dominant plane", while the map only described the surface for the pose. Making the map the single source fixed four problems:
@@ -179,6 +184,7 @@ warped = lerp(flat, warped, weight)        (the rotation the same way)
 | `ClimbSurfaceMapColumns` × `Rows` | Component | 7 × 9 | Cells |
 | `ClimbSurfaceMapHalfWidth` | Component | 70 cm | Along the surface, to each side of the body |
 | `ClimbSurfaceMapBottom` / `Top` | Component | −110 / +90 cm | Along the surface, the wall's up. Keep both seed rows inside (a row outside is traced at the edge row, logged once) |
+| `ClimbSurfaceMapMoveLead` | Component | 70 cm | How far past the limbs' holds the map reaches toward the stick; the stride check reads no farther ahead |
 | `ClimbSurfaceMapFrontReach` / `BackReach` | Component | 40 / 80 cm | Seed traces, in front of / behind the plane (the grab probe: 0 / its derived reach, [Grab](climb-enter-detection.md#4-grab-off-the-wall); the frameless probe while climbing: 0 / `ClimbSampleReach`) |
 | `ClimbSurfaceMapMaxTurnPerCell` | Component | 50° | Sharper = an edge or corner: the march stops |
 | `ClimbSurfaceMapSnapCells` | Component | 1 cell | Snap radius past the wall's edge; the warp fades out from half of it |
@@ -211,7 +217,7 @@ warped = lerp(flat, warped, weight)        (the rotation the same way)
 - Holds and lips smaller than a cell are invisible to the swing (the pin's trace still finds them).
 - On a doubly curved surface (a sphere) the grid can't keep every spacing exact; rows and columns are exact, diagonals drift.
 - The hand seed moves with the body (another seed column, the lip search), and the grid sits up to half a cell off its nominal spot to line up with the hand height. So `(s, t)` can shift slightly on a curve.
-- Corners stay with the corner-turn system; the map only says where the hand row ends.
+- Corners stay with the corner-turn system; the map only gives its ball the hand seed to start from.
 - While the weight fades in / out, the clearance is a blend.
 - Keep `LimbReachSoftStartMidAngle` ≥ `LimbLeashMaxMidAngle`, or the reach cap bends held limbs toward the shoulder.
 - Holds land closer to the body on convex walls, so the body can outpace a planted limb. The leash and re-grip handle it; a curvature-aware stride is the next lever.
