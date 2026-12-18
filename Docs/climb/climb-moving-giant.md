@@ -176,7 +176,7 @@ The corner turn kept its strikes and its corner in world space, so on a walking 
   - A locked hold rides its own triangle, as in the climb. The climb's limb anchors carry straight through the turn, and each lock anchors its new hold (`RefreshClimbLimbAnchors`).
   - A hold not locked yet is mapped again every tick through the carried corner and traced onto its face where the face is now (`PredictCornerHold`, logged and drawn only for a new plant).
   - The reach leash drags a hold the skin pulls out of reach.
-- **The End search's direction** comes from the turn's side: End is measured along the way the ball rolls on the new face (its normal × up, times the side). On a real corner that's the same as before. A corner the skin has flattened can no longer flip it.
+- **The End search's direction** comes from the turn's side: End is measured along the way the ball rolls on the new face (its normal × the turn's own up, times the side; [Corner turns](corner-turns.md#corner-turns--input-driven-turn-c-done-clips--animbp-pending): the up the turn began in, carried with the crease). On a real corner that's the same as before. A corner the skin has flattened can no longer flip it.
 - **Handed back to the climb:** the face the turn ends on becomes the climb's body anchor, read on the turn's last tick, so the ride never skips a tick.
   - Settling back to the start hands back the start; reaching the end hands over the new face.
   - The climber's own up starts as the capsule's: a roll the skin gave the turn is kept, and the settle takes it back as the body moves.

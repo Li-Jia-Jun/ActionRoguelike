@@ -109,7 +109,7 @@ A mantle pulls the body up and over a lip. Where a slab leans back onto a gently
 - **The ease reads the montage's weight after the move each frame:** if the anim updates after it, the ease runs a frame behind the blend (a frame's share of the ~30 cm move: a centimetre or two).
 - **A face-up clip doesn't fit:** the climber always lies face down.
 - **Lying with no input waits:** the climber holds the ground until you push, on static ground too.
-- **On static ground lying comes from shallow crests:** a steep top is mantled first, the grab won't take a walkable face, and a corner turn isn't offered onto one. It comes from a top the face meets at under 30° (crawled over), a slope the climb descends onto, a corner rest the skin turns, and the giant.
+- **On static ground lying comes from shallow crests:** a steep top is mantled first, the grab won't take a walkable face, and a corner turn isn't offered onto one. It comes from a top the face meets at under 30° (crawled over), a slope the climb descends onto, a corner rest the skin turns, a corner turn a mover rolled onto a face that became ground (its second half is built in the turn's own up, [Corner turns](corner-turns.md)), and the giant.
 - **A planar top between 25° and 30°** (a sloped roof, not a rounded top) never gets the body lying, so the climb crawls on up it. If it shows: on static ground, enter lying at the walkable limit and keep the 25° margin for moving skins (the reason it's there).
 
 ## To check in PIE
@@ -119,4 +119,5 @@ A mantle pulls the body up and over a lip. Where a slab leans back onto a gently
 - A slope between 25° and 30°: the climb climbs on; it lies only within 25°.
 - A rounded top or a dome (your angle test scene): where the face meets the top at under 30°, the mantle stands down (`[MantleProbe] ... shallow top`), the climb crawls over the crest, and the held stick gets up on the top. A steeper top still mantles.
 - At a corner rest the skin turns walkable: the push gets up instead of starting strike 2.
+- A corner turn held at its rest while a spinning slab rolls it 90° (`TestClimbAngles`): push on, strike 2 ends lying on the slab's top, and the held stick gets up.
 - Without `GetUpMontage`: a walkable frame ends the climb as before.

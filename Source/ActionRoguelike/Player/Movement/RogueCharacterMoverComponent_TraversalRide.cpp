@@ -189,7 +189,8 @@ void URogueCharacterMoverComponent::CarryCornerTurnWithSkin()
 	}
 
 	// THE CREASE: Mid - strike 1's target and strike 2's start, with where strike 2's unwarped clip ends; the corner line End is
-	// searched from; the live corner frame the clip's holds are mapped through; and End itself until it's found (it holds Mid's place).
+	// searched from, and the turn's own up End is built in; the live corner frame the clip's holds are mapped through; and End itself
+	// until it's found (it holds Mid's place).
 	if (bMoves[RogueCornerRide::Crease])
 	{
 		const FRogueRideMotion& M = Motion[RogueCornerRide::Crease];
@@ -203,6 +204,7 @@ void URogueCharacterMoverComponent::CarryCornerTurnWithSkin()
 		State.CornerPoint = M.MovePoint(State.CornerPoint);
 		State.CornerDirection = M.MoveVector(State.CornerDirection);
 		State.OldFaceNormalAtCorner = M.MoveVector(State.OldFaceNormalAtCorner);
+		State.TurnUp = M.MoveVector(State.TurnUp);
 		MoveCornerFrame(M, State.LiveFrame);
 	}
 
@@ -218,9 +220,9 @@ void URogueCharacterMoverComponent::CarryCornerTurnWithSkin()
 		}
 	}
 
-	// THE CAPSULE: where the strike now has it at this playhead - the same pose, its ends where the skin took them. Collision is off
-	// in the turn (URogueCornerTurnMode::Activate), so it's moved, not swept. CheckForExternalMovement hands it to the sim as its
-	// start, and the mode moves on from there.
+	// THE CAPSULE: where the strike now has it at this playhead - the same pose, its ends where the skin took them. Moved, not swept,
+	// like the turn's own move (URogueCornerTurnMode). CheckForExternalMovement hands it to the sim as its start, and the mode moves
+	// on from there.
 	const int32 Strike = (State.Playhead <= State.RestTimes[1]) ? 0 : 1;
 	const FTransform Pose = EvaluateCornerTurnStrike(Strike, State.Playhead);
 	const FVector OldLocation = Updated->GetComponentLocation();

@@ -323,6 +323,10 @@ struct FRogueCornerTurnState
 	FVector CornerDirection = FVector::UpVector;
 	FVector OldFaceNormalAtCorner = FVector::ZeroVector;
 	float TurnDegrees = 0.0f;
+	// The turn's own up: the up its poses were built in (gravity's - the turn starts upright to it, IsClimbUpUpright), carried with
+	// the crease as the corner line is. Strike 2's End is built in it (FindCornerTurnEnd), and in the turn it's the climber's frame
+	// on a face (GetClimbWallUp): a mover that rolls the climber at the corner rest rolls the turn's second half with it.
+	FVector TurnUp = FVector::UpVector;
 	// Strike 2's target (StrikeTarget[1]) is found and valid. Until then the turn can't go past the corner rest.
 	bool bEndReady = false;
 	uint8 EndVerdictCode = 0; // the last End verdict logged (FClimbCornerProbeResult::VerdictCode's)
@@ -515,8 +519,9 @@ public:
 
 	// THE CLIMBER'S OWN UP, on a face with this normal: "up the wall" for the climb (the body's orientation, the surface map's rows,
 	// the move basis, the stick's X, the weight shift's axes). Gravity's up flattened onto the face, until a moving skin rolls the
-	// climber (RefreshClimbUp: carried with the skin, settled back toward gravity's while the stick moves the body). Gravity's
-	// own rules - a lean, a ceiling, the dead hang's drop, the mantle's lip, the corner probes - stay on GetUpDirection().
+	// climber (RefreshClimbUp: carried with the skin, settled back toward gravity's while the stick moves the body). In a corner
+	// turn, the turn's own up (FRogueCornerTurnState::TurnUp, carried with the crease). Gravity's own rules - a lean, a ceiling, the
+	// dead hang's drop, the mantle's lip, the corner probes - stay on GetUpDirection().
 	// See Docs/climb/climb-moving-giant.md.
 	FVector GetClimbWallUp(const FVector& Normal) const;
 

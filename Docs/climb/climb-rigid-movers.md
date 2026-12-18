@@ -50,7 +50,8 @@ On a creature the climber's own up rides the skin's roll, settles back toward gr
   - The turn in place's calm test then measures the turn relative to that frame (none), so it can still tidy a roll relative to the mover.
   - Slower than the settle for as long → gravity's reference again, eased back in at the settle speed.
   - **Rigid movers only.** On a creature the reference stays gravity's, as before (`ClimbRideSpinSpeed` is 0 on a skin).
-- **Gravity still gates the traversals:** the corner turn and the mantle up need the climber upright to gravity (`IsClimbUpUpright`, `ClimbUpTraversalMaxRollDegrees`), since their probes and poses are gravity-built. `GetClimbUpRollDegrees` stays the roll from gravity's up; the turn in place and the settle use the roll from the reference.
+- **Gravity still gates the traversals:** the corner turn and the mantle up start only with the climber upright to gravity (`IsClimbUpUpright`, `ClimbUpTraversalMaxRollDegrees`), since their probes and poses are gravity-built.
+  - A corner turn already under way goes on in its own up, carried with the corner: a spin at its rest rolls its second half with the wall. Rolled 90°, the face it turns onto is the slab's top: it ends lying there and the next input gets up ([Corner turns](corner-turns.md)). `GetClimbUpRollDegrees` stays the roll from gravity's up; the turn in place and the settle use the roll from the reference.
 
 ## The teleport guard
 A mover set with a teleport, or a rotation snapped in one frame, reads as a huge motion, and riding it would fling the climber.
@@ -87,7 +88,7 @@ The tag is fixed: `Climb.RidesMover`, on the component or its actor.
 - **Simulated physics bodies aren't ridden.**
 - **Fast spins drag holds on other pieces:** a hand on a static wall while the body rides a blade is dragged at the blade's speed until its step (at rest) or the clip's next swing (moving).
 - **A spin's frame is the body's mover's:** limbs on another piece turn with their own piece, but the reference up follows only the body's.
-- **Corner turns and mantles off a spinning blade** start only while it's near upright to gravity.
+- **Corner turns and mantles off a spinning blade** start only while it's near upright to gravity (a turn at its rest finishes in the blade's frame).
 
 ## To check in PIE
 - A fan or wheel tagged `Climb.RidesMover` (its blade component or the actor), the blade Movable, turned by a Rotating Movement component, its own Tick, or the level Blueprint's Tick (`TestClimbAngles`' Spin Wall: its mesh component is tagged).
@@ -96,4 +97,5 @@ The tag is fixed: `Climb.RidesMover`, on the component or its actor.
 - A hand on a static wall beside the blade: dragged, then re-gripped at rest.
 - Let go from a spinning blade: you fly off tangentially.
 - Teleport the fan (set its transform with teleport): `jumped ... let go of it`, no fling.
+- A corner turn held at its rest while the wall rolls 90°: push on, strike 2 ends lying on the slab's top, and the held stick gets up. Rolled the other way (onto its underside): the turn holds at the rest (`the new face has 0 hand hold(s)`); pull back to return.
 - The same fan without the tag: static, as before.
