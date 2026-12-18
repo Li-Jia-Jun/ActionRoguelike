@@ -33,9 +33,7 @@ public:
 
 	virtual void SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState) override;
 
-	// Relax the capsule's collision for the get-up: it starts turned onto the ground, and the root motion stands it up from there
-	// (the walking capsule's fit test, with its push-out, places it as Walking takes over).
-	virtual void Activate() override;
+	// Ends the get-up (EndGetUp) as Walking takes over.
 	virtual void Deactivate() override;
 
 protected:
@@ -43,7 +41,4 @@ protected:
 	virtual void OnUnregistered() override;
 
 	TObjectPtr<const UCommonLegacyMovementSettings> CommonLegacySettings;
-
-	// Capsule collision setting captured on Activate() and restored on Deactivate().
-	TEnumAsByte<ECollisionEnabled::Type> PrevCollisionEnabled = ECollisionEnabled::QueryAndPhysics;
 };

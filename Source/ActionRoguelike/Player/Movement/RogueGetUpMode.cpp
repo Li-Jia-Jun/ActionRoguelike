@@ -47,9 +47,8 @@ void URogueGetUpMode::SimulationTick_Implementation(const FSimulationTickParams&
 	OutputSyncState.MoveDirectionIntent = ProposedMove.bHasDirIntent ? ProposedMove.DirectionIntent : FVector::ZeroVector;
 	const float DeltaSeconds = Params.TimeStep.StepMs * 0.001f;
 
-	// THE FIRST TICK: the capsule onto the ground, where BeginGetUp placed the get-up (the clip's first frame lies on the body). Its
-	// collision is off (Activate), so it's put there, not swept. Everything after reads the component, not the sync state, which
-	// still holds the climb's pose on this tick.
+	// THE FIRST TICK: the capsule onto the ground, where BeginGetUp placed the get-up (the clip's first frame lies on the body): put
+	// there, not swept. Everything after reads the component, not the sync state, which still holds the climb's pose on this tick.
 	FTransform Start;
 	if (MoverComp->ConsumeGetUpStart(Start))
 	{
@@ -65,7 +64,10 @@ void URogueGetUpMode::SimulationTick_Implementation(const FSimulationTickParams&
 	const FVector MoveDelta = ProposedMove.LinearVelocity * DeltaSeconds;
 	if (!MoveDelta.IsNearlyZero() || !StartingQuat.Equals(TargetQuat))
 	{
-		UMovementUtils::TrySafeMoveUpdatedComponent(Params.MovingComps, MoveDelta, TargetQuat, true, Hit, ETeleportType::None, MoveRecord);
+		// Unswept: the capsule starts turned onto the ground, and the root motion stands it up from there (the walking capsule's fit
+		// test, with its push-out, places it as Walking takes over). The capsule keeps its collision (it isn't switched off for the
+		// get-up): it stays in its triggers and can be hit; only its own move isn't blocked.
+		UMovementUtils::TrySafeMoveUpdatedComponent(Params.MovingComps, MoveDelta, TargetQuat, /*bSweep*/ false, Hit, ETeleportType::None, MoveRecord);
 	}
 
 	// Then the clip's flat floor follows the real surface under its root (its height every tick, its tilt until the body stands), and
@@ -79,33 +81,11 @@ void URogueGetUpMode::SimulationTick_Implementation(const FSimulationTickParams&
 	UpdatedComponent->ComponentVelocity = FinalVelocity;
 }
 
-void URogueGetUpMode::Activate()
-{
-	Super::Activate();
-
-	if (const UMoverComponent* MoverComp = GetMoverComponent())
-	{
-		if (UPrimitiveComponent* Capsule = Cast<UPrimitiveComponent>(MoverComp->GetUpdatedComponent()))
-		{
-			PrevCollisionEnabled = Capsule->GetCollisionEnabled();
-			Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		}
-	}
-}
-
 void URogueGetUpMode::Deactivate()
 {
 	if (URogueCharacterMoverComponent* RogueMoverComp = Cast<URogueCharacterMoverComponent>(GetMoverComponent()))
 	{
 		RogueMoverComp->EndGetUp();
-	}
-
-	if (const UMoverComponent* MoverComp = GetMoverComponent())
-	{
-		if (UPrimitiveComponent* Capsule = Cast<UPrimitiveComponent>(MoverComp->GetUpdatedComponent()))
-		{
-			Capsule->SetCollisionEnabled(PrevCollisionEnabled);
-		}
 	}
 
 	Super::Deactivate();

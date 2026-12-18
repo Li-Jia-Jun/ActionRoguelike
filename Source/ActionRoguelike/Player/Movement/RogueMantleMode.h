@@ -31,11 +31,6 @@ public:
 
 	virtual void SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState) override;
 
-	// Relax the capsule's collision for the duration of the mantle so the authored, motion-warped root motion drives it
-	// freely up-and-over without snagging the wall/lip (the landing was capsule-fit-tested by the probe on entry).
-	virtual void Activate() override;
-	virtual void Deactivate() override;
-
 protected:
 	virtual void OnRegistered(const FName ModeName) override;
 	virtual void OnUnregistered() override;
@@ -44,7 +39,4 @@ protected:
 	void CaptureFinalState(USceneComponent* UpdatedComponent, const FMovementRecord& Record, const FMoverDefaultSyncState& StartSyncState, const FVector& AngularVelocityDegrees, FMoverDefaultSyncState& OutputSyncState) const;
 
 	TObjectPtr<const UCommonLegacyMovementSettings> CommonLegacySettings;
-
-	// Capsule collision setting captured on Activate() and restored on Deactivate().
-	TEnumAsByte<ECollisionEnabled::Type> PrevCollisionEnabled = ECollisionEnabled::QueryAndPhysics;
 };

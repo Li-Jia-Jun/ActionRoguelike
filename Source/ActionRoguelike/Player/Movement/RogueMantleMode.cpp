@@ -96,7 +96,10 @@ void URogueMantleMode::SimulationTick_Implementation(const FSimulationTickParams
 	FVector MoveDelta = ProposedMove.LinearVelocity * DeltaSeconds;
 	if (!MoveDelta.IsNearlyZero() || bIsOrientationChanging)
 	{
-		UMovementUtils::TrySafeMoveUpdatedComponent(Params.MovingComps, MoveDelta, TargetOrientQuat, true, Hit, ETeleportType::None, MoveRecord);
+		// Unswept, so the authored, motion-warped root motion drives the capsule freely up-and-over without snagging the wall/lip
+		// (the landing was capsule-fit-tested by the probe on entry). The capsule keeps its collision (it isn't switched off for the
+		// mantle): it stays in its triggers and can be hit; only its own move isn't blocked.
+		UMovementUtils::TrySafeMoveUpdatedComponent(Params.MovingComps, MoveDelta, TargetOrientQuat, /*bSweep*/ false, Hit, ETeleportType::None, MoveRecord);
 	}
 
 	if (Hit.IsValidBlockingHit())
@@ -117,35 +120,6 @@ void URogueMantleMode::CaptureFinalState(USceneComponent* UpdatedComponent, cons
 	OutputSyncState.SetTransforms_WorldSpace(FinalLocation, UpdatedComponent->GetComponentRotation(), FinalVelocity, AngularVelocityDegrees, nullptr /*no movement base*/);
 
 	UpdatedComponent->ComponentVelocity = FinalVelocity;
-}
-
-void URogueMantleMode::Activate()
-{
-	Super::Activate();
-
-	// Relax capsule collision so the warped root motion isn't pinned against the wall/lip during the up-and-over.
-	if (const UMoverComponent* MoverComp = GetMoverComponent())
-	{
-		if (UPrimitiveComponent* Capsule = Cast<UPrimitiveComponent>(MoverComp->GetUpdatedComponent()))
-		{
-			PrevCollisionEnabled = Capsule->GetCollisionEnabled();
-			Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		}
-	}
-}
-
-void URogueMantleMode::Deactivate()
-{
-	// Restore the capsule collision we relaxed on Activate() (the landing was fit-tested, so we end in a clear spot).
-	if (const UMoverComponent* MoverComp = GetMoverComponent())
-	{
-		if (UPrimitiveComponent* Capsule = Cast<UPrimitiveComponent>(MoverComp->GetUpdatedComponent()))
-		{
-			Capsule->SetCollisionEnabled(PrevCollisionEnabled);
-		}
-	}
-
-	Super::Deactivate();
 }
 
 void URogueMantleMode::OnRegistered(const FName InModeName)

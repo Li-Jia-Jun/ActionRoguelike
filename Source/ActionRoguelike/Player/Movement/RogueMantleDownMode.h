@@ -13,7 +13,7 @@ class UCommonLegacyMovementSettings;
  *
  * Entered from a grounded state (button-triggered) with an authored, motion-warped root-motion montage that carries
  * the character over the edge and down onto the wall face, ending by handing off to Climbing (not Walking). Like
- * URogueMantleMode the motion is an FLayeredMove_AnimRootMotion (OverrideAll), collision is relaxed for the traversal,
+ * URogueMantleMode the motion is an FLayeredMove_AnimRootMotion (OverrideAll), the clip's move is unswept,
  * and orientation is managed here - but INVERTED: the capsule HOLDS upright (matching the standing entry) until the
  * montage fires the tilt-blend event, then eases into the wall lean so the hand-off to the climb mode lands on climb's
  * exact wall-tilted orientation. The ~180deg facing turn rides the clip/warp; the event gates only the tilt.
@@ -32,11 +32,6 @@ public:
 
 	virtual void SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState) override;
 
-	// Relax the capsule's collision for the duration of the traversal so the warped root motion drives freely over the
-	// edge and down onto the face without snagging the lip (the hang spot was capsule-fit-tested by the probe on entry).
-	virtual void Activate() override;
-	virtual void Deactivate() override;
-
 protected:
 	virtual void OnRegistered(const FName ModeName) override;
 	virtual void OnUnregistered() override;
@@ -45,7 +40,4 @@ protected:
 	void CaptureFinalState(USceneComponent* UpdatedComponent, const FMovementRecord& Record, const FMoverDefaultSyncState& StartSyncState, const FVector& AngularVelocityDegrees, FMoverDefaultSyncState& OutputSyncState) const;
 
 	TObjectPtr<const UCommonLegacyMovementSettings> CommonLegacySettings;
-
-	// Capsule collision setting captured on Activate() and restored on Deactivate().
-	TEnumAsByte<ECollisionEnabled::Type> PrevCollisionEnabled = ECollisionEnabled::QueryAndPhysics;
 };

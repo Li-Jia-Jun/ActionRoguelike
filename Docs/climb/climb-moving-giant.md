@@ -169,7 +169,7 @@ The corner turn kept its strikes and its corner in world space, so on a walking 
 
 - **A spot with no skin under it** rides the start's. On static ground nothing moves, so a static corner turns as before.
 - **The capsule:** `CarryCornerTurnWithSkin`, first in the pre-sim tick (from `CarryClimbWithSkin`), applies the motions, then moves the capsule to the strike's pose at the playhead with its ends carried.
-  - Collision is off in the turn, so it's moved, not swept.
+  - The turn's own move is unswept, so it's moved, not swept, too (the capsule keeps its collision).
   - `CheckForExternalMovement` hands it to the sim, and the corner mode moves on from there.
   - The body's world-space offsets (the weight shift easing out, the camera ease) turn with it.
 - **The limbs:** the clip owns them during a strike, as in any move.

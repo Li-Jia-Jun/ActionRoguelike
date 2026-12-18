@@ -34,17 +34,9 @@ public:
 
 	virtual void SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState) override;
 
-	// Relax capsule collision for the turn: the path wraps a corner (outer) or tucks into it (inner), and both the Mid
-	// and End poses were fit-tested by the probe, so the clip path is trusted rather than slid against the faces.
-	virtual void Activate() override;
-	virtual void Deactivate() override;
-
 protected:
 	virtual void OnRegistered(const FName ModeName) override;
 	virtual void OnUnregistered() override;
 
 	TObjectPtr<const UCommonLegacyMovementSettings> CommonLegacySettings;
-
-	// Capsule collision setting captured on Activate() and restored on Deactivate().
-	TEnumAsByte<ECollisionEnabled::Type> PrevCollisionEnabled = ECollisionEnabled::QueryAndPhysics;
 };

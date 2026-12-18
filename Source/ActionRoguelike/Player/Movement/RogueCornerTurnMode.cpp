@@ -57,7 +57,9 @@ void URogueCornerTurnMode::SimulationTick_Implementation(const FSimulationTickPa
 	FTransform Target;
 	const ERogueCornerTurnStep Step = MoverComp->AdvanceCornerTurn(StickY, DeltaSeconds, Target);
 
-	// Move straight to the evaluated pose (collision is relaxed for the turn; see Activate).
+	// Move straight to the evaluated pose, unswept: the path wraps a corner (outer) or tucks into it (inner), and both the Mid and
+	// End poses were fit-tested by the probe, so the clip path is trusted rather than slid against the faces. The capsule keeps its
+	// collision (it isn't switched off for the turn): it stays in its triggers and can be hit; only its own move isn't blocked.
 	const FVector StartLocation = StartingSyncState->GetLocation_WorldSpace();
 	const FVector MoveDelta = Target.GetLocation() - StartLocation;
 	const FQuat TargetQuat = Target.GetRotation();
@@ -67,7 +69,7 @@ void URogueCornerTurnMode::SimulationTick_Implementation(const FSimulationTickPa
 	MoveRecord.SetDeltaSeconds(DeltaSeconds);
 	if (!MoveDelta.IsNearlyZero() || !StartingSyncState->GetOrientation_WorldSpace().Quaternion().Equals(TargetQuat, KINDA_SMALL_NUMBER))
 	{
-		UMovementUtils::TrySafeMoveUpdatedComponent(Params.MovingComps, MoveDelta, TargetQuat, true, Hit, ETeleportType::None, MoveRecord);
+		UMovementUtils::TrySafeMoveUpdatedComponent(Params.MovingComps, MoveDelta, TargetQuat, /*bSweep*/ false, Hit, ETeleportType::None, MoveRecord);
 	}
 
 	const FVector FinalLocation = UpdatedComponent->GetComponentLocation();
@@ -82,33 +84,6 @@ void URogueCornerTurnMode::SimulationTick_Implementation(const FSimulationTickPa
 		OutputState.MovementEndState.NextModeName = URogueClimbMode::ModeName;
 		OutputState.MovementEndState.RemainingMs = 0.0f;
 	}
-}
-
-void URogueCornerTurnMode::Activate()
-{
-	Super::Activate();
-
-	if (const UMoverComponent* MoverComp = GetMoverComponent())
-	{
-		if (UPrimitiveComponent* Capsule = Cast<UPrimitiveComponent>(MoverComp->GetUpdatedComponent()))
-		{
-			PrevCollisionEnabled = Capsule->GetCollisionEnabled();
-			Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		}
-	}
-}
-
-void URogueCornerTurnMode::Deactivate()
-{
-	if (const UMoverComponent* MoverComp = GetMoverComponent())
-	{
-		if (UPrimitiveComponent* Capsule = Cast<UPrimitiveComponent>(MoverComp->GetUpdatedComponent()))
-		{
-			Capsule->SetCollisionEnabled(PrevCollisionEnabled);
-		}
-	}
-
-	Super::Deactivate();
 }
 
 void URogueCornerTurnMode::OnRegistered(const FName InModeName)
