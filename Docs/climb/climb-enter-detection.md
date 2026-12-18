@@ -54,7 +54,7 @@ The map only **describes** the wall. Each cell records whether a hand may touch 
 
 - **Why split:** a steep facet, the top of a hold or a band of overhang shouldn't end a wall. The body's lean is judged once, on the frame.
   - Before the split, a scale-2 cylinder lying sideways in a wall couldn't be climbed: single cells around it lean past 40°, but the body's strip never does.
-- Keep the walkable slope under 90° minus the overhang limit (30° < 50°): its cosine (0.87) must stay above the overhang limit's sine (sin 40° ≈ 0.64). A frame that turns walkable hands off to walking rather than counting as a wall.
+- Keep the walkable slope under 90° minus the overhang limit (30° < 50°): its cosine (0.87) must stay above the overhang limit's sine (sin 40° ≈ 0.64). A frame that turns walkable isn't a wall: the body lies on it and the next input gets up ([Get up](get-up.md)), or without a get-up clip the climb hands off to walking.
 
 ## 3. The climb frame (`RefreshClimbFrame`)
 - **The normal** comes from the body **strip** (`SampleClimbStrip`):
@@ -118,7 +118,7 @@ The grab **detects far and fires late**. The probe finds the wall well out, even
   - otherwise a hand-row probe along the capsule's forward, out to `ClimbSampleReach` (70 cm).
 - **Then:** the full map → the frame → the gates (above).
 - **One hold = cling:** the climb mode zeros the along-wall input, and `GetClimbMoveSpeedFraction()` returns 0. The anim holds, and the hang blend collapses to the relaxed dead-hang idle.
-- **Can't hold → Falling:** a jump, or `CanClimbNow()` false. That means no wall at the hand row, the hand row lost its holds, or the frame overhangs past the limit. A frame that turns walkable hands off to walking. At a lip, the [mantle](mantle.md) catches it first.
+- **Can't hold → Falling:** a jump, or `CanClimbNow()` false. That means no wall at the hand row, the hand row lost its holds, or the frame overhangs past the limit. A frame that turns walkable holds when there's a get-up clip: the body lies there until the next input gets up ([Get up](get-up.md)); without one it hands off to walking. At a lip, the [mantle](mantle.md) catches it first.
 - **Traversals** (mantle, corner turn) own the pose meanwhile. The frame is invalid and the gate stays **open**: a traversal only hands back onto a face it validated, and the climb's exit check can run on the hand-off tick itself.
 - The stride the stick asks for is checked at its destination before it's taken: [Locomotion](climb-locomotion.md#stride-check).
 

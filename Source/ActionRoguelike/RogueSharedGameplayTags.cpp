@@ -12,4 +12,5 @@ namespace RogueSharedGameplayTags
 	UE_DEFINE_GAMEPLAY_TAG(Mover_Climb_MantleUp, "Mover.Climb.MantleUp");
 	UE_DEFINE_GAMEPLAY_TAG(Mover_Climb_MantleDown, "Mover.Climb.MantleDown");
 	UE_DEFINE_GAMEPLAY_TAG(Mover_Climb_CornerTurn, "Mover.Climb.CornerTurn");
+	UE_DEFINE_GAMEPLAY_TAG(Mover_Climb_GetUp, "Mover.Climb.GetUp");
 }

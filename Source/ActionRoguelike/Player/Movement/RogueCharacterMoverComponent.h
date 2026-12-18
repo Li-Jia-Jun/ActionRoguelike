@@ -607,6 +607,53 @@ public:
 	// false (mantle skipped) if the montage/warp component is missing.
 	bool BeginMantle();
 
+	// --- Get up (lying on walkable ground -> standing; RogueCharacterMoverComponent_GetUp.cpp) ---
+	// THE GET-UP RULE, one for every state no fixed clip owns - the climb (idle or moving) and a corner turn held at its rest;
+	// never a strike, a mantle or the get-up itself. The body LIES on the ground when the surface it lies against - the climb
+	// frame, or at the corner rest the crease Mid faces - slopes no more than GetUpLieSlopeDegrees for GetUpLieSettleSeconds;
+	// it stops lying once that slope passes MantleMaxWalkableSlopeDegrees. Lying, the climb holds the ground (no climbing
+	// moves), and the next input - any stick push, a held one included, or jump - gets up: GetUpMontage, a fixed clip with
+	// root motion, facing where the head pointed. URogueGetUpTransition asks ShouldBeginGetUp, ahead of every other climb
+	// transition (so at the corner rest a push gets up instead of driving the turn on), and BeginGetUp starts it.
+
+	// True while the get-up movement mode is the active movement mode.
+	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|GetUp")
+	bool IsGettingUp() const;
+
+	// True while the body lies on walkable ground where the rule applies: it holds there, and the next input gets up.
+	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|GetUp")
+	bool IsLyingOnGround() const { return bLyingOnGround; }
+
+	// The rule's verdict for this tick's input (URogueGetUpTransition).
+	bool ShouldBeginGetUp(const FMoverInputCmdContext& InputCmd) const;
+
+	// Starts the get-up (URogueGetUpTransition::Trigger): its start pose on the ground, the climb pose's offset, the montage and
+	// its root motion (as BeginMantle). Returns false (no get-up) if the montage or the mesh is missing.
+	bool BeginGetUp();
+
+	// The get-up mode's first tick: the capsule pose BeginGetUp put the get-up at (once; false after).
+	bool ConsumeGetUpStart(FTransform& OutStart);
+
+	// The get-up mode, after each tick's root motion: once the clip has stood the body up on its floor (the capsule's up within
+	// 30 deg of the floor's normal), the floor's slope eases out at GetUpUprightBlendSpeed - the capsule turned about the mesh's
+	// root, so the feet stay put - until the body stands on world-vertical. While the body still lies, nothing.
+	void StraightenGetUp(float DeltaSeconds);
+
+	// The get-up mode, after each tick's root motion and before StraightenGetUp: the clip's flat floor follows the real surface under
+	// the mesh's root. The capsule moves along the floor's normal until the root is on the surface (the root's straight line becomes
+	// the surface's curve), and while the body hasn't stood up yet the floor's normal eases toward the surface's there at
+	// GetUpSurfaceTurnSpeed, the capsule turned about the root. Only a walkable surface within 50 cm of the root.
+	void FollowGetUpSurface(float DeltaSeconds);
+
+	// The get-up mode as it ends (Deactivate): the follow's summary in the log (game.climbing.DebugDraw), the floor let go.
+	void EndGetUp();
+
+	// The body has stood up on the clip's floor: the capsule's up within 30 deg of the floor's normal (StraightenGetUp owns the tilt from
+	// then, FollowGetUpSurface before).
+	bool IsGetUpStanding() const;
+
+	UAnimMontage* GetGetUpMontage() const { return GetUpMontage; }
+
 	// --- Mantle down (climb down from an edge) ---
 
 	// True while the mantle-down movement mode is the active movement mode.
@@ -732,6 +779,19 @@ protected:
 	// The points ridden next tick, last thing in the pre-sim tick (the same pose the climb just read): the body's under the climb
 	// frame's point, every tick; a limb's at its hold, whenever it takes a new one.
 	void RefreshClimbSkinAnchors();
+
+	// THE GET-UP RULE's state, after RefreshClimbSurface (it reads this tick's climb frame): lying on the ground or not, with the
+	// hysteresis above; lying, the climb makes no moves (bCanMoveOnWall).
+	void RefreshGetUpGround();
+	// The mesh's ease while getting up (HandlePostFinalize): GetUpMeshEaseStart - the mesh held where the climb had it - at the
+	// montage's blend weight 0, none at full weight, in between by it. The montage's own crossfade, so the start doesn't pop.
+	FTransform GetGetUpMeshEase() const;
+	// The get-up montage's first frame as AUTHORED (its root as the clip has it - a clip can lie down by its root, Y down and Z along
+	// the body, or by its pose over an upright root), from its first segment: OutRootFromLocked = the root relative to where the
+	// montage locks it (RootMotionRootLock: the reference pose, the first frame or the origin), what the mesh must add to show the
+	// authored pose; OutPelvis = GetUpPelvisBoneName in the authored component space; OutHeadDir = the way from the pelvis to
+	// GetUpHeadBoneName along the authored floor (its XY plane).
+	bool GetGetUpClipStart(FTransform& OutRootFromLocked, FVector& OutPelvis, FVector& OutHeadDir) const;
 
 	// The limbs' part of each, shared by the climb and the corner turn: every limb carried by its own hold's motion (one with no
 	// skin found under its hold by Body; null: it stays) / anchored at its hold whenever it takes a new one.
@@ -2161,6 +2221,13 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float MantleUpIntentThreshold = 0.6f;
 
+	// With a get-up clip (GetUpMontage), a top that meets the climb's face at less than this bend - the angle between the face and
+	// the top where the mantle would land - isn't mantled: the climb crawls over the crest, lies on the top and the held stick gets
+	// up (the get-up rule). Only a slab leaning back onto a gently sloped top bends this little (a rounded top, a dome, a giant's
+	// shoulder): a wall to a flat top is 90 deg, a 45 deg slab to a flat top 45.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "deg", ClampMin = "0.0", ClampMax = "90.0"))
+	float MantleGetUpMaxBendDegrees = 30.0f;
+
 	// How fast the mantle eases its capsule from the climb's wall-tilted orientation back to world-vertical (interp
 	// speed; higher = snappier). Removes the orientation pop at the climb->mantle handoff on tilted walls. 0 = snap.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ClampMin = "0.0"))
@@ -2187,6 +2254,45 @@ protected:
 
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle")
 	FName MantleForwardWarpTargetName = FName("MantleForward");
+
+	// --- Get up (lying on walkable ground -> standing) ---
+	// Authored ROOT-MOTION get-up montage (DefaultSlot): face down at its first frame, lying along the root's forward (the head
+	// that way), standing at its end. Its Blend In is the crossfade from the climb pose; the climb's IK and weight shift fade over
+	// it. Unset = no lying: a climb frame that turns walkable ends the climb (hands off to walking), as before.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|GetUp")
+	TObjectPtr<UAnimMontage> GetUpMontage;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|GetUp")
+	float GetUpMontagePlayRate = 1.0f;
+
+	// The body lies on the ground once the surface it lies against slopes no more than this (degrees from level), for
+	// GetUpLieSettleSeconds; it stops lying once the slope passes MantleMaxWalkableSlopeDegrees. The gap keeps a moving skin
+	// hovering near the walkable limit from starting a get-up while you climb along it.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|GetUp", meta = (ForceUnits = "deg", ClampMin = "0.0", ClampMax = "89.0"))
+	float GetUpLieSlopeDegrees = 25.0f;
+
+	// How long the slope must stay within GetUpLieSlopeDegrees before the body counts as lying.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|GetUp", meta = (ForceUnits = "s", ClampMin = "0.0"))
+	float GetUpLieSettleSeconds = 0.2f;
+
+	// How fast the get-up straightens a slope out once the clip has stood the body up on it (interp speed; 0 = it stands
+	// perpendicular to the ground and walking stands it upright at the end).
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|GetUp", meta = (ClampMin = "0.0"))
+	float GetUpUprightBlendSpeed = 8.0f;
+
+	// The bone the get-up's start pose is placed by: the montage's first frame puts it where the body's is.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|GetUp")
+	FName GetUpPelvisBoneName = FName("pelvis");
+
+	// With the pelvis, which way the clip's first frame lies along its floor (pelvis -> head): turned onto the way the body's head points.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|GetUp")
+	FName GetUpHeadBoneName = FName("head");
+
+	// How fast the clip's floor turns to the surface under its root while the body hasn't stood up yet (interp speed; 0 = it keeps
+	// the floor it started on and only its height follows the surface). It starts from the ground under the pelvis; the root can be
+	// a metre away, where a curved surface faces another way.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|GetUp", meta = (ClampMin = "0.0"))
+	float GetUpSurfaceTurnSpeed = 10.0f;
 
 	// --- Mantle down (climb down from an edge) ---
 	// Stage 1 arming gate: a capsule in the lower front of the character. When it is collision-free the ground has
@@ -2856,8 +2962,8 @@ protected:
 	bool bMantleLedgeAvailable = false;
 	// Why the lip in reach can or can't be mantled (RefreshMantleProbe's readout): the verdict last logged, and the one
 	// waiting to hold for a moment before it is (a reading hovering on a threshold would log every tick).
-	uint8 MantleProbeLastVerdict = 0;
-	uint8 MantleProbePendingVerdict = 0;
+	uint16 MantleProbeLastVerdict = 0;
+	uint16 MantleProbePendingVerdict = 0;
 	double MantleProbePendingSince = 0.0;
 	FTransform MantleLandingTransformCache = FTransform::Identity;   // "forward" warp target: the landing on top
 	FTransform MantleEdgeTransformCache = FTransform::Identity;      // "up" warp target: the lip/edge at the wall face
@@ -2865,6 +2971,17 @@ protected:
 	// Set by OnMantleUprightBlendEvent when the montage fires the upright-blend event; reset per mantle in BeginMantle.
 	// Gates the mantle mode's ease-to-vertical (see ShouldMantleBlendUpright).
 	bool bMantleUprightBlendRequested = false;
+
+	// --- The get-up rule (RefreshGetUpGround, BeginGetUp) ---
+	bool bLyingOnGround = false;
+	double GetUpLieSinceMs = -1.0;                       // when the slope came within GetUpLieSlopeDegrees (-1 = it isn't)
+	FVector GetUpGroundNormal = FVector::ZeroVector;     // the surface the body lies against, this tick
+	FTransform GetUpStartPose = FTransform::Identity;    // the capsule on the ground, for the get-up mode's first tick
+	bool bGetUpStartPending = false;
+	FVector GetUpFloorNormal = FVector::ZeroVector;      // the clip's floor in the world while getting up: the ground's normal, then straightened
+	double GetUpSurfaceTotalGap = 0.0;                   // FollowGetUpSurface: how far off the clip's flat floor the root was moved, in all
+	double GetUpSurfaceMaxStep = 0.0;                    // ... and in its largest tick (EndGetUp's log)
+	FTransform GetUpMeshEaseStart = FTransform::Identity;   // the mesh's offset on the capsule that holds it where the climb had it (GetGetUpMeshEase)
 
 	// --- Cached mantle-down-probe state (refreshed each pre-sim-tick while grounded) ---
 	bool bMantleDownAvailable = false;

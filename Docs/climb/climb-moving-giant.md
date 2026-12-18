@@ -235,7 +235,7 @@ Not built; kept here until PIE shows these cases actually happen. A stretching s
 - **A fallback guard, if it still looks bad:** at the corner rest, if the live corner angle has dropped below about half the clip's, don't start strike 2.
 
 ## Limits
-- **Not the mantles yet.** A mantle still heads for targets kept in world space: on a moving giant it lags. The anchors are dropped during it and taken again on the first climbing tick back, so the ride resumes a tick later.
+- **Not the mantles or the get-up yet.** A mantle still heads for targets kept in world space, and the [get-up](get-up.md)'s root motion moves in the world: on a moving giant they lag. The anchors are dropped during it and taken again on the first climbing tick back, so the ride resumes a tick later.
 - **The corner frame rides one triangle,** the crease's. A crease the skin opens or closes turns the frame's face normals a little wrong; the trace onto the real face absorbs that for the holds.
 - **End is checked once,** when it's found (the capsule fit, the new face's hand purchase), not again as the skin moves.
 - **A carry the world blocks** (the giant walks you into a cliff) leaves the body behind; the standoff pulls it back.

@@ -1,0 +1,122 @@
+# Climbing — Get up
+
+A climb can end up lying on walkable ground: a giant's skin turns under a resting climber, a corner turn's carry hands back onto a face that became walkable, or the climb crests a shallow top, which it now crawls over instead of mantling ([below](#shallow-tops-no-mantle)). Before, the climb let go there on its own (`CanClimbNow()` false → Falling → land) and stood the capsule upright in one tick, even when the skin only passed through walkable for a moment. Now one rule, in the mover component, covers every state no fixed clip owns: **lying on the ground, the climb holds it, and the next input gets up** through an authored get-up clip. The body lies when the surface it lies against slopes within 25° for 0.2 s, **n · up ≥ cos 25°**, and stops lying once it passes the walkable limit, **n · up < cos 30°**. The get-up puts the clip's first frame, as authored, onto the ground under the pelvis (its floor on the ground's normal, its head's way on the body's, its pelvis on the body's at its own height): **mesh = (the root from where the montage locks it) · ClipToWorld**. A clip that lies down by its root, as the climb does, needs no turn, and its root motion stands the capsule up. The mesh is held where the climb had it and eased into its new place with the montage's own blend weight, **ease = (base⁻¹ · MeshOld · capsule⁻¹) × (1 − w)**, so the start doesn't pop; the AnimBP needs nothing get-up-specific. Part of the [Climbing docs](README.md).
+
+![Three panels, side views. 1, lying: the climb holds the ground. A climber lies face down along gently sloping ground, the climb capsule along the body; the ground counts as lying once its slope is within 25 degrees for 0.2 seconds, and stops counting past 30 degrees; lying, there are no climbing moves, and any stick push or jump gets up. 2, the mesh turns onto the ground, drawn for a clip lying by its pose over an upright root: the climb lies down by turning the mesh (its up along the body, toward the head), such a clip by its pose (its up the ground's normal); the clip's first frame is put on the ground under the pelvis, its floor on the ground's normal, its head's way on the body's, its pelvis on the body's; a clip lying by its root, Y down, needs no turn, and its root motion stands the capsule up itself; the mesh is held where the climb had it, an offset on the capsule eased out by the montage's own blend weight, so the outgoing climb pose doesn't jump. 3, crossfade, then stand: the montage blends in from the climb pose, the climb's IK and weight shift fade with it; the clip stands the body up on the slope, then the slope eases out to vertical about the feet; it ends in Walking after the walking capsule's fit test.](images/get-up.svg)
+
+## The rule
+- **Where it applies:** every state no fixed clip owns.
+
+| State | The rule |
+|---|---|
+| The climb, idle or moving | applies |
+| A corner turn held at its rest (the mid pose, the turn's idle) | applies |
+| A corner strike (the playhead moving), mantle up / down, the get-up itself | doesn't: a fixed clip is playing |
+| Walking, falling | doesn't |
+
+- **The surface the body lies against, n:** the climb frame's normal; at a corner turn's rest, the crease's bisector (Mid's pose faces into it). On a moving giant both ride the skin. This is the body's plane: the climb frame is the surface along the body's whole column, feet to hands, eased. The get-up then stands on the ground under the pelvis, which can differ ([below](#the-get-up)).
+- **Lying** (`RefreshGetUpGround`, in the pre-sim tick right after the climb surface):
+  - starts once n · up ≥ cos `GetUpLieSlopeDegrees` (25°) has held for `GetUpLieSettleSeconds` (0.2 s);
+  - ends once n · up < cos `MantleMaxWalkableSlopeDegrees` (30°).
+  - *Why the gap:* a giant's back hovering near 30° while you climb along it with the stick held would otherwise start a get-up you didn't want.
+  - Between 25° and 30° the climb climbs on as on any slab.
+- **Lying, the climb holds the ground:** it no longer lets go on a walkable frame (`bCanClimb` allows one when there's a get-up clip), and it makes no climbing moves (`bCanMoveOnWall` false). The limbs keep gripping, and the idle retreat and the skin ride work as on any face.
+- **The next input gets up** (`ShouldBeginGetUp`): any stick push past the idle dead zone, a held one included, or jump.
+  - *A held stick counts* so climbing onto a flat top flows straight into the get-up.
+  - *Jump too:* on the ground there's nowhere to let go to.
+  - *Any direction:* the climb can't move on walkable ground, so the stick has nothing else to do there.
+- **`URogueGetUpTransition` comes first** among the global transitions, ahead of the mantle, the corner turn (a stick starts those too) and the climb's jump-off. Mover evaluates transitions before the mode ticks, so at a corner rest the push gets up instead of driving strike 2.
+- **No get-up clip** (`GetUpMontage` unset): no lying; a frame that turns walkable ends the climb as before.
+- **The code:** `RogueCharacterMoverComponent_GetUp.cpp` (the rule), `RogueGetUpMode` and `RogueGetUpTransition`.
+
+## Shallow tops: no mantle
+A mantle pulls the body up and over a lip. Where a slab leans back onto a gently sloped top, there's hardly a lip to pull over, and the wall clip's fold reads wrong. With a get-up clip, such a top isn't mantled: the climb crawls over the crest, lies on the top, and the stick held up gets up. The mantle probe measures the bend between the body and the top, **bend = acos(n_face · n_top)**, and stands down under `MantleGetUpMaxBendDegrees` (30°).
+- **n_face** is the climb plane (`ClimbDominantSurfaceNormalCache`); the capsule's long axis lies along it, so this is the angle between the body and the top. **n_top** is the top where the mantle would land (its landing trace, `MantleForwardReach` inland of the lip).
+- **Only a shallow crest bends this little.** The climb only holds faces steeper than walkable (over 30° from level), and the mantle's top is walkable (30° or less). So a bend under 30° is a slab leaning back onto a sloped top: a rounded top, a dome, a giant's shoulder. A wall to a flat top (90°) and a 45° slab to a flat top (45°) still mantle.
+- **The climb can crawl over it:** the surface map ends only at a turn sharper than `ClimbSurfaceMapMaxTurnPerCell` (50° per cell), so a bend under 30°, even a sharp crease, is climbed on. On the top the frame turns walkable, the body lies once within 25° for 0.2 s, and the held stick gets up.
+- **Why not get up at the lip:** the mantle arms with the lip 170–220 cm up the wall, and a get-up rises roughly in place (30–60 cm of travel): it would stand the body up on the slab below the crest.
+- **Without a get-up clip** the mantle takes every top, as before.
+- **Debug:** the mantle probe's verdict, `shallow top: bend N deg - climbing over, the get-up takes it`.
+
+## The get-up
+`URogueGetUpMode` (`GettingUp`, tag `Mover.Climb.GetUp`) is a fixed clip like the mantle: the montage plays the pose, and an `FLayeredMove_AnimRootMotion` (OverrideAll) moves the capsule by its root motion. It's in the climb family, so the climb capsule stays and the climb pose stays under the montage while it blends in.
+- **The start pose** (`BeginGetUp`): the capsule turned onto the ground.
+  - **Its ground: the real surface under the pelvis,** traced into it along n (from 10 cm above the pelvis to the standoff plus `ClimbBodyAnchorReach` past it). Not the body's plane: on a slope that curves (a crest, the feet still on the steeper part) the climb frame isn't the ground the get-up stands on, and the clip stood up at the body's angle. A ground under the pelvis that isn't walkable, or no hit: the body's plane.
+  - **The clip's first frame, as authored** (`GetGetUpClipStart`, from the montage's first segment): its root, its pelvis (`GetUpPelvisBoneName`) and the way it lies along its floor, pelvis to head (`GetUpHeadBoneName`), all in the clip's own space with the root included.
+  - **Two ways a clip lies down.** By its pose over an upright root (most mocap), or by its root itself: Y down, Z along the body, the climb's own way (yours: a Mixamo-style root). The montage draws the pose relative to its root, with the root where it locks it (`RootMotionRootLock`: the reference pose, the first frame, or the origin), and the root's own motion goes to the capsule.
+  - **ClipToWorld** turns the clip's floor onto the ground (its Z → the ground's normal) and its head's way onto the body's (the capsule's up while the climb lies the body along the ground), and puts its pelvis where the body's is along the ground, at the clip's own height above it. The clip stands up on the real ground, neither floating nor sunk (the climb held the body at its standoff).
+  - **The mesh:** **(the root from where the montage locks it) · ClipToWorld**, so it shows the authored first frame there; the capsule is the one the mesh hangs that way from. For a clip lying by its pose the mesh turns onto the ground (Z = its normal). For one lying by its root the mesh keeps the climb's own lying frame, rebuilt on the traced ground, and the clip's root motion stands the capsule up as it plays.
+  - The mode puts the capsule there on its first tick, with collision off, the same frame the montage starts.
+  - *Why:* first built for a clip lying by its pose, the get-up turned the mesh onto the ground's normal; a clip lying by its root then added its own 90° stand-up rotation on top, and stood up against a near-vertical floor.
+- **The mesh, held where the climb had it** (`GetGetUpMeshEase`, applied in `HandlePostFinalize` as the climb's root ease). The capsule goes onto the ground at once, but the pose that shows as the montage blends in is still the climb's, and the mesh moves under it:
+  - the clip's first frame is placed by its pelvis, and its root sits elsewhere relative to the pelvis than the climb clips': yours at the toes, theirs ~30 cm past the feet. The mesh moves that far along the body, plus the small turn from the body's plane onto the ground's;
+  - so the mesh keeps its old world transform, a visual offset on the capsule, **ease = base⁻¹ · MeshOld · capsule⁻¹**, eased out by the montage's own blend weight w: **× (1 − w)**. At weight 0 the climb pose shows where it was; at full weight the clip lies where it was placed;
+  - *why the blend weight, not a half-life:* following the blend exactly, a move keeps the pelvis still through the whole blend (the mesh's shift and the pose's blend cancel);
+  - *a turn bulges:* a clip lying by its pose turns the mesh 90° at the start, and an eased turn bulges the body mid-blend (~30 cm, the [mantle's note](mantle.md#a-get-up-for-slabs)); such a clip would want its outgoing pose countered at the pelvis instead. Yours lies by its root, so the turn is small;
+  - *why in code:* the get-up handles its own hand-off where it starts; the AnimBP treats the get-up like any montage.
+  - *Crossfade, not inertialization:* the ease follows the montage's blend weight, and an inertialized blend-in is at full weight at once.
+- **During the clip:**
+  - the clip's root motion moves and turns the capsule, all of it (a clip lying by its root stands the capsule up this way);
+  - **once the body stands on its floor** (the capsule's up within 30° of the floor's normal), the floor's slope eases out to world-vertical at `GetUpUprightBlendSpeed` (`StraightenGetUp`), turned about the mesh's root so the feet stay put. Not sooner: straightening a body that still lies would lift it off the slope;
+  - **the clip's flat floor follows the real surface under its root** (`FollowGetUpSurface`, after the root motion each tick). The surface is traced under the mesh's root along the floor's normal (±50 cm, walkable only):
+    - **height, every tick:** the capsule moves along the floor's normal until the root is on the surface. The root steps along the floor's plane each tick, so the clip's straight root line becomes the surface's curve;
+    - **tilt, until the body stands:** the floor's normal eases toward the surface's under the root at `GetUpSurfaceTurnSpeed` (10), turned about the root. The first frame's floor came from the ground under the pelvis, a metre from your clip's root, and a faceted surface's normals jump;
+    - *Why:* the clip's root runs a straight line along a flat floor, and a curve falls away from that floor by about **d²/2R** after a travel d (radius R): ~12 cm after 1 m on a 4 m arch, nothing at the start. The body ended under the ground and popped up as Walking took over; a fixed lift (`GetUpEndLift`, tried first) fits no point of that;
+  - the climb's limb IK, weight shift and IK wall plane fade over the montage's Blend In (`GetClimbExitFadeSpeed`, as into a mantle up); the foot hang flags freeze;
+  - the mesh's ease follows the montage's blend weight (above), not the climb's half-life; the camera boom's origin eases over the move, as in the climb's capsule hand-offs.
+- **The end:** when the root-motion move ends, Walking. The walking capsule grows where the mesh stands, with its push-out, as after a mantle. Velocity is zeroed: no skate.
+
+## Setup
+1. **A montage** from the get-up clip (`Content/ActionRougelike/Animation/Getup`), in `DefaultSlot`. The clip:
+   - starts **face down** and ends standing, lying down either by its pose over an upright root or by its root (Y down, Z along the body); either way its floor is its XY plane;
+   - has **real root motion** (Enable Root Motion; any Root Motion Root Lock: the get-up reads it);
+   - **Blend In** is the crossfade from the climb pose, and must be one (Standard, try 0.2–0.3 s): the mesh's ease follows its weight. **Blend Out** = Inertialization, the [end-pose recipe](mantle.md#end-pose-montage--locomotion).
+2. **Assign it** as `GetUpMontage` on the player's mover component (`Mover|Climbing|GetUp`).
+3. **The AnimBP:**
+   - nothing get-up-specific: the get-up is a montage in `DefaultSlot` like the mantle;
+   - keep the climb pose under `DefaultSlot` while getting up, as during a mantle: a climb state keyed on the climb family (`IsInClimbState`, true through the get-up), not on `IsClimbing`, which leaves it as the get-up starts;
+   - keep the Control Rig evaluated while the pin weights fade (already the rule for the mantle).
+4. **Check** the `[ClimbGetUp] getting up: ...` log: the clip's first-frame pelvis height above its floor (lying face down: about 10–30 cm) and how far its root is turned from where the montage locks it (about 90°: it lies down by its root).
+
+## Tuning
+| Property (the mover component) | Default | What it sets |
+|---|---:|---|
+| `GetUpMontage` | unset | the get-up clip; unset = no lying |
+| `GetUpMontagePlayRate` | 1 | its play rate |
+| `GetUpLieSlopeDegrees` | 25° | the slope the body lies within (entering) |
+| `GetUpLieSettleSeconds` | 0.2 s | how long it must stay within it |
+| `MantleMaxWalkableSlopeDegrees` | 30° | where lying stops (shared: walkable everywhere) |
+| `GetUpUprightBlendSpeed` | 8 | how fast a slope eases out once the body stands (0 = it stands perpendicular to the ground; Walking stands it upright at the end) |
+| `GetUpPelvisBoneName` | pelvis | the bone the start pose is placed by |
+| `GetUpHeadBoneName` | head | with the pelvis, the way the clip's first frame lies along its floor |
+| `GetUpSurfaceTurnSpeed` | 10 | how fast the clip's floor turns to the surface under its root while the body hasn't stood up (0 = only its height follows) |
+| `MantleGetUpMaxBendDegrees` | 30° | a top the face meets at less than this isn't mantled: the climb crawls over and gets up |
+
+## Debug
+`game.climbing.DebugDraw`:
+- **`[ClimbGetUp] lying on the ground (slope N deg) - the next input gets up`** / **`off the ground`** as it changes; a cyan label at the capsule while lying.
+- **`[ClimbGetUp] getting up: ground slope N deg (under the pelvis; the body's plane B deg), the capsule turned M deg, moved K cm; the clip's first frame: its pelvis H cm above its floor, its root turned R deg from where the montage locks it`**. "the body's plane" instead of "under the pelvis" means nothing walkable was traced there.
+- **`[ClimbGetUp] done: the root followed the surface - moved N cm off the clip's flat floor in all, M cm in its largest tick`** as the get-up ends; while it plays, a cyan point where the root is kept on the surface, with the floor's normal.
+- `IsLyingOnGround` and `IsGettingUp` are Blueprint-readable.
+
+## Limits
+- **Not on a moving giant yet.** Lying rides the skin (it's the climb), but the get-up's root motion moves in the world: on a walking giant the ground moves out from under it. It needs the same ride as the mantles: one anchor under the body, carrying the clip's pose.
+- **The start pose is placed by the pelvis and the pelvis-to-head way:** a clip whose body is twisted relative to that line (a leg far out, the shoulders rolled) still lines up only along it, and the rest blends in the crossfade.
+- **Only the root follows the surface:** the lying body ahead of it (your clip's head is ~1.5 m ahead) lies on the clip's flat floor, the tangent at the root. On a convex arch it floats a little off early in the clip, on a concave one it sinks; the crossfade from the climb pose covers the start.
+- **The straightening waits for the capsule's up:** a clip lying by its pose over an upright root has its capsule up on the floor's normal from the start, so its slope eases out at once (lifting the lying body off a slope a little); a clip lying by its root waits until it stands.
+- **One trace, at the pelvis:** a ground that curves between the pelvis and the feet or the hands isn't followed; the clip lies on the plane at the pelvis.
+- **The mesh's ease is fixed at the start:** the climb pose under the montage is taken as still while it blends in (the idle).
+- **The ease reads the montage's weight after the move each frame:** if the anim updates after it, the ease runs a frame behind the blend (a frame's share of the ~30 cm move: a centimetre or two).
+- **A face-up clip doesn't fit:** the climber always lies face down.
+- **Lying with no input waits:** the climber holds the ground until you push, on static ground too.
+- **On static ground lying comes from shallow crests:** a steep top is mantled first, the grab won't take a walkable face, and a corner turn isn't offered onto one. It comes from a top the face meets at under 30° (crawled over), a slope the climb descends onto, a corner rest the skin turns, and the giant.
+- **A planar top between 25° and 30°** (a sloped roof, not a rounded top) never gets the body lying, so the climb crawls on up it. If it shows: on static ground, enter lying at the walkable limit and keep the 25° margin for moving skins (the reason it's there).
+
+## To check in PIE
+- The montage set up (above): a Standard Blend In.
+- Climb onto ground that turns walkable (a slab that flattens, a giant's back as it bends over): `lying on the ground`, no climbing moves; push any way, or jump: the get-up plays from the lying pose with no pop, and you walk.
+- The crossfade: does the body stay put as the montage blends in? A pelvis that lifts or twists means the clip's first frame doesn't match the body's pose (the start placement), or the Blend In isn't a crossfade.
+- A slope between 25° and 30°: the climb climbs on; it lies only within 25°.
+- A rounded top or a dome (your angle test scene): where the face meets the top at under 30°, the mantle stands down (`[MantleProbe] ... shallow top`), the climb crawls over the crest, and the held stick gets up on the top. A steeper top still mantles.
+- At a corner rest the skin turns walkable: the push gets up instead of starting strike 2.
+- Without `GetUpMontage`: a walkable frame ends the climb as before.

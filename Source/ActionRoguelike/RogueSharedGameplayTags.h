@@ -17,4 +17,5 @@ namespace RogueSharedGameplayTags
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Mover_Climb_MantleUp);    // top-out (URogueMantleMode)
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Mover_Climb_MantleDown);  // climb down over an edge (URogueMantleDownMode)
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Mover_Climb_CornerTurn);  // inner/outer corner turn (URogueCornerTurnMode)
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Mover_Climb_GetUp);       // lying on walkable ground -> standing (URogueGetUpMode)
 }

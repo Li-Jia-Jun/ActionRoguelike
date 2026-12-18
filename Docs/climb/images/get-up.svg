@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="430" viewBox="0 0 960 430" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif">
+<title>Three panels, side views. 1, lying: the climb holds the ground. A climber lies face down along gently sloping ground, the climb capsule along the body; the ground counts as lying once its slope is within 25 degrees for 0.2 seconds, and stops counting past 30 degrees; lying, there are no climbing moves, and any stick push or jump gets up. 2, the mesh turns onto the ground, drawn for a clip lying by its pose over an upright root: the climb lies down by turning the mesh (its up along the body, toward the head), such a clip by its pose (its up the ground's normal); the clip's first frame is put on the ground under the pelvis, its floor on the ground's normal, its head's way on the body's, its pelvis on the body's; a clip lying by its root, Y down, needs no turn, and its root motion stands the capsule up itself; the mesh is held where the climb had it, an offset on the capsule eased out by the montage's own blend weight, so the outgoing climb pose doesn't jump. 3, crossfade, then stand: the montage blends in from the climb pose, the climb's IK and weight shift fade with it; the clip stands the body up on the slope, then the slope eases out to vertical about the feet; it ends in Walking after the walking capsule's fit test.</title>
+<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke"/></marker></defs>
+<rect x="0.5" y="0.5" width="959" height="429" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<line x1="320.0" y1="20.0" x2="320.0" y2="410.0" stroke="#d0d7de" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="640.0" y1="20.0" x2="640.0" y2="410.0" stroke="#d0d7de" stroke-width="1.2" stroke-linecap="round"/>
+<text x="20.0" y="32.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">1. Lying: the climb holds the ground</text>
+<text x="20.0" y="50.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">Side view. The surface the body lies against.</text>
+<line x1="30.0" y1="230.0" x2="300.0" y2="172.6" stroke="#8c959f" stroke-width="5" stroke-linecap="round"/>
+<g transform="translate(169.3 184.4) rotate(78.0)" opacity="1.0"><rect x="-15" y="-31.0" width="30" height="62" rx="15" fill="#eaf2fc" stroke="#2f7fd6" stroke-width="1.5"/></g>
+<polyline points="83.7,206.6 140.0,192.6 190.9,181.8" fill="none" stroke="#1f2328" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="183.0,183.5 203.8,185.2" fill="none" stroke="#1f2328" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="199.8" cy="175.8" r="6" fill="#ffffff" stroke="#1f2328" stroke-width="1.6"/>
+<circle cx="140.0" cy="192.6" r="3.2" fill="#d1680f" stroke="#ffffff" stroke-width="1"/>
+<line x1="250.0" y1="183.2" x2="258.3" y2="144.1" stroke="#bf3989" stroke-width="1.8" stroke-linecap="round" marker-end="url(#arr)"/>
+<text x="264.0" y="139.2" fill="#bf3989" font-size="12" font-weight="600" text-anchor="start">n</text>
+<text x="20.0" y="270.0" fill="#1f2328" font-size="11.5" font-weight="600" text-anchor="start">Lying: slope within 25° for 0.2 s</text>
+<text x="20.0" y="288.0" fill="#57606a" font-size="11" font-weight="400" text-anchor="start">(n · up ≥ cos 25°)</text>
+<text x="20.0" y="310.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">Stops lying past 30° (MantleMaxWalkable-</text>
+<text x="20.0" y="326.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">SlopeDegrees): a moving skin near the limit</text>
+<text x="20.0" y="342.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">doesn't start a get-up while you climb.</text>
+<text x="20.0" y="368.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">Lying: no climbing moves; the limbs grip.</text>
+<text x="20.0" y="386.0" fill="#2f7fd6" font-size="11" font-weight="600" text-anchor="start">Any stick push (held counts) or jump: get up.</text>
+<text x="20.0" y="404.0" fill="#57606a" font-size="11" font-weight="400" text-anchor="start">Applies in the climb and at a corner rest.</text>
+<text x="340.0" y="32.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">2. The mesh turns onto the ground</text>
+<text x="340.0" y="50.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">Drawn: a clip lying by its pose over an upright root.</text>
+<line x1="350.0" y1="236.0" x2="620.0" y2="236.0" stroke="#8c959f" stroke-width="5" stroke-linecap="round"/>
+<polyline points="412.0,224.0 470.0,222.0 522.0,222.0" fill="none" stroke="#1f2328" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="514.0,222.0 534.0,228.0" fill="none" stroke="#1f2328" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="532.0" cy="218.0" r="6" fill="#ffffff" stroke="#1f2328" stroke-width="1.6"/>
+<circle cx="470.0" cy="222.0" r="3.2" fill="#d1680f" stroke="#ffffff" stroke-width="1"/>
+<line x1="400.0" y1="150.0" x2="450.0" y2="150.0" stroke="#8c959f" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="4 3" marker-end="url(#arr)"/>
+<text x="454.0" y="154.0" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="start">old up (head)</text>
+<line x1="400.0" y1="150.0" x2="400.0" y2="190.0" stroke="#8c959f" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="4 3" marker-end="url(#arr)"/>
+<text x="404.0" y="202.0" fill="#57606a" font-size="10.5" font-weight="400" text-anchor="start">old forward</text>
+<line x1="540.0" y1="150.0" x2="540.0" y2="104.0" stroke="#2f7fd6" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arr)"/>
+<text x="544.0" y="100.0" fill="#2f7fd6" font-size="10.5" font-weight="600" text-anchor="start">up = n</text>
+<line x1="540.0" y1="150.0" x2="590.0" y2="150.0" stroke="#2f7fd6" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arr)"/>
+<text x="594.0" y="154.0" fill="#2f7fd6" font-size="10.5" font-weight="600" text-anchor="start">forward</text>
+<text x="594.0" y="167.0" fill="#2f7fd6" font-size="10.5" font-weight="600" text-anchor="start">= head</text>
+<text x="470.0" y="256.0" fill="#d1680f" font-size="10.5" font-weight="600" text-anchor="middle">pelvis: the clip's first frame on the body's</text>
+<text x="340.0" y="290.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">The clip's first frame onto the ground: its floor</text>
+<text x="340.0" y="306.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">on n, its head's way on the body's, pelvis on pelvis.</text>
+<text x="340.0" y="332.0" fill="#1f2328" font-size="11.5" font-weight="600" text-anchor="start">The mesh, held where the climb had it:</text>
+<text x="340.0" y="352.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">ease = base⁻¹ · MeshOld · capsule⁻¹</text>
+<text x="340.0" y="368.0" fill="#bf3989" font-size="11.5" font-weight="600" text-anchor="start">× (1 − the montage's blend weight)</text>
+<text x="340.0" y="386.0" fill="#57606a" font-size="11" font-weight="400" text-anchor="start">A clip lying by its root (Y down) needs no turn:</text>
+<text x="340.0" y="404.0" fill="#57606a" font-size="11" font-weight="400" text-anchor="start">its root motion stands the capsule up itself.</text>
+<text x="660.0" y="32.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="start">3. Crossfade, then stand</text>
+<text x="660.0" y="50.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">The clip's root motion moves and turns the capsule.</text>
+<line x1="670.0" y1="236.0" x2="940.0" y2="236.0" stroke="#8c959f" stroke-width="5" stroke-linecap="round"/>
+<polyline points="672.0,228.0 700.0,226.0 730.0,226.0" fill="none" stroke="#8c959f" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="738.0" cy="224.0" r="6" fill="#ffffff" stroke="#8c959f" stroke-width="1.4"/>
+<polyline points="782.0,234.0 790.0,216.0 800.0,232.0" fill="none" stroke="#57606a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="790.0,216.0 800.0,190.0" fill="none" stroke="#57606a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="798.0,196.0 812.0,218.0" fill="none" stroke="#57606a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="802.0" cy="182.0" r="6" fill="#ffffff" stroke="#57606a" stroke-width="1.4"/>
+<polyline points="880.0,234.0 884.0,196.0 888.0,234.0" fill="none" stroke="#1f2328" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="884.0,196.0 884.0,158.0" fill="none" stroke="#1f2328" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="884.0,168.0 874.0,194.0" fill="none" stroke="#1f2328" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="884.0,168.0 894.0,194.0" fill="none" stroke="#1f2328" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="884.0" cy="148.0" r="7" fill="#ffffff" stroke="#1f2328" stroke-width="1.6"/>
+<g transform="translate(884.0 188.0) rotate(0.0)" opacity="1.0"><rect x="-17" y="-46.0" width="34" height="92" rx="17" fill="none" stroke="#2f7fd6" stroke-width="1.5" stroke-dasharray="5 4"/></g>
+<line x1="746.0" y1="200.0" x2="776.0" y2="200.0" stroke="#2f7fd6" stroke-width="1.6" stroke-linecap="round" marker-end="url(#arr)"/>
+<line x1="818.0" y1="190.0" x2="856.0" y2="176.0" stroke="#2f7fd6" stroke-width="1.6" stroke-linecap="round" marker-end="url(#arr)"/>
+<text x="660.0" y="276.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">Blend In: the climb pose → the clip;</text>
+<text x="660.0" y="292.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">the limb IK and weight shift fade with it.</text>
+<text x="660.0" y="318.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">Standing on the slope: it eases out to vertical,</text>
+<text x="660.0" y="334.0" fill="#57606a" font-size="11" font-weight="400" text-anchor="start">about the feet (GetUpUprightBlendSpeed).</text>
+<text x="660.0" y="360.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">Ends in Walking: the walking capsule's</text>
+<text x="660.0" y="376.0" fill="#1f2328" font-size="11" font-weight="400" text-anchor="start">fit test with its push-out.</text>
+<text x="660.0" y="400.0" fill="#57606a" font-size="11" font-weight="400" text-anchor="start">Collision off during the clip.</text>
+</svg>

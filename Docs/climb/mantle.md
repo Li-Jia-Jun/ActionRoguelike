@@ -79,7 +79,7 @@ mantle if   MantleMinLedgeHeightFromFeet ≤ lip rise ≤ MantleMaxLedgeHeightFr
 - **Rim rest:** on bumpy, rounded rock the sweep's bottom sphere often rests on a steep facet off its axis. That alone would reject a landing that walking would stand on fine.
   - So it copies Mover's floor query, where either the sweep contact or a line down from the centre may be walkable.
   - A steep contact still fits if a line down from the rest centre hits walkable ground within the walking settings' `FloorSweepDistance` below the feet.
-- **One walkable threshold:** `MantleMaxWalkableSlopeDegrees` (30°) is the probes' face-vs-walkable rule, the landing's and its contact's slope limit, and the climb's hand-off to walking (`IsClimbableLean`). Shared on purpose.
+- **One walkable threshold:** `MantleMaxWalkableSlopeDegrees` (30°) is the probes' face-vs-walkable rule, the landing's and its contact's slope limit, and where the climb's body lies on the ground ([Get up](get-up.md); without a get-up clip, its hand-off to walking). Shared on purpose.
   - A stricter value moves a rounded top's lip higher, since the slope must flatten more before a probe reads walkable.
   - It also makes the climb hold on to flatter slopes.
 - **Readout:** with `game.climbing.DebugDraw` on, a label over the rest capsule names every check that failed. The log line `[MantleProbe] ledge ready: …` / `lip in reach, can't mantle: …` gives the same reasons in full, logged once a verdict has held 0.15 s, so a reading on a threshold doesn't log every tick.
@@ -112,7 +112,8 @@ On 30–40° walls leaning away, world-up assumptions break: the probes started 
 | `MantleLipMarchStep` | 10 cm | The march's step. Smaller finds a thin lip more surely; the bisections set the precision either way |
 | `MantleForwardReach` | 55 cm | How far inland of the lip the landing is searched. The probes reach this plus the walking capsule radius |
 | `MantleDownReach` | 100 cm | How far below the lip the landing may be |
-| `MantleMaxWalkableSlopeDegrees` | 30° | Walkable vs face, everywhere above; shared with the climb's hand-off to walking |
+| `MantleMaxWalkableSlopeDegrees` | 30° | Walkable vs face, everywhere above; shared with where lying on the ground stops ([Get up](get-up.md)) |
+| `MantleGetUpMaxBendDegrees` | 30° | With a get-up clip, a top the face meets at less than this (the face vs the landing's top) isn't mantled: the climb crawls over the crest and gets up ([Get up: shallow tops](get-up.md#shallow-tops-no-mantle)) |
 | `MantleFitSweepClearance` | 40 cm | How far above the landing the fit sweep starts (and how far below it reaches) |
 | `MantleLipScanIterations` / `MantleLipLateralSamples` / `MantleLipScanHalfWidth` | 6 / 3 / 20 cm | The commit scan: bisections per column, columns, their spread |
 | `MantleEdgeUp` / `MantleEdgeBackward` | 10 / 10 cm | The `MantleUp` target's nudge off the lip |
@@ -123,13 +124,13 @@ On 30–40° walls leaning away, world-up assumptions break: the probes started 
 - While climbing, the capsule lies against the wall (`MakeFromZX(WallUp, −WallNormal)`, `bAlignToClimbSurface`, from the climb frame), and the mantle probes shift **along the wall** (`OnClimbAdditionalOffset` through `GetClimbSampleUpBias`).
 - The mantle inherits that tilt and eases upright (`MantleUprightBlendSpeed`) only on the event.
 
-### Deferred: a get-up clip for slabs
-Considered on 2026-12-13 for slab top-outs, where the wall clip's fold over a 90° corner is too much for a shallow one. Deferred once the upright fix made the wall clip read fine. If it comes back:
+### A get-up for slabs
+Considered on 2026-12-13 for slab top-outs, where the wall clip's fold over a 90° corner is too much for a shallow one. Deferred once the upright fix made the wall clip read fine. Built on 2026-12-17 as its own rule, [Get up](get-up.md): it fires when the body lies on walkable ground, not at a lip, so a steep top still mantles. A shallow one, which the face meets at under `MantleGetUpMaxBendDegrees` (30°), isn't mantled at all: the climb crawls over the crest and gets up there ([Get up: shallow tops](get-up.md#shallow-tops-no-mantle)). The design it started from (the built get-up handles the frame gap in code instead: it holds the mesh where the climb had it and eases it in with the montage's blend weight, and a clip that lies down by its root needs no 90° turn):
 - **A 90° frame gap no blend can hide.** The climb clips are authored against a wall (body along the mesh's Z), a get-up on the floor (body along X, face down).
   - Re-frame the capsule at commit: Z = the slab normal, X = up the slab.
   - Counter it on the outgoing climb pose's **pelvis** before `DefaultSlot` (`MeshOld.GetRelativeTransform(MeshNew)`), so the two poses share a frame and only the limbs blend. On the root instead, the pelvis bulges ~30 cm off the slab mid-blend.
   - Crossfade in, not inertialization: inertialization blends from last frame's pose, which is in the old frame.
-- **Distance.** A get-up rises roughly in place (30–60 cm of travel) where the lip band asks for ~2 m. Fire it at the climb's walkable hand-off instead, with the body already lying on near-walkable ground, and gate the lip march off on slabs.
+- **Distance.** A get-up rises roughly in place (30–60 cm of travel) where the lip band asks for ~2 m. Fire it at the climb's walkable hand-off instead, with the body already lying on near-walkable ground (what the get-up rule does; the lip march isn't gated off).
 - **The clip:** face-down, hands planted forward, quick, some forward root travel, real root motion (the [retarget fix](#root-motion-the-retarget-fix)).
 
 ## Mantle down

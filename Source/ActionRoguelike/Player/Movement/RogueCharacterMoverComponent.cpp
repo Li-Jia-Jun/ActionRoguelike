@@ -10,6 +10,8 @@
 #include "RogueMantleDownTransition.h"
 #include "RogueCornerTurnMode.h"
 #include "RogueCornerTurnTransition.h"
+#include "RogueGetUpMode.h"
+#include "RogueGetUpTransition.h"
 #include "RogueSharedGameplayTags.h"
 #include "RogueClimbRollingBall.h"
 #include "RogueSurfaceQuery.h"
@@ -121,22 +123,28 @@ void URogueCharacterMoverComponent::InitializeComponent()
 	{
 		MovementModes.Add(URogueCornerTurnMode::ModeName, NewObject<URogueCornerTurnMode>(this));
 	}
+	if (!MovementModes.Contains(URogueGetUpMode::ModeName))
+	{
+		MovementModes.Add(URogueGetUpMode::ModeName, NewObject<URogueGetUpMode>(this));
+	}
 
 	// Global transitions are evaluated in array order (first match wins), so the mantle must come before the climb
 	// transition (it wins over climb's exit-to-Falling at the lip). Drop any stale copies a BP may have snapshotted,
 	// then insert ours at the front in priority order. (Mantle-down starts from Walking + a button, disjoint from the
 	// others by start mode, so its order among them is not load-bearing; kept at the front for consistency.) The corner
 	// turn sits after the mantle (an up-diagonal at a top corner prefers the mantle) and before climb (it must win over
-	// climb's exit-to-Falling when the grid starts failing at the corner).
+	// climb's exit-to-Falling when the grid starts failing at the corner). The get-up comes first of all: lying on the ground, any
+	// input gets up - ahead of the mantle and the corner turn (a stick starts those too) and of the climb's jump-off.
 	Transitions.RemoveAll([](const TObjectPtr<UBaseMovementModeTransition>& Transition)
 	{
 		return Transition && (Transition->IsA<URogueMantleTransition>() || Transition->IsA<URogueMantleDownTransition>()
-			|| Transition->IsA<URogueCornerTurnTransition>() || Transition->IsA<URogueClimbTransition>());
+			|| Transition->IsA<URogueCornerTurnTransition>() || Transition->IsA<URogueClimbTransition>() || Transition->IsA<URogueGetUpTransition>());
 	});
-	Transitions.Insert(NewObject<URogueMantleDownTransition>(this), 0);
-	Transitions.Insert(NewObject<URogueMantleTransition>(this), 1);
-	Transitions.Insert(NewObject<URogueCornerTurnTransition>(this), 2);
-	Transitions.Insert(NewObject<URogueClimbTransition>(this), 3);
+	Transitions.Insert(NewObject<URogueGetUpTransition>(this), 0);
+	Transitions.Insert(NewObject<URogueMantleDownTransition>(this), 1);
+	Transitions.Insert(NewObject<URogueMantleTransition>(this), 2);
+	Transitions.Insert(NewObject<URogueCornerTurnTransition>(this), 3);
+	Transitions.Insert(NewObject<URogueClimbTransition>(this), 4);
 
 	Super::InitializeComponent();
 }
@@ -515,6 +523,7 @@ void URogueCharacterMoverComponent::HandlePreSimulationTick(const FMoverTimeStep
 	RefreshClimbUp(InputCmd);                // the climber's own up: rides the skin's roll, settles to gravity's as the body moves
 	RefreshClimbCapsuleSize();               // the climb capsule in a climb mode, the walking one out of it (where it fits)
 	RefreshClimbSurface(TimeStep, InputCmd); // the surface map -> the climb frame -> grab / stay / move (the hands decide)
+	RefreshGetUpGround();                    // lying on walkable ground (the climb's frame, a corner turn's rest): no moves, input gets up
 	RefreshClimbEntry();                     // the grab's approach + brace: arrived, pose ready -> the limb IK arms
 	RefreshClimbStrideCheck(InputCmd);       // the stride the stick asks for, checked at its destination once per strike
 	RefreshClimbBlendInput();    // the blendspace input, eased in polar terms (GetClimbBlendInput)
@@ -568,8 +577,9 @@ bool URogueCharacterMoverComponent::IsSurfaceClimbable(float SteepnessDotProduct
 
 bool URogueCharacterMoverComponent::IsClimbableLean(const FVector& Normal) const
 {
-	// The BODY's lean, judged once (the climb frame, a corner turn's new face): no walkable slab - the climb hands off to
-	// walking there - and no steeper an overhang than MaxWallTiltFromVerticalDegrees. dot(n, up) = sin of the lean from
+	// The BODY's lean, judged once (the grab's frame, a corner turn's new face): no walkable slab - and no steeper an overhang than
+	// MaxWallTiltFromVerticalDegrees. The climb itself holds a frame that turns walkable when there's a get-up (it lies there,
+	// RefreshGetUpGround); without one it hands off to walking. dot(n, up) = sin of the lean from
 	// vertical, + facing up (a slab), - facing down (an overhang).
 	const double UpDot = FVector::DotProduct(Normal.GetSafeNormal(), GetUpDirection());
 	return UpDot < GetMantleWalkableDot() && UpDot >= -FMath::Sin(FMath::DegreesToRadians(MaxWallTiltFromVerticalDegrees));
@@ -1563,6 +1573,11 @@ void URogueCharacterMoverComponent::HandlePostFinalize(const FMoverSyncState& Sy
 	{
 		ClimbMeshEase = FTransform::Identity;
 	}
+	// The get-up's own: the mesh held where the climb had it, eased into its place with the montage's blend weight, not the half-life.
+	else if (IsGettingUp())
+	{
+		ClimbMeshEase = GetGetUpMeshEase();
+	}
 
 	// THE ORIENTATION SNAP: on the grab the climb mode turns the capsule onto the wall's frame in one tick (up to the lean
 	// limit on a slab or an overhang, the yaw the grab's facing tolerance allows); letting go, the air / walking mode stands
@@ -1958,7 +1973,7 @@ void URogueCharacterMoverComponent::RefreshFootProbes()
 	// foot bones the clip is swinging); they resume on the first Climbing tick after the hand-off.
 	// A mantle up freezes them the same way, so the climb pose crossfading out under the montage keeps its legs as they were
 	// (a hanging leg doesn't swing back in during the blend-in); the walk that follows clears them.
-	if (IsCornerTurning() || IsMantling())
+	if (IsCornerTurning() || IsMantling() || IsGettingUp())
 	{
 		return;
 	}
@@ -2505,9 +2520,9 @@ void URogueCharacterMoverComponent::RefreshLimbIKPlanes(const USkeletalMeshCompo
 		LimbIKLastWallPoint = ClimbDominantSurfaceLocationCache;
 		LimbIKLastWallNormal = ClimbDominantSurfaceNormalCache;
 	}
-	else if (IsMantling())
+	else if (IsMantling() || IsGettingUp())
 	{
-		// The pins fade out on their last holds into a mantle up (RefreshLimbPins): keep the wall they hold until they're gone.
+		// The pins fade out on their last holds into a mantle up or a get-up (RefreshLimbPins): keep the wall they hold until they're gone.
 		const bool bAnyPinShown = LeftFootPin.Weight > 0.0f || RightFootPin.Weight > 0.0f || LeftHandPin.Weight > 0.0f || RightHandPin.Weight > 0.0f;
 		if (bAnyPinShown)
 		{
@@ -2611,7 +2626,10 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 			if (RefreshClimbFrame())
 			{
 				Holds = ClimbSurfaceMap.CountHandRowCells(ClimbHandWindowHalfWidth);
-				bCanClimb = Holds >= ClimbHandRowMinCells && IsClimbableLean(ClimbFrameNormal);
+				// A frame that turned walkable: the body lies on the ground and the next input gets up (RefreshGetUpGround) - with a
+				// get-up clip; without one, the climb hands off to walking.
+				const bool bLying = GetUpMontage && FVector::DotProduct(ClimbFrameNormal, GetUpDirection()) >= GetMantleWalkableDot();
+				bCanClimb = Holds >= ClimbHandRowMinCells && (IsClimbableLean(ClimbFrameNormal) || bLying);
 				bCanMoveOnWall = bCanClimb && Holds >= FMath::Max(ClimbHandRowMinCellsToMove, ClimbHandRowMinCells);
 			}
 		}
@@ -4038,7 +4056,8 @@ bool URogueCharacterMoverComponent::ValidateClimbStride(const FVector& StickUpRi
 		}
 	}
 
-	// The OVERHANG limit (the body's lean there); a walkable destination is fine - arriving, the climb hands off to walking.
+	// The OVERHANG limit (the body's lean there); a walkable destination is fine - arriving, the body lies there and the held stick
+	// gets up (the get-up rule), or without a get-up clip the climb hands off to walking.
 	Verdict.bLeanOk = FVector::DotProduct(DestNormal, Up) >= -FMath::Sin(FMath::DegreesToRadians(MaxWallTiltFromVerticalDegrees));
 	// The per-stride TURN limit (off by default: the map's own turn limit already draws the climb / corner line).
 	Verdict.bTurnOk = ClimbStrideMaxTurnDegrees <= 0.0f
@@ -4442,14 +4461,15 @@ float URogueCharacterMoverComponent::GetClimbClipSwitchBlendTime() const
 
 float URogueCharacterMoverComponent::GetClimbExitFadeSpeed() const
 {
-	// Only the hand-off into a mantle up: its montage crossfades the climb pose out over its own Blend In (Montage_Play uses
-	// the asset's), so the climb's IK and weight shift fade with it - FInterpTo's 3 time constants = ~95% in that time. With
+	// Only the hand-off into a mantle up or a get-up: its montage crossfades the climb pose out over its own Blend In (Montage_Play
+	// uses the asset's), so the climb's IK and weight shift fade with it - FInterpTo's 3 time constants = ~95% in that time. With
 	// an Inertialization blend-in the time is the inertialization's, which settles over about the same span.
-	if (!IsMantling() || !MantleMontage)
+	const UAnimMontage* Montage = IsMantling() ? MantleMontage.Get() : IsGettingUp() ? GetUpMontage.Get() : nullptr;
+	if (!Montage)
 	{
 		return 0.0f;
 	}
-	const float BlendInTime = MantleMontage->GetBlendInArgs().BlendTime; // real seconds - the montage's play rate doesn't scale it
+	const float BlendInTime = Montage->GetBlendInArgs().BlendTime; // real seconds - the montage's play rate doesn't scale it
 	return (BlendInTime > KINDA_SMALL_NUMBER) ? 3.0f / BlendInTime : 0.0f;
 }
 
@@ -6950,12 +6970,21 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 		}
 	}
 
-	bMantleLedgeAvailable = bHeightOk && bWalkable && bFits;
+	// (d) A SHALLOW TOP isn't mantled when there's a get-up clip: the body meets it at less than MantleGetUpMaxBendDegrees (the face
+	// under the body vs the top where it would land), and a pull-up over a lip it hardly has reads wrong. The climb crawls over the
+	// crest instead - the map follows any turn under ClimbSurfaceMapMaxTurnPerCell - lies on the top, and the held stick gets up.
+	const double TopBendDeg = bWalkable
+		? FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(WallNormal.GetSafeNormal(), DownHit.ImpactNormal.GetSafeNormal()), -1.0, 1.0)))
+		: 90.0;
+	const bool bShallowTop = GetUpMontage && bWalkable && TopBendDeg < MantleGetUpMaxBendDegrees;
+
+	bMantleLedgeAvailable = bHeightOk && bWalkable && bFits && !bShallowTop;
 
 	// The verdict, once a lip is in reach (most of a climb has none: quiet). The capsule's green/red alone can't say WHICH
 	// check failed - every one is listed here: a label over the capsule (debug drawing) and a log line once it holds.
-	enum : uint8 { MV_NoLanding = 1 << 0, MV_StartsInside = 1 << 1, MV_NoRest = 1 << 2, MV_RestSteep = 1 << 3, MV_TooLow = 1 << 4, MV_TooHigh = 1 << 5, MV_Ready = 1 << 6, MV_RimRest = 1 << 7 };
-	uint8 Verdict = 0;
+	enum : uint16 { MV_NoLanding = 1 << 0, MV_StartsInside = 1 << 1, MV_NoRest = 1 << 2, MV_RestSteep = 1 << 3, MV_TooLow = 1 << 4, MV_TooHigh = 1 << 5, MV_Ready = 1 << 6,
+		MV_RimRest = 1 << 7, MV_ShallowTop = 1 << 8 };
+	uint16 Verdict = 0;
 	FString Label;
 	FString Reasons;
 	const auto SlopeDeg = [&Up](const FVector& Normal) { return FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Normal, Up), -1.0, 1.0))); };
@@ -7012,6 +7041,13 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 				Add(FString::Printf(TEXT("rests on %.0f deg (max %.0f)"), SlopeDeg(SweepHit.ImpactNormal), MaxSlopeDeg),
 					FString::Printf(TEXT("the capsule comes to rest on a %.0f deg contact (walkable up to %.0f) on %s, %.0f cm off its axis (radius %.0f), and the ground under its centre isn't walkable either"),
 						SlopeDeg(SweepHit.ImpactNormal), MaxSlopeDeg, *GetNameSafe(SweepHit.GetActor()), ContactOffset, FitRadius));
+			}
+			if (bShallowTop && bHeightOk && bFits)
+			{
+				Verdict |= MV_ShallowTop;
+				Add(FString::Printf(TEXT("shallow top: bend %.0f deg - climbing over, the get-up takes it"), TopBendDeg),
+					FString::Printf(TEXT("the top meets the face at %.0f deg (under MantleGetUpMaxBendDegrees, %.0f): no mantle - the climb crawls over the crest, lies on the top and the held stick gets up"),
+						TopBendDeg, MantleGetUpMaxBendDegrees));
 			}
 			if (bMantleLedgeAvailable)
 			{

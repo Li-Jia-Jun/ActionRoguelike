@@ -200,7 +200,7 @@ pass = the lead hand's next hold is surface a hand may touch
 - **The top edge:** striding **up**, a hold past where the wall ends (no surface at all, not a ceiling) takes the edge itself: the first holdable surface below it, down to the hand row. So the climb goes on to a wall's top, where the mantle takes over, instead of stopping a stride short of the mantle's height band.
 - **The body at the destination:**
   - The strip's frame, shifted along the surface by the stride (`SampleClimbStrip` with an offset). Its point is the surface under the destination body where there is some.
-  - The overhang limit applies to that frame. A walkable destination is fine: arriving, the climb hands off to walking.
+  - The overhang limit applies to that frame. A walkable destination is fine: arriving, the body lies there and the held stick gets up ([Get up](get-up.md)).
   - The climb capsule there (`ClimbCapsuleRadius`) is moved to the standoff off that surface, facing it, and fit-tested skin-shrunk (`DoesClimbCapsuleFit`, `ClimbFitSkin`).
 - **No turn limit by default.** The map already draws the climb / corner line: a bend it marches across is climbed, one it stops at is a corner. A per-stride limit would block a smooth cylinder: one ~90 cm strike round a 75 cm radius turns ~69°.
 - **Blocked → turn.** A blocked stride heading sideways (the corner turn's side rule: `|stick.y| ≥ CornerTurnIntentThreshold` and dominant) lets that side's corner probe reach to where the map's hand row ends ([Corner turns](corner-turns.md#blocked--turn)). So a turnable corner the climb stopped short of is offered, while a dead end (a thin wall) stays blocked.
