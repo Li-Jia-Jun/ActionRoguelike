@@ -37,7 +37,7 @@ struct FClimbSurfaceMapHit
 {
 	FVector Point = FVector::ZeroVector;
 	FVector Normal = FVector::ZeroVector;
-	// The owner's per-sample rule: something a hand or a foot may touch (not a ceiling). Recorded on the cell; only a SEED must
+	// The owner's per-sample rule: something a hand or a foot may touch. Recorded on the cell; only a SEED must
 	// be touchable (it's the hold that decides the climb) - a march carries on over anything.
 	bool bTouchable = false;
 	// dot(normal, world up): the surface's lean, recorded on the cell for the owner to judge (walkable, wall, overhang).
@@ -148,7 +148,7 @@ struct FClimbSurfaceMapCell
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|SurfaceMap")
 	bool bFromFeetSeed = false;
 
-	// The owner's per-sample rule at this cell (FClimbSurfaceMapHit): a hand or a foot may touch it (not a ceiling).
+	// The owner's per-sample rule at this cell (FClimbSurfaceMapHit): a hand or a foot may touch it.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|SurfaceMap")
 	bool bTouchable = false;
 

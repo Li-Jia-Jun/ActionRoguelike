@@ -106,14 +106,24 @@ struct FClimbLimbPin
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
 	FClimbLimbReach Reach;
 
-	// FEET: how far this foot has faded into its hang - its foot probe's bHanging, eased at FootHangBlendSpeed (0 for the
-	// hands). The pin's own Weight fades out at the same rate while the foot hangs, so a per-leg hang blend driven by this
-	// alpha moves in step with the IK letting go.
+	// Gravity up in component space for the suspended pose. Only used on the hands.
+	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
+	FVector LocalGravityUp = FVector::UpVector;
+
+	// Suspended only. Forward follows the climber's heading across the roof. The offset takes the
+	// swinging palm back to the reference used to solve the pelvis, leaving its actual IK target free.
+	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
+	FVector LocalHangForward = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
+	FVector LocalHangOffset = FVector::ZeroVector;
+
+	// Feet fade out of plant IK with this alpha. Hands stay pinned and use it for the suspended ceiling pose.
+	// Ordinary wall hangs keep the hand alpha at zero and use ClimbBodyShift.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
 	float HangAlpha = 0.0f;
 
-	// Control Rig (the Climb Surface Warp node's Weight pin): ClimbSurfaceWarpWeight x (1 - HangAlpha) - the climb's warp,
-	// faded out while this foot hangs (a dangling leg keeps the hang pose). Hands: ClimbSurfaceWarpWeight.
+	// Fade the surface warp off dangling feet and the suspended arms. The hand IK still runs.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
 	float WarpWeight = 0.0f;
 
@@ -385,13 +395,12 @@ public:
 	//  - off the wall: a grab is available here - the hand row has >= ClimbHandRowMinCells holds, the frame the full map gives
 	//    leans climbably (IsClimbableLean), and the capsule fits at its climb pose (ClimbFitSkin) - while airborne (if
 	//    required), pushing into the wall, off the re-entry cooldown;
-	//  - while climbing: the climb holds - the hand row still has >= ClimbHandRowMinCells holds and the frame leans climbably.
-	//    False = the hands lost the wall (fall), the frame turned walkable (the fall lands: walking) or overhangs too far (fall).
+	//  - while climbing: enough hand holds and a sustainable lean. With ceiling climbing enabled, even a horizontal
+	//    underside holds. Walkable ground still needs the get-up clip.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool CanClimbNow() const { return bCanClimb; }
 
-	// True when there is enough hand purchase (hand row >= ClimbHandRowMinCellsToMove holds) to traverse the wall, not just
-	// cling. Below it the climb mode holds position (zeros along-wall intent) so a single handhold reads as an idle cling.
+	// Enough hand purchase for a stride, and neither lying on the ground nor waiting for a turn in place.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool CanMoveWhileClimbing() const { return bCanMoveOnWall; }
 
@@ -535,14 +544,25 @@ public:
 	// ClimbUpTraversalMaxRollDegrees from gravity's up. The mantle heads for gravity-upright poses, the corner turn for its corner
 	// line's; their first strike eases the rest.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Moving Surface")
-	bool IsClimbUpUpright() const { return FMath::Abs(GetClimbUpRollDegrees()) <= ClimbUpTraversalMaxRollDegrees; }
+	bool IsClimbUpUpright() const { return !bClimbOnCeiling && !bClimbWaitingForTurn && FMath::Abs(GetClimbUpRollDegrees()) <= ClimbUpTraversalMaxRollDegrees; }
 
 	// The climber rides a fast-spinning rigid mover as its world: the settle and the turn in place work toward the mover's own up,
 	// not gravity's (RefreshClimbUp).
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Moving Surface")
 	bool IsClimbUpOnMoverFrame() const { return bClimbUpValid && bClimbUpOnMoverFrame; }
 
-	// Turning in place on the wall, back to upright, one re-grip at a time (RefreshClimbTurnInPlace - the "lizard turn").
+	// Gravity has no reliable uphill direction here. Keep the climber's own heading even with the stick held.
+	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
+	bool IsClimbingCeiling() const { return bClimbOnCeiling; }
+
+	// During a hanging stride only the pull moves the capsule along the surface.
+	bool IsHangControllingMove() const { return bHangControlsMove; }
+	FVector GetHangMoveDelta() const { return HangMoveDelta; }
+
+	// Includes the tick before the limb sequencer lifts a hand.
+	bool IsClimbWaitingForTurn() const { return bClimbWaitingForTurn; }
+
+	// Turning in place on the wall, back toward upright, one re-grip at a time (RefreshClimbTurnInPlace - the "lizard turn").
 	UFUNCTION(BlueprintPure, Category="Mover|Climbing|Moving Surface")
 	bool IsClimbTurningInPlace() const { return ClimbTurnInPlace.bActive; }
 	FVector GetClimbDominantSurfaceLocation() const { return ClimbDominantSurfaceLocationCache; }
@@ -750,6 +770,10 @@ public:
 	void FinishCornerTurn(bool bOntoNewFace);
 
 protected:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FRogueClimbCeilingTest;
+	friend class FRogueClimbSharpCaseTest;
+#endif
 
 	UFUNCTION()
 	void HandlePreSimulationTick(const FMoverTimeStep& TimeStep, const FMoverInputCmdContext& InputCmd);
@@ -836,25 +860,12 @@ protected:
 	// game.climbing.DebugClimbRide while corner turning: the spots and the limbs' holds.
 	void DrawCornerTurnRide() const;
 
-	// THE CLIMBER'S OWN UP (GetClimbWallUp), after the carry and before the surface map: gravity's up as the sustained climb starts;
-	// carried with the body's skin by CarryClimbWithSkin (so a skin rolling under the climber rolls the body with its holds, rather
-	// than the climb turning the body back upright under them); kept on the climb frame's plane; and, while the stick moves the
-	// body, turned back toward gravity's up at ClimbUpSettleSpeed - the strides re-grip as it turns, so the new holds land in the
-	// turned frame. Idle, it only rides.
+	// Advance the active turn before building the map. Measure roll and gate the stride on the fresh frame.
 	void RefreshClimbUp(const FMoverInputCmdContext& InputCmd);
 
-	// THE TURN IN PLACE (the "lizard turn"), between the carry and RefreshClimbUp. For now at committed idle: a climber the skin left
-	// rolled more than ClimbTurnInPlaceMinRollDegrees, on a skin turning no faster than ClimbTurnInPlaceCalmTurnSpeed, turns back to
-	// gravity's up in even steps of at most ClimbTurnInPlaceMaxStepDegrees: n = ceil(roll / max step), each roll / n, re-measured as
-	// each step starts, so the last lands on gravity's up. One step is a turn about the hips (ClimbTurnInPlacePivotBone) in two
-	// halves: the hands re-grip first, the one on the side they travel toward leading, while the spine bends the chest after them
-	// (up to ClimbTurnInPlaceMaxBendDegrees; the capsule turns what the bend can't); then the feet, led the same way, while the
-	// capsule turns the rest and the spine unbends. The limbs step as an idle-retreat plan of singles (BeginClimbTurnInPlaceStep),
-	// each re-gripping onto the idle clip's holds in the turned frame (GetClimbTurnInPlaceTargetMeshXform); the body moves only
-	// while a limb is in flight, and the weight shift works as for any retreat step. The stick cancels it (ResetIdleRetreat):
-	// the settle (ClimbUpSettleSpeed) takes over while the body moves.
+	// Hands first, then feet. The capsule turns about the hips while the spine takes the difference between the two.
 	void RefreshClimbTurnInPlace(const FMoverInputCmdContext& InputCmd);
-	bool ShouldBeginClimbTurnInPlace() const;
+	bool ShouldBeginClimbTurnInPlace(float RollDegrees) const;
 	void BeginClimbTurnInPlaceStep();
 	void EndClimbTurnInPlace(const TCHAR* Why);
 	// The step's body turn has caught up with its landed limbs.
@@ -1119,6 +1130,11 @@ protected:
 	// ClimbStrideMaxTurnDegrees) - once per hand swing (re-checked as a hand lifts off its hold - its stance curve drops below
 	// PredictiveLockStanceValue - when the direction changes, and from idle). Sets bClimbMoveBlocked.
 	void RefreshClimbStrideCheck(const FMoverInputCmdContext& InputCmd);
+
+	void RefreshHangTraverse(const FMoverInputCmdContext& InputCmd);
+	void SwapHangGrips();
+	bool PlanHangStep(const FVector2D& Heading);
+	void PublishHangPose(const FTransform& MeshTransform);
 
 	// Debug (game.climbing.DebugShake): one log line per tick with the body's move and turn in the climb frame, the frame's
 	// own change, the standoff error, the clip's speed, the stick and the stride check - to find what jitters.
@@ -1388,17 +1404,14 @@ protected:
 	// walkable top (steeper than MantleMaxWalkableSlopeDegrees). SteepnessDotProduct = dot(normal, up).
 	bool IsSurfaceClimbable(float SteepnessDotProduct) const;
 
-	// A lean the BODY can climb at - judged once, on the climb frame (and on a corner turn's new face): not walkable
-	// (steeper than MantleMaxWalkableSlopeDegrees - flatter, the climb hands off to walking) and no steeper an overhang than
-	// MaxWallTiltFromVerticalDegrees.
-	bool IsClimbableLean(const FVector& Normal) const;
+	// Grabs and new corner probes keep the wall limits. A sustained climb can also follow a continuous overhang.
+	bool CanClimbCeilings() const { return bClimbCeilings && bAlignToClimbSurface; }
+	bool IsClimbableLean(const FVector& Normal, bool bSustained = false) const;
 
 	// cos(MantleMaxWalkableSlopeDegrees): a surface whose dot(normal, up) is at least this is walkable.
 	float GetMantleWalkableDot() const { return FMath::Cos(FMath::DegreesToRadians(MantleMaxWalkableSlopeDegrees)); }
 
-	// A surface one SAMPLE may touch (a map cell, a hand / foot hold): anything but a ceiling - facing down no more than
-	// ClimbSurfaceCeilingDegrees past vertical. The body's lean is judged once, on the frame (IsClimbableLean), so a steep facet
-	// or a hold's top doesn't end the wall.
+	// The grab's sample cutoff applies unless the sustained climb accepts all overhangs.
 	bool IsTouchableSurface(const FVector& Normal) const;
 
 	// Upward lift of the MANTLE probes while climbing (OnClimbAdditionalOffset), projected onto the given wall plane so it
@@ -1450,17 +1463,29 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "degrees"))
 	float MaxClimbNormalDeviationDegrees = 35.0f;
 
-	// THE BODY'S OVERHANG LIMIT (IsClimbableLean, on the climb frame): the most the climb may lean INTO an overhang, from
-	// vertical. A stride whose destination frame leans further is blocked; a frame already past it can't hold (fall). The slab
-	// side needs no limit of its own: a frame that turns walkable (MantleMaxWalkableSlopeDegrees) hands off to walking. Also the mantle
-	// probes' strict face rule (IsSurfaceClimbable: this either way).
+	// The grab and corner probe's overhang limit, and the mantle's strict face rule (both ways).
+	// Also limits the body and stride when ceiling climbing is disabled.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "89.0"))
 	float MaxWallTiltFromVerticalDegrees = 40.0f;
 
-	// THE CEILING (IsTouchableSurface, per sample): a surface facing down more than this past vertical (degrees) is no hold for
-	// a hand or a foot - and can't seed the map. Looser than the body's limit on purpose: one steep facet doesn't end a wall.
+	// Per-sample cutoff for grabs, corners and climbs without ceiling support.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "90.0"))
 	float ClimbSurfaceCeilingDegrees = 80.0f;
+
+	// An attached, surface-aligned climber may follow a continuous overhang all the way around.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Ceiling")
+	bool bClimbCeilings = true;
+
+	// Release the feet on ceiling entry. Once suspended, all travel uses short hand-over-hand steps.
+	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|Ceiling", meta = (EditCondition = "bClimbCeilings && bDeadHang"))
+	bool bClimbSuspendedIdle = true;
+
+	// Within this angle of a flat underside the climber keeps its heading. Leave beyond slope + hysteresis.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Ceiling", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "89.0"))
+	float ClimbCeilingSlopeDegrees = 30.0f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Ceiling", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "30.0"))
+	float ClimbCeilingHysteresisDegrees = 5.0f;
 
 	// FIT TOLERANCE for the climb's capsule fits (the grab, the stride check, the mantle up's landing, the mantle down's
 	// corridor): the test capsule shrinks by this (cm), so a minor penetration the move resolves on its own still fits. The real
@@ -2617,27 +2642,17 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|Moving Surface", meta = (ForceUnits = "deg/s", ClampMin = "0.0"))
 	float RideMaxTurnSpeed = 720.0f;
 
-	// THE TURN IN PLACE (RefreshClimbTurnInPlace): at committed idle, a climber rolled more than ClimbTurnInPlaceMinRollDegrees turns
-	// back upright by re-gripping, hands first. Off = at rest the climber keeps its roll until the stick moves it (the settle).
+	// On move input, turn in place until the remaining roll can settle during movement.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place")
-	bool bClimbTurnInPlaceAtRest = true;
+	bool bClimbTurnInPlace = true;
 
-	// The roll it starts above. Smaller rolls wait for the settle, the next time the stick moves the body.
+	// Maximum roll from the current reference up that can start a climb move.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
-	float ClimbTurnInPlaceMinRollDegrees = 25.0f;
+	float ClimbMoveMaxRollDegrees = 45.0f;
 
-	// The roll it handles: above it the climber is left as it is (head-down rolls are the swing's, when there is one).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
-	float ClimbTurnInPlaceMaxRollDegrees = 180.0f;
-
-	// The most one step turns. The roll is split into even steps of no more than this (50 deg = two of 25).
+	// The largest hand-then-foot step. Re-measure after each step in case the surface is rolling.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "degrees", ClampMin = "1.0", ClampMax = "90.0"))
-	float ClimbTurnInPlaceMaxStepDegrees = 40.0f;
-
-	// Once a step lands with no more than this left (the skin turned the climber a little meanwhile), the turn ends there: the
-	// settle takes the rest as the body moves.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "90.0"))
-	float ClimbTurnInPlaceMinStepDegrees = 10.0f;
+	float ClimbTurnInPlaceMaxStepDegrees = 60.0f;
 
 	// How much of a step the spine takes as a bend while the hands re-grip (published with ClimbChestRotation). The capsule turns
 	// whatever is past it with the hands; the rest with the feet, while the spine unbends.
@@ -2646,15 +2661,11 @@ protected:
 
 	// The fastest the body turns, chest and capsule alike (deg/s): its turn follows the limbs' swings, but no faster than this.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "deg/s", ClampMin = "1.0"))
-	float ClimbTurnInPlaceMaxTurnSpeed = 90.0f;
+	float ClimbTurnInPlaceMaxTurnSpeed = 240.0f;
 
-	// Calm skin: turning slower than this at the body (deg/s) for ClimbTurnInPlaceCalmTime. A turn in place waits for it to start; one
-	// already started carries on.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "deg/s", ClampMin = "0.0"))
-	float ClimbTurnInPlaceCalmTurnSpeed = 15.0f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "s", ClampMin = "0.0"))
-	float ClimbTurnInPlaceCalmTime = 0.3f;
+	// Scales arcs, weight-shift leads and gaps in a turn. Ordinary idle retreats keep their timing.
+	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ClampMin = "0.1"))
+	float ClimbTurnInPlacePlayRate = 4.0f;
 
 	// The bone the body turns about (the hips). Missing: the capsule's centre.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place")
@@ -2723,9 +2734,37 @@ protected:
 	FClimbTurnInPlaceState ClimbTurnInPlace;
 	// The spine's bend, published with the chest rotation (eased out after a cancel).
 	float ClimbTurnInPlaceBend = 0.0f;
-	// The skin's turn rate at the body (deg/s, this tick's carry) and the last time it was over ClimbTurnInPlaceCalmTurnSpeed.
-	float ClimbSkinTurnSpeed = 0.0f;
-	double ClimbSkinLastFastTurnMs = -1.0e9;
+	bool bClimbOnCeiling = false;
+	bool bDeadHangSuspended = false; // two landed hands, retained through the release blend
+	// The hands exchange holds at the facing snap. The surface frame and capsule never turn around.
+	bool bHangFacingForward = false;
+	bool bHangControlsMove = false;
+	bool bHangAwaitRelease = false;
+	FVector2D PendingHangHeading = FVector2D::ZeroVector; // keep a tap during the initial grip adjustment
+	enum class EHangPhase : uint8 { Idle, Prepare, Reach, Pull, Follow, Settle };
+	// Each grip follows its own part of a curved roof. Offsets and normals ride the same skin as the pin.
+	struct FHangReach
+	{
+		FVector Delta = FVector::ZeroVector;
+		FVector FromNormal = FVector::ZeroVector;
+		FVector ToNormal = FVector::ZeroVector;
+	};
+	struct FHangStep
+	{
+		EHangPhase Phase = EHangPhase::Idle;
+		double StartedMs = 0.0;
+		float Progress = 0.f;
+		FVector2D Direction = FVector2D::ZeroVector; // body right, transported forward. Latched until both hands land.
+		double PullDistance = 0.0;
+		FHangReach Left;
+		FHangReach Right;
+		bool bRightLeads = false;
+		bool bAligning = false; // move each hand toward the shared row, without a capsule pull
+		bool bReturn = false;
+	};
+	FHangStep HangStep;
+	FVector HangMoveDelta = FVector::ZeroVector;
+	bool bClimbWaitingForTurn = false;
 
 	ACharacter* CacheOwnerCharacter;
 

@@ -1,7 +1,7 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 // URogueCharacterMoverComponent, the climb's LIMB SEQUENCER: limbs that re-grip one at a time, and the body answering each one.
-// Today it runs at idle (once the stick lets go) and at a corner turn's rest; the turn in place may later run before a climb move too.
+// Runs at idle, at a corner rest, and on move input when the body must turn before it can take a stride.
 //
 //   RefreshClimbLimbSequencer - which plan runs, stepped from RefreshLimbPins at idle, before the resolvers
 //   RefreshCornerRestSequencer- the same at a corner turn's rest, the turn's idle (BuildCornerRestRetreatPlan)
@@ -25,10 +25,10 @@
 #include "GameFramework/Character.h"
 #include "MoveLibrary/MovementUtils.h"
 #include "RogueClimbDebug.h"
+#include "RogueClimbOrientation.h"
 
 TAutoConsoleVariable<bool> CVarClimbTurnInPlace(TEXT("game.climbing.ClimbTurnInPlace"), true,
-	TEXT("At rest, a climber a moving skin left rolled past ClimbTurnInPlaceMinRollDegrees turns back upright by re-gripping, hands first ")
-	TEXT("(the turn in place). 0 = off, to compare: the climber keeps its roll at rest until the stick moves it. (0 = off, 1 = on)"),
+	TEXT("Turn by re-gripping on climb input above ClimbMoveMaxRollDegrees. 0 = moving settle only, 1 = on."),
 	ECVF_Cheat);
 
 namespace RogueClimbTurnInPlace
@@ -81,48 +81,47 @@ void URogueCharacterMoverComponent::RefreshClimbLimbSequencer(const FTransform& 
 		return;
 	}
 
-	// A plan starts only at committed idle, and never over one still running.
+	// A move request takes priority over an idle retreat, including its initial delay. Let any airborne limb
+	// land before lifting the next one. The move gate closes before this tick's stride is evaluated.
+	if (bClimbWaitingForTurn)
+	{
+		if (!ClimbTurnInPlace.bActive)
+		{
+			ResetIdleRetreat();
+			for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
+			{
+				if (GetLimbPin(Limb).bRegripSwing)
+				{
+					return;
+				}
+			}
+			BeginClimbTurnInPlaceStep();
+		}
+		else if (!RetreatPlan.IsValidIndex(RetreatStepIndex) && IsClimbTurnInPlaceStepDone())
+		{
+			if (ShouldBeginClimbTurnInPlace(ClimbUpRollDegrees))
+			{
+				BeginClimbTurnInPlaceStep();
+			}
+			else
+			{
+				EndClimbTurnInPlace(TEXT("ready to move"));
+			}
+		}
+		AdvanceIdleRetreat();
+		return;
+	}
+
 	const bool bCommitted = LastPreSimTimeMs - IdleRetreatArmSimTimeMs >= IdleRetreatDelaySeconds * 1000.0;
 	if (bCommitted && !RetreatPlan.IsValidIndex(RetreatStepIndex))
 	{
-		if (ClimbTurnInPlace.bActive)
+		const uint8 Dragged = GetLimbsLeashedAtRest();
+		if (!bIdleRetreatPlanned || Dragged != 0)
 		{
-			// A turn-in-place step's limbs have all landed. Once the body has caught up: the next step - or, with little roll left,
-			// the end (the usual retreat then tidies the limbs up, from the next tick). Its steps re-grip every gripping limb, so a
-			// limb the leash drags meanwhile goes with them.
-			if (IsClimbTurnInPlaceStepDone())
-			{
-				if (FMath::Abs(ClimbUpRollDegrees) > ClimbTurnInPlaceMinStepDegrees)
-				{
-					BeginClimbTurnInPlaceStep();
-				}
-				else
-				{
-					EndClimbTurnInPlace(TEXT("upright"));
-				}
-			}
-		}
-		else if (ShouldBeginClimbTurnInPlace())
-		{
-			// Rolled, on a calm skin: turn back upright first (checked again after any retreat, as a skin can roll a resting climber).
-			BeginClimbTurnInPlaceStep();
-		}
-		else
-		{
-			// AT REST, A LIMB THE LEASH DRAGS JOINS THE RE-GRIP QUEUE. A plan runs once at the commit, then again whenever the
-			// leash has dragged a held limb since the last one took stock (FClimbLimbPin::bLeashDragged) - on a moving skin (a
-			// giant stretching) a hold keeps being pulled away, and dragging it on would skate it at the edge of its reach. The
-			// new plan is built by the same rule as any (contralateral pairs, most-displaced first) once the running one ends:
-			// the leash holds the limb at its limit until its step.
-			const uint8 Dragged = GetLimbsLeashedAtRest();
-			if (!bIdleRetreatPlanned || Dragged != 0)
-			{
-				RogueClimbTurnInPlace::LogDraggedJoinQueue(Dragged, TEXT("at rest"));
-				BuildIdleRetreatPlan(ClimbIdleClip.Get(), MeshXform, WallNormal, PlanePoint, Dragged);
-				bIdleRetreatPlanned = true;
-				// The plan has taken stock of every hold as it is now: a limb the leash drags from here joins the next one.
-				ClearLimbLeashDragged();
-			}
+			RogueClimbTurnInPlace::LogDraggedJoinQueue(Dragged, TEXT("at rest"));
+			BuildIdleRetreatPlan(ClimbIdleClip.Get(), MeshXform, WallNormal, PlanePoint, Dragged);
+			bIdleRetreatPlanned = true;
+			ClearLimbLeashDragged();
 		}
 	}
 	AdvanceIdleRetreat();
@@ -391,7 +390,8 @@ void URogueCharacterMoverComponent::AdvanceIdleRetreat()
 	// others) and only lift WeightShiftLead later. 0, or the shift off, = lift at once - as at a corner turn's rest, where the
 	// shift doesn't run (the body straddles two faces: no one wall to shift along).
 	// A foot that started hanging after the plan was built has nothing to swing to: it counts as released and arrived.
-	const double LiftDelay = (bIdleWeightShift && IsClimbing()) ? WeightShiftLead : 0.0;
+	const float Rate = ClimbTurnInPlace.bActive ? ClimbTurnInPlacePlayRate : 1.0f;
+	const double LiftDelay = (bIdleWeightShift && IsClimbing()) ? WeightShiftLead / Rate : 0.0;
 	if (!bRetreatLeadReleased && Elapsed >= LiftDelay)
 	{
 		if (!IsFootHanging(Step.Lead))
@@ -416,7 +416,7 @@ void URogueCharacterMoverComponent::AdvanceIdleRetreat()
 	if (bAllReleased && (bArrived || Elapsed >= LiftDelay + IdleRetreatStepTimeout))
 	{
 		++RetreatStepIndex;
-		RetreatStepStartMs = LastPreSimTimeMs + IdleRetreatStepGap * 1000.0;
+		RetreatStepStartMs = LastPreSimTimeMs + (IdleRetreatStepGap / Rate) * 1000.0;
 		bRetreatLeadReleased = false;
 		bRetreatFollowReleased = false;
 	}
@@ -462,50 +462,27 @@ void URogueCharacterMoverComponent::DropLimbFromRetreatPlan(int32 Limb)
 
 void URogueCharacterMoverComponent::RefreshClimbTurnInPlace(const FMoverInputCmdContext& InputCmd)
 {
-	// The skin's turn at the body, from this tick's carry (nothing carried: nothing turning). A turn in place waits for it to calm. On a
-	// fast-spinning mover ridden as the climber's world (bClimbUpOnMoverFrame) the reference turns with it: relative to it, nothing turns.
 	const float Dt = LastPreSimDeltaSeconds;
-	ClimbSkinTurnSpeed = (bClimbCarriedThisTick && Dt > 0.0f && !bClimbUpOnMoverFrame)
-		? FMath::RadiansToDegrees(static_cast<float>(ClimbCarryRotation.GetAngle())) / Dt
-		: 0.0f;
-	if (ClimbSkinTurnSpeed > ClimbTurnInPlaceCalmTurnSpeed)
-	{
-		ClimbSkinLastFastTurnMs = LastPreSimTimeMs;
-	}
-
-	// The stick cancels at once (before the blended input reads "moving"): the plan is dropped, limbs in flight land on the
-	// turned frame's holds, and the settle takes the rest of the roll while the body moves.
 	USceneComponent* Updated = GetUpdatedComponent();
+	const FVector N = ClimbFrameNormal.GetSafeNormal();
 	if (ClimbTurnInPlace.bActive)
 	{
-		const TCHAR* Stop = (!IsClimbing() || !Updated || !bClimbFrameValid) ? TEXT("off the climb")
-			: !GetClimbStickHeading(InputCmd).IsZero() ? TEXT("cancelled by the stick")
-			: nullptr;
-		if (Stop)
+		const bool bOnCeiling = CanClimbCeilings() && RogueClimbOrientation::IsCeiling(FVector::DotProduct(N, GetUpDirection()),
+			bClimbOnCeiling, ClimbCeilingSlopeDegrees, ClimbCeilingHysteresisDegrees);
+		const bool bReleased = GetClimbStickHeading(InputCmd).IsZero() || bClimbStrikeCommitting;
+		const bool bInFlight = RetreatPlan.IsValidIndex(RetreatStepIndex) && bRetreatLeadReleased
+			&& GetLimbPin(RetreatPlan[RetreatStepIndex].Lead).bRegripSwing;
+		// Upon release finish just the airborne limb, never start another one. The remaining bend eases out.
+		if (!IsClimbing() || !Updated || !bClimbFrameValid || N.IsZero() || bOnCeiling || (bReleased && !bInFlight))
 		{
-			EndClimbTurnInPlace(Stop);
 			ResetIdleRetreat();
 		}
 	}
 
 	const float MaxTurnSpeed = FMath::DegreesToRadians(ClimbTurnInPlaceMaxTurnSpeed);
-	const FVector N = ClimbFrameNormal.GetSafeNormal();
-	if (!ClimbTurnInPlace.bActive || !Updated || N.IsZero())
+	if (!ClimbTurnInPlace.bActive)
 	{
-		// No turn in place (or one just stopped): the bend it left eases out at the turn speed.
 		ClimbTurnInPlaceBend = (Dt > 0.0f) ? FMath::FInterpConstantTo(ClimbTurnInPlaceBend, 0.0f, Dt, MaxTurnSpeed) : 0.0f;
-
-#if ENABLE_DRAW_DEBUG
-		// Rolled past the start but the skin is still turning: say what it waits for.
-		const float Roll = FMath::Abs(ClimbUpRollDegrees);
-		if (RogueClimbDebug::IsOn(CVarClimbingDebugRide) && GetWorld() && IsClimbing() && bClimbFrameValid && bClimbTurnInPlaceAtRest
-			&& Roll > ClimbTurnInPlaceMinRollDegrees && Roll <= ClimbTurnInPlaceMaxRollDegrees
-			&& LastPreSimTimeMs - ClimbSkinLastFastTurnMs < ClimbTurnInPlaceCalmTime * 1000.0)
-		{
-			DrawDebugString(GetWorld(), ClimbFrameLocation + N * 4.0 - GetClimbWallUp(N) * 20.0,
-				FString::Printf(TEXT("turn in place waits: the skin turns %.0f deg/s"), ClimbSkinTurnSpeed), nullptr, FColor::Yellow, 0.0f, false, 1.0f);
-		}
-#endif
 		return;
 	}
 
@@ -559,19 +536,11 @@ void URogueCharacterMoverComponent::RefreshClimbTurnInPlace(const FMoverInputCmd
 #endif
 }
 
-bool URogueCharacterMoverComponent::ShouldBeginClimbTurnInPlace() const
+bool URogueCharacterMoverComponent::ShouldBeginClimbTurnInPlace(float RollDegrees) const
 {
-	if (!bClimbTurnInPlaceAtRest || !CVarClimbTurnInPlace.GetValueOnGameThread() || !bClimbUpValid || !bClimbFrameValid || !GetUpdatedComponent())
-	{
-		return false;
-	}
-	const float Roll = FMath::Abs(ClimbUpRollDegrees);
-	if (Roll <= ClimbTurnInPlaceMinRollDegrees || Roll > ClimbTurnInPlaceMaxRollDegrees)
-	{
-		return false;
-	}
-	// A calm skin: no fast turn at the body for the calm time (re-planting while the skin swings would fight it).
-	return LastPreSimTimeMs - ClimbSkinLastFastTurnMs >= ClimbTurnInPlaceCalmTime * 1000.0;
+	return bClimbTurnInPlace && CVarClimbTurnInPlace.GetValueOnGameThread() && bAlignToClimbSurface
+		&& !bClimbOnCeiling && ClimbIdleClip && !(bDeadHang && IsLowerBodyHanging())
+		&& FMath::Abs(RollDegrees) > ClimbMoveMaxRollDegrees;
 }
 
 void URogueCharacterMoverComponent::BeginClimbTurnInPlaceStep()
@@ -582,11 +551,9 @@ void URogueCharacterMoverComponent::BeginClimbTurnInPlaceStep()
 		return;
 	}
 
-	// Even steps of at most the max step, from the roll as it is now: n = ceil(roll / max step), this one roll / n - so the last
-	// step lands on gravity's up (50 deg = two of 25, 90 = three of 30).
 	const float Roll = ClimbUpRollDegrees;
-	const int32 StepsLeft = FMath::Max(1, FMath::CeilToInt(FMath::Abs(Roll) / FMath::Max(ClimbTurnInPlaceMaxStepDegrees, 1.0f)));
-	const float StepAngle = FMath::DegreesToRadians(-Roll / static_cast<float>(StepsLeft));
+	const float StepAngle = FMath::DegreesToRadians(RogueClimbOrientation::TurnStepDegrees(Roll, ClimbMoveMaxRollDegrees,
+		ClimbTurnInPlaceMaxStepDegrees));
 
 	if (!ClimbTurnInPlace.bActive)
 	{
@@ -635,8 +602,8 @@ void URogueCharacterMoverComponent::BeginClimbTurnInPlaceStep()
 
 	if (RogueClimbDebug::IsOn(CVarClimbingDebugRide))
 	{
-		UE_LOG(LogTemp, Log, TEXT("[ClimbTurnInPlace] step %d: roll %+.0f deg, %d step(s) to go -> turn %+.0f (spine %+.0f + capsule %+.0f with the hands, capsule %+.0f with the feet); limbs:%s"),
-			R.Step, Roll, StepsLeft, FMath::RadiansToDegrees(StepAngle), FMath::RadiansToDegrees(R.BendShare),
+		UE_LOG(LogTemp, Log, TEXT("[ClimbTurnInPlace] step %d: roll %+.0f deg -> turn %+.0f (spine %+.0f + capsule %+.0f with the hands, capsule %+.0f with the feet); limbs:%s"),
+			R.Step, Roll, FMath::RadiansToDegrees(StepAngle), FMath::RadiansToDegrees(R.BendShare),
 			FMath::RadiansToDegrees(StepAngle - R.BendShare), FMath::RadiansToDegrees(R.BendShare),
 			PlanText.IsEmpty() ? TEXT(" none gripping (the body turns alone)") : *PlanText);
 	}
@@ -761,7 +728,8 @@ FVector URogueCharacterMoverComponent::EvaluateRegripSwing(FClimbLimbPin& Pin, c
 	if (Pin.RegripSwingDuration <= 0.0f)
 	{
 		const float Distance = FVector::Dist(From, To);
-		Pin.RegripSwingDuration = FMath::Max(RegripSwingMinDuration, Distance / RegripSwingSpeed);
+		const float Rate = ClimbTurnInPlace.bActive ? ClimbTurnInPlacePlayRate : 1.0f;
+		Pin.RegripSwingDuration = FMath::Max(RegripSwingMinDuration, Distance / RegripSwingSpeed) / Rate;
 		Pin.RegripSwingLift = FMath::Min(Distance * RegripSwingLiftRatio, RegripSwingMaxLift);
 
 		// Peel direction: from the body out to the swing, flattened onto the wall - fixed for the swing (the body holds still

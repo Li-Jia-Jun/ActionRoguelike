@@ -1,0 +1,49 @@
+#pragma once
+
+#include "Units/Highlevel/RigUnit_HighlevelBase.h"
+#include "RigUnit_RogueClimbSuspendedIdle.generated.h"
+
+/** Manny's suspended pose, at rest and during a hand exchange. Runs after chest and pelvis offsets, before the limb warps and final hand IK.
+ *  Inputs are in rig global space. The navigation root and both palm targets stay put. */
+USTRUCT(meta = (DisplayName = "Climb Suspended Idle", Category = "Hierarchy", Keywords = "Climb,Hang,Ceiling", NodeColor = "0 1 1"))
+struct FRigUnit_RogueClimbSuspendedIdle : public FRigUnit_HighlevelBaseMutable
+{
+	GENERATED_BODY()
+
+	RIGVM_METHOD()
+	virtual void Execute() override;
+
+	UPROPERTY(meta = (Input))
+	FVector LeftPalm = FVector::ZeroVector;
+
+	UPROPERTY(meta = (Input))
+	FVector RightPalm = FVector::ZeroVector;
+
+	UPROPERTY(meta = (Input))
+	FVector GravityUp = FVector::UpVector;
+
+	// Forward is zero before the facing snap. Offsets describe the support pose independently of hand IK.
+	UPROPERTY(meta = (Input))
+	FVector HangForward = FVector::ZeroVector;
+
+	UPROPERTY(meta = (Input))
+	FVector LeftHangOffset = FVector::ZeroVector;
+
+	UPROPERTY(meta = (Input))
+	FVector RightHangOffset = FVector::ZeroVector;
+
+	UPROPERTY(meta = (Input, ClampMin = "0", ClampMax = "1"))
+	float Weight = 0.0f;
+
+	UPROPERTY(meta = (Input, ClampMin = "0", ClampMax = "30", Units = "Degrees"))
+	float ClavicleLift = 22.0f;
+
+	UPROPERTY(meta = (Input, ClampMin = "0", ClampMax = "90", Units = "Degrees"))
+	float WristTilt = 70.0f;
+
+	UPROPERTY(meta = (Input, ClampMin = "0", ClampMax = "40", Units = "Degrees"))
+	float HeadLift = 20.0f;
+
+	UPROPERTY(meta = (Input, ClampMin = "90", ClampMax = "179", Units = "Degrees"))
+	float ElbowAngle = 164.0f;
+};

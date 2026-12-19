@@ -44,10 +44,10 @@ The carry runs first in the climber's pre-sim tick. It must read the mover's tra
 - The capsule's own fit and push-out (`MakeCapsuleQueryParams`) pick the ignored component up too.
 
 ## The climber's up on a fast spin
-On a creature the climber's own up rides the skin's roll, settles back toward gravity's while the stick moves the body (`ClimbUpSettleSpeed`, 60°/s), and at rest turns back upright by re-gripping when the skin is calm (the turn in place). On a mover that spins faster than the settle, that would be a fight the settle can't win.
+The climber keeps the roll while idle. On move input a braced climber first re-grips if the roll exceeds 45°. During travel the remaining roll settles at `ClimbUpSettleSpeed` (60°/s). A rigid mover spinning faster than that rate supplies its own reference up.
 - **Which spins matter:** only a spin about the wall's normal (a windmill blade, a wheel's face) rolls the climber. A spin about the vertical (a carousel) only yaws: nothing to settle. A tumbling piece tilts the face itself, and gravity's lean rules stay in charge there: past walkable the body lies down and the [get-up](get-up.md) rule applies; past the overhang limit it can't hold.
 - **The mover's frame** (`RefreshClimbUp`): the body's ridden mover spins about the climb frame's normal faster than `ClimbUpSettleSpeed` for `ClimbUpMoverFrameTime` (0.5 s) → the **reference up** the settle works toward, and the turn in place turns to, becomes the mover's own: the climber's up as the spin is taken up (nothing to turn), carried with the mover since. The climber rides the spin as its world.
-  - The turn in place's calm test then measures the turn relative to that frame (none), so it can still tidy a roll relative to the mover.
+  - On input the turn measures the roll relative to this reference. A change in the spin alone never starts a turn.
   - Slower than the settle for as long → gravity's reference again, eased back in at the settle speed.
   - **Rigid movers only.** On a creature the reference stays gravity's, as before (`ClimbRideSpinSpeed` is 0 on a skin).
 - **Gravity still gates the traversals:** the corner turn and the mantle up start only with the climber upright to gravity (`IsClimbUpUpright`, `ClimbUpTraversalMaxRollDegrees`), since their probes and poses are gravity-built.

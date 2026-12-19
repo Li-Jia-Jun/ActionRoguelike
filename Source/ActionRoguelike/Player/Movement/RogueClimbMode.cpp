@@ -57,7 +57,7 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 		// Input intent: X = up/down the wall, Y = right/left along it. Moved along the SURFACE where the body is heading
 		// (GetClimbMoveBasis: the frame's basis turned onto the surface a little ahead in the stick's direction), so a move round
 		// a curve follows the curve; the plane's basis without a frame.
-		const FVector StickIntent = CharacterInputs ? CharacterInputs->GetMoveInput() : FVector::ZeroVector;
+		const FVector StickIntent = CharacterInputs && !MoverComp->IsHangControllingMove() ? CharacterInputs->GetMoveInput() : FVector::ZeroVector;
 		FVector MoveUp = WallUp;
 		FVector MoveRight = WallRight;
 		MoverComp->GetClimbMoveBasis(FVector2D(StickIntent.X, StickIntent.Y), MoveUp, MoveRight);
@@ -94,7 +94,9 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 	// direction the clip's speed then scales.
 	const FVector PriorVelocity = StartingSyncState->GetVelocity_WorldSpace();
 	const float PriorIntoWall = -FVector::DotProduct(PriorVelocity, WallNormal); // > 0 = toward the wall
-	FVector PriorAlongWall = FVector::VectorPlaneProject(PriorVelocity, WallNormal);
+	// A turn can interrupt an ongoing stride on a moving surface or as the climb leaves a ceiling.
+	// Stop existing travel too. The surface carry, turn about the hips and standoff still run.
+	FVector PriorAlongWall = MoverComp->IsClimbWaitingForTurn() ? FVector::ZeroVector : FVector::VectorPlaneProject(PriorVelocity, WallNormal);
 	const bool bEntryApproach = MoverComp->IsClimbEntryApproaching();
 	if (bEntryApproach)
 	{
@@ -126,7 +128,13 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 	// the solver's own velocity then stands - with no input it decelerates the body to a stop; a curveless clip moving under
 	// input runs at plain solver speed (push x ClimbMaxSpeed), a visible tell that the curve is missing.
 	float DistanceSpeed = 0.0f;
-	if (MoverComp->GetClimbAlongWallSpeed(DistanceSpeed))
+	if (MoverComp->IsHangControllingMove())
+	{
+		// The hands drive a single swept pull. Leave wall contact regulation below and capsule orientation intact.
+		OutProposedMove.LinearVelocity = DeltaSeconds > UE_SMALL_NUMBER ? MoverComp->GetHangMoveDelta() / DeltaSeconds : FVector::ZeroVector;
+		OutProposedMove.DirectionIntent = FVector::ZeroVector;
+	}
+	else if (MoverComp->GetClimbAlongWallSpeed(DistanceSpeed))
 	{
 		OutProposedMove.LinearVelocity = OutProposedMove.LinearVelocity.GetSafeNormal() * FMath::Min(DistanceSpeed, ClimbMaxSpeed);
 	}

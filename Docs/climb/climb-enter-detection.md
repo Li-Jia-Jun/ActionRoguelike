@@ -48,8 +48,8 @@ The map only **describes** the wall. Each cell records whether a hand may touch 
 
 | Rule | Applies to | Passes when |
 |---|---|---|
-| **Touchable** (`IsTouchableSurface`) | One sample: a seed, a hand or foot hold, a stride's predicted hold | Not a ceiling: `n·Up ≥ −sin(ClimbSurfaceCeilingDegrees)` (80°) |
-| **Climbable lean** (`IsClimbableLean`) | The body: the climb frame, a stride's destination frame, a corner's new face | Not a walkable slab (steeper than `MantleMaxWalkableSlopeDegrees`, 30°: `n·Up < cos 30°`) **and** overhangs no more than `MaxWallTiltFromVerticalDegrees` (40°) |
+| **Touchable** (`IsTouchableSurface`) | A seed, grip or predicted contact | `n·Up ≥ −sin(ClimbSurfaceCeilingDegrees)` (80°) for entry. Sustained ceiling climbing accepts the entire underside. |
+| **Climbable lean** (`IsClimbableLean`) | The body, a stride destination or the next corner face | Steeper than the 30° walkable slope. Grabs and corner entries limit overhang to `MaxWallTiltFromVerticalDegrees` (40°). Sustained ceiling climbing removes the overhang limit. |
 | **Strict face** (`IsSurfaceClimbable`) | The mantle probes only | Leans ≤ 40° either way **and** isn't walkable |
 
 - **Why split:** a steep facet, the top of a hold or a band of overhang shouldn't end a wall. The body's lean is judged once, on the frame.

@@ -1,0 +1,160 @@
+#include "RigUnit_RogueClimbSuspendedIdle.h"
+
+#include "RogueClimbHang.h"
+#include "Units/RigUnitContext.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(RigUnit_RogueClimbSuspendedIdle)
+
+FRigUnit_RogueClimbSuspendedIdle_Execute()
+{
+	DECLARE_SCOPE_HIERARCHICAL_COUNTER_RIGUNIT()
+	URigHierarchy* Rig = ExecuteContext.Hierarchy;
+	const double Alpha = FMath::Clamp<double>(Weight, 0.0, 1.0);
+	const FVector Up = GravityUp.GetSafeNormal();
+	if (!Rig || Alpha <= UE_SMALL_NUMBER || Up.IsZero())
+	{
+		return;
+	}
+
+	// Use the same wrist-to-palm nulls as the rig's effector calculation. Read everything from the incoming
+	// pose, never the component's previously evaluated bones. Only write the pose once a solution exists.
+	auto Bone = [Rig](FName Name) { return Rig->GetIndex(FRigElementKey(Name, ERigElementType::Bone)); };
+	struct FArm
+	{
+		int32 Clavicle;
+		int32 Shoulder;
+		int32 Elbow;
+		int32 Wrist;
+		int32 Palm;
+	};
+	const int32 Pelvis = Bone(TEXT("pelvis"));
+	const FArm Arms[] = {
+		{ Bone(TEXT("clavicle_l")), Bone(TEXT("upperarm_l")), Bone(TEXT("lowerarm_l")), Bone(TEXT("hand_l")),
+			Rig->GetIndex(FRigElementKey(TEXT("LeftPalm_CR"), ERigElementType::Null)) },
+		{ Bone(TEXT("clavicle_r")), Bone(TEXT("upperarm_r")), Bone(TEXT("lowerarm_r")), Bone(TEXT("hand_r")),
+			Rig->GetIndex(FRigElementKey(TEXT("RightPalm_CR"), ERigElementType::Null)) }
+	};
+	for (const FArm& Arm : Arms)
+	{
+		if (Pelvis == INDEX_NONE || Arm.Clavicle == INDEX_NONE || Arm.Shoulder == INDEX_NONE
+			|| Arm.Elbow == INDEX_NONE || Arm.Wrist == INDEX_NONE || Arm.Palm == INDEX_NONE)
+		{
+			return;
+		}
+	}
+
+	auto Location = [Rig](int32 Index) { return Rig->GetGlobalTransform(Index).GetLocation(); };
+	FTransform Body = Rig->GetGlobalTransform(Pelvis);
+	const FVector Pivot = Body.GetLocation();
+	const FVector Shoulders[] = { Location(Arms[0].Shoulder), Location(Arms[1].Shoulder) };
+	const FVector Torso = ((Shoulders[0] + Shoulders[1]) * 0.5 - Pivot).GetSafeNormal();
+	const FVector Right = (Shoulders[1] - Shoulders[0]).GetSafeNormal();
+	if (Torso.IsZero() || Right.IsZero() || FMath::Abs(Right | Up) > 0.99 || FMath::Abs(Right | Torso) > 0.99)
+	{
+		return;
+	}
+
+	// First stand the torso up. Apply the entire yaw on the tick the two grip assignments exchange.
+	const FQuat From = FRotationMatrix::MakeFromZY(Torso, Right).ToQuat();
+	const FQuat To = FRotationMatrix::MakeFromZY(Up, Right).ToQuat();
+	FQuat Tilt = FQuat::Slerp(FQuat::Identity, To * From.Inverse(), Alpha);
+	const FVector Heading = FVector::VectorPlaneProject(HangForward, Up).GetSafeNormal();
+	if (!Heading.IsZero())
+	{
+		Tilt = (FRotationMatrix::MakeFromZX(Up, Heading).ToQuat() * To.Inverse() * Tilt).GetNormalized();
+	}
+	const FVector Targets[] = { LeftPalm, RightPalm };
+	FVector Centers[2];
+	double Spans[2];
+	FQuat Shrug[2];
+	FQuat WristRotation[2];
+	// Tip the grip toward the underside. A wall-facing palm left vertical would drive the fingers through the roof.
+	const FQuat HandTilt = FQuat(Tilt.RotateVector(Right), -FMath::DegreesToRadians(FMath::Clamp<double>(WristTilt, 0.0, 90.0)) * Alpha) * Tilt;
+	const double CosElbow = FMath::Cos(FMath::DegreesToRadians(FMath::Clamp<double>(ElbowAngle, 90.0, 179.0)));
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		const FArm& Arm = Arms[Side];
+		const FVector Clavicle = Location(Arm.Clavicle);
+		const FVector Outward = Tilt.RotateVector(Shoulders[Side] - Clavicle);
+		const FVector Axis = FVector::CrossProduct(Outward, Up).GetSafeNormal();
+		Shrug[Side] = Axis.IsZero() ? FQuat::Identity
+			: FQuat(Axis, FMath::DegreesToRadians(FMath::Clamp<double>(ClavicleLift, 0.0, 30.0)) * Alpha);
+		const FVector Shoulder = Pivot + Tilt.RotateVector(Clavicle - Pivot) + Shrug[Side].RotateVector(Outward);
+
+		const FTransform Wrist = Rig->GetGlobalTransform(Arm.Wrist);
+		WristRotation[Side] = (HandTilt * Wrist.GetRotation()).GetNormalized();
+		const FVector WristGoal = Targets[Side] - HandTilt.RotateVector(Location(Arm.Palm) - Wrist.GetLocation());
+		const FVector Elbow = Location(Arm.Elbow);
+		const double A = FVector::Dist(Shoulders[Side], Elbow);
+		const double B = FVector::Dist(Elbow, Wrist.GetLocation());
+		if (A <= UE_KINDA_SMALL_NUMBER || B <= UE_KINDA_SMALL_NUMBER)
+		{
+			return;
+		}
+		Spans[Side] = FMath::Sqrt(A * A + B * B - 2.0 * A * B * CosElbow);
+		Centers[Side] = WristGoal - Shoulder;
+	}
+
+	// At rest both wrists carry weight. During a reach, reconstruct the resting grips from the
+	// planted hand and the step displacement. Only the pull translates this reference pair.
+	const FVector Down = -Up;
+	FVector Shift;
+	auto Solve = [&](const FVector& L, const FVector& R)
+	{
+		return RogueClimbHang::LowestInTwoBallsAndHalfSpace(L, Spans[0], R, Spans[1], Down,
+			FMath::Max(L | Down, R | Down), Down, Shift);
+	};
+	if (!Solve(Centers[0] + LeftHangOffset, Centers[1] + RightHangOffset))
+	{
+		return;
+	}
+	if (!LeftHangOffset.IsZero() || !RightHangOffset.IsZero())
+	{
+		// An extended free hand can require a little more lift. Keep the weight over the support
+		// and raise just enough for both arm spans. Fall back to the joint solve for a wide split.
+		double Drop = Shift | Down;
+		const double Clearance = FMath::Max(Centers[0] | Down, Centers[1] | Down);
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const double AcrossSq = FVector::VectorPlaneProject(Shift - Centers[Side], Down).SizeSquared();
+			const double Remaining = FMath::Square(Spans[Side]) - AcrossSq;
+			if (Remaining < 0.0)
+			{
+				Drop = Clearance - 1.0;
+				break;
+			}
+			Drop = FMath::Min(Drop, (Centers[Side] | Down) + FMath::Sqrt(Remaining));
+		}
+		if (Drop >= Clearance)
+		{
+			Shift += Down * (Drop - (Shift | Down));
+		}
+		else if (!Solve(Centers[0], Centers[1]))
+		{
+			return;
+		}
+	}
+
+	Body.SetRotation((Tilt * Body.GetRotation()).GetNormalized());
+	Body.AddToTranslation(Shift * Alpha);
+	Rig->SetGlobalTransform(Pelvis, Body, true);
+	const int32 Neck = Bone(TEXT("neck_01"));
+	if (Neck != INDEX_NONE)
+	{
+		FTransform Head = Rig->GetGlobalTransform(Neck);
+		const FQuat LookUp(Tilt.RotateVector(Right), -FMath::DegreesToRadians(FMath::Clamp<double>(HeadLift, 0.0, 40.0)) * Alpha);
+		Head.SetRotation((LookUp * Head.GetRotation()).GetNormalized());
+		Rig->SetGlobalTransform(Neck, Head, true);
+	}
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		const FArm& Arm = Arms[Side];
+		FTransform Clavicle = Rig->GetGlobalTransform(Arm.Clavicle);
+		Clavicle.SetRotation((Shrug[Side] * Clavicle.GetRotation()).GetNormalized());
+		Rig->SetGlobalTransform(Arm.Clavicle, Clavicle, true);
+		// Keep the shrug out of the hand orientation. The final IK uses the same wrist-to-palm vector as our solve.
+		FTransform Wrist = Rig->GetGlobalTransform(Arm.Wrist);
+		Wrist.SetRotation(WristRotation[Side]);
+		Rig->SetGlobalTransform(Arm.Wrist, Wrist, true);
+	}
+}
