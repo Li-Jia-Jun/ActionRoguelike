@@ -9,24 +9,18 @@
 
 namespace RogueHang
 {
-	static TAutoConsoleVariable<bool> ReachOnly(
-		TEXT("game.climbing.HangReachOnly"), false,
-		TEXT("While suspended, reach once in the input direction and return the same hand. Release to repeat."));
-
-	constexpr float StepCm = 22.f;
 	constexpr double RowToleranceCm = 1.5; // ignore surface sampling noise at rest
-	constexpr float MatchSeconds = 0.16f;
-	constexpr float PrepareSeconds = 0.10f;
-	constexpr float ReachSeconds = 0.30f;
-	constexpr float PullSeconds = 0.20f;
-	constexpr float FollowSeconds = 0.18f;
-	constexpr float SettleSeconds = 0.08f;
+	constexpr float TurnPrepareTime = 0.15f;
+	constexpr float TurnHandTime = 0.35f;
+	constexpr float TurnTransferTime = 0.10f;
+	constexpr float TurnSeatTime = 0.15f;
+	static TAutoConsoleVariable<int32> Nudge(TEXT("game.climbing.HangNudge"), 0,
+		TEXT("Change to a new positive or negative integer to nudge the hanging chest right or left once."));
 
-	// On a flat ceiling the body's right is gravity-up cross heading. Keep the actual step tangent
-	// to the surface on a slight incline, opposite the braced climber's right.
+	// Heading is already expressed in surface map coordinates.
 	FVector StepDirection(const FVector& Normal, const FVector& Forward, const FVector2D& Heading)
 	{
-		return Forward * Heading.Y + (Forward ^ Normal).GetSafeNormal() * Heading.X;
+		return Forward * Heading.Y + (Normal ^ Forward).GetSafeNormal() * Heading.X;
 	}
 
 	void Land(FClimbLimbPin& Pin)
@@ -41,18 +35,9 @@ namespace RogueHang
 	}
 }
 
-void URogueCharacterMoverComponent::SwapHangGrips()
+FVector URogueCharacterMoverComponent::GetHangRight() const
 {
-	// Exchange whole holds, including the world-space follow and the moving skin they ride.
-	// Bone-specific reach/contact caches stay on their anatomical side.
-	const int32 L = RogueClimbLimb::LeftHand;
-	const int32 R = RogueClimbLimb::RightHand;
-	Swap(LeftHandPin, RightHandPin);
-	Swap(LeftHandPin.Reach, RightHandPin.Reach);
-	Swap(ClimbLimbAnchors[L], ClimbLimbAnchors[R]);
-	Swap(ClimbMapLimbDrift[L], ClimbMapLimbDrift[R]);
-	Swap(ClimbMapLimbTurn[L], ClimbMapLimbTurn[R]);
-	bHangFacingForward = !bHangFacingForward;
+	return (ClimbFrameNormal ^ ClimbUp).GetSafeNormal() * (bHangFacingReversed ? -1.0 : 1.0);
 }
 
 bool URogueCharacterMoverComponent::PlanHangStep(const FVector2D& Heading)
@@ -72,7 +57,7 @@ bool URogueCharacterMoverComponent::PlanHangStep(const FVector2D& Heading)
 		return false;
 	}
 
-	const FVector Right = (ClimbUp ^ ClimbFrameNormal).GetSafeNormal();
+	const FVector Right = GetHangRight();
 	FVector2D LeftUV, RightUV;
 	if ((Across | Right) <= 0.0 || !ClimbSurfaceMap.Locate(LeftHandPin.Location, LeftUV)
 		|| !ClimbSurfaceMap.Locate(RightHandPin.Location, RightUV))
@@ -84,6 +69,8 @@ bool URogueCharacterMoverComponent::PlanHangStep(const FVector2D& Heading)
 	// place before travelling so neither reach has to cover the entire gap plus a stride.
 	const double HalfGap = (RightUV.Y - LeftUV.Y) * 0.5;
 	FHangStep Plan;
+	Plan.Settings = HangClimb;
+	const double StepCm = FMath::Max(1.f, Plan.Settings.ReachDistance);
 	Plan.bAligning = Heading.IsZero() || FMath::Abs(HalfGap) > StepCm * 0.25;
 	if (Plan.bAligning && FMath::Abs(HalfGap) * 2.0 <= RowToleranceCm)
 	{
@@ -100,11 +87,12 @@ bool URogueCharacterMoverComponent::PlanHangStep(const FVector2D& Heading)
 	else
 	{
 		const bool bLateral = FMath::Abs(Heading.X) >= FMath::Sin(FMath::DegreesToRadians(22.5));
-		Plan.bRightLeads = bLateral ? Heading.X > 0.0 : Heading.Y > 0.0;
+		const FVector2D Local = bHangFacingReversed ? -Heading : Heading;
+		Plan.bRightLeads = bLateral ? Local.X > 0.0 : Local.Y < 0.0; // W leads right
 	}
 
 	// Trace both destinations before letting go. Each palm keeps its own surface normal.
-	const FVector2D Offset = FVector2D(-Plan.Direction.X, Plan.Direction.Y) * StepCm;
+	const FVector2D Offset = Plan.Direction * StepCm;
 	const FVector Direction = StepDirection(ClimbFrameNormal, ClimbUp, Plan.Direction);
 	auto FindGrip = [&](const FClimbLimbPin& Pin, const FVector2D& UV, FHangReach& Reach)
 	{
@@ -189,11 +177,45 @@ bool URogueCharacterMoverComponent::PlanHangStep(const FVector2D& Heading)
 	return true;
 }
 
+bool URogueCharacterMoverComponent::PlanHangTurn()
+{
+	const FVector Across = RightHandPin.Location - LeftHandPin.Location;
+	const FVector Right = GetHangRight();
+	if (!bCanMoveOnWall || !GetWorld() || (Across | Right) <= 0.0)
+	{
+		return false;
+	}
+
+	// The old holds are already known. Check the one extra contact beside the left
+	// palm before letting go. The right hand will seat on the exact old hold last.
+	const FVector Normal = LeftHandPin.Normal;
+	FHitResult Hit;
+	auto FindTransfer = [&](const FVector& Direction)
+	{
+		const FVector Tangent = FVector::VectorPlaneProject(Direction, Normal).GetSafeNormal();
+		const FVector Beside = LeftHandPin.Location + Tangent * 11.0;
+		return !Tangent.IsZero() && RogueSurfaceQuery::LineTraceSingle(GetWorld(), Hit, Beside + Normal * 8.0,
+			Beside - Normal * 8.0, CLIMB_CHANNEL, ClimbQueryParams) && !Hit.bStartPenetrating && (Hit.ImpactNormal | Normal) >= 0.9;
+	};
+	// At the edge, try just inside the original pair before declining the turn.
+	if (!FindTransfer(Right ^ GetUpDirection()) && !FindTransfer(Across))
+	{
+		return false;
+	}
+
+	HangStep = FHangStep();
+	HangStep.Settings = HangClimb;
+	HangStep.bTurning = true;
+	HangStep.bRightLeads = true;
+	HangStep.Left = { Across, Normal, RightHandPin.Normal };
+	HangStep.Right = { Hit.ImpactPoint - RightHandPin.Location, RightHandPin.Normal, Hit.ImpactNormal };
+	return true;
+}
+
 void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdContext& InputCmd)
 {
 	using namespace RogueHang;
 	HangMoveDelta = FVector::ZeroVector;
-	const FVector2D Heading = GetClimbStickHeading(InputCmd);
 	const bool bStepping = HangStep.Phase != EHangPhase::Idle;
 	// The ceiling owns the pose regardless of stick direction. On entry, a hand between
 	// braced strides can return to its last real grip before the first suspended step.
@@ -215,39 +237,71 @@ void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdCont
 			}
 			HangStep = FHangStep();
 		}
-		if (bHangFacingForward)
-		{
-			SwapHangGrips();
-		}
 		bHangAwaitRelease = false;
+		bHangBackHeld = bHangTurnQueued = bHangFacingReversed = false;
 		PendingHangHeading = FVector2D::ZeroVector;
 		return;
 	}
 
+	FVector2D Heading = GetClimbStickHeading(InputCmd);
+	// Only the straight back sector requests a turn. Remember a tap while a stride
+	// finishes and consume a held S until released, even after the facing flips.
+	const double Back = bHangFacingReversed ? -Heading.Y : Heading.Y;
+	constexpr double BackSector = 0.9238795325; // cos(22.5 degrees)
+	if (Back <= 0.0)
+	{
+		bHangBackHeld = false;
+	}
+	if (Back >= BackSector)
+	{
+		if (!bHangBackHeld && !HangStep.bTurning)
+		{
+			bHangTurnQueued = true;
+			PendingHangHeading = FVector2D::ZeroVector;
+		}
+		bHangBackHeld = true;
+		Heading = FVector2D::ZeroVector;
+	}
+	else if (HangStep.bTurning && Back <= -BackSector)
+	{
+		PendingHangHeading = -Heading; // resolve the tap in the facing at the end of the turn
+	}
 	if (Heading.IsZero())
 	{
 		bHangAwaitRelease = false;
 	}
 	if (!bStepping)
 	{
-		if (!bDeadHangSuspended || DeadHangAlpha < 0.95f || !LeftHandPin.bPinned || !RightHandPin.bPinned
+		if (bHangAwaitRelease || !bDeadHangSuspended || DeadHangAlpha < 0.95f || !LeftHandPin.bPinned || !RightHandPin.bPinned
 			|| LeftHandPin.bRegripSwing || RightHandPin.bRegripSwing)
 		{
 			return;
 		}
-		if (!bHangFacingForward)
+		if (bHangTurnQueued && FMath::Abs((RightHandPin.Location - LeftHandPin.Location) | ClimbUp) <= RowToleranceCm)
 		{
-			SwapHangGrips();
+			bHangTurnQueued = false;
+			PendingHangHeading = FVector2D::ZeroVector;
+			if (!PlanHangTurn())
+			{
+				return;
+			}
 		}
-		const FVector2D Request = Heading.IsZero() ? PendingHangHeading : Heading;
-		PendingHangHeading = FVector2D::ZeroVector;
-		if (bHangAwaitRelease || !PlanHangStep(Request))
+		else
 		{
-			return;
-		}
-		if (HangStep.bAligning)
-		{
-			PendingHangHeading = Request;
+			// Finish a stagger correction before turning. A failed alignment must never
+			// keep eating subsequent movement requests.
+			const FVector2D Move = Heading.IsZero() ? PendingHangHeading : Heading;
+			const FVector2D Request = bHangTurnQueued ? FVector2D::ZeroVector : Move;
+			PendingHangHeading = FVector2D::ZeroVector;
+			if (!PlanHangStep(Request))
+			{
+				bHangTurnQueued = false;
+				return;
+			}
+			if (HangStep.bAligning)
+			{
+				PendingHangHeading = Request;
+			}
 		}
 	}
 	else if (HangStep.bAligning && !Heading.IsZero())
@@ -265,7 +319,7 @@ void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdCont
 	};
 	auto Advance = [&](float Duration)
 	{
-		const double T = (LastPreSimTimeMs - HangStep.StartedMs) * 0.001 / Duration;
+		const double T = Duration > 0.f ? (LastPreSimTimeMs - HangStep.StartedMs) * 0.001 / Duration : 1.0;
 		HangStep.Progress = FMath::SmoothStep(0.0, 1.0, T);
 		return T >= 1.0 - UE_KINDA_SMALL_NUMBER;
 	};
@@ -276,26 +330,68 @@ void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdCont
 		Pin.Location += bBack ? -Reach.Delta : Reach.Delta;
 		Pin.Normal = bBack ? Reach.FromNormal : Reach.ToNormal;
 		Pin.RegripSwingDuration = Duration;
-		Pin.RegripSwingLift = Lift;
+		Pin.RegripSwingLift = FMath::Max(0.f, Lift);
 		Pin.RegripSwingPeelDir = FVector::ZeroVector;
 	};
 
 	// In-place matching uses the same one-hand support transfer, with shorter, lower arcs.
-	const float LeadTime = HangStep.bAligning ? MatchSeconds : ReachSeconds;
-	const float FollowTime = HangStep.bAligning ? MatchSeconds : FollowSeconds;
+	const FClimbHangSettings& Settings = HangStep.Settings;
+	const float LeadTime = FMath::Max(0.01f, HangStep.bAligning ? Settings.MatchTime : Settings.ReachTime);
+	const float FollowTime = FMath::Max(0.01f, HangStep.bAligning ? Settings.MatchTime : Settings.FollowTime);
 	switch (HangStep.Phase)
 	{
 	case EHangPhase::Idle:
-		HangStep.bReturn = !HangStep.bAligning && ReachOnly.GetValueOnGameThread();
+		HangStep.bReturn = !HangStep.bTurning && !HangStep.bAligning && Settings.bReachOnly;
 		bHangAwaitRelease = HangStep.bReturn;
 		Lead.Weight = Follow.Weight = 1.f;
 		Enter(EHangPhase::Prepare);
 		break;
 	case EHangPhase::Prepare:
-		if (Advance(HangStep.bAligning ? PrepareSeconds * 0.5f : PrepareSeconds))
+		if (HangStep.bTurning)
 		{
-			Swing(Lead, LeadTime, HangStep.bAligning ? 4.f : 7.f);
+			if (Advance(TurnPrepareTime))
+			{
+				Swing(Lead, TurnHandTime, Settings.ReachLift);
+				Enter(EHangPhase::TurnReach);
+			}
+		}
+		else if (Advance(HangStep.bAligning ? Settings.PrepareTime * 0.5f : Settings.PrepareTime))
+		{
+			Swing(Lead, LeadTime, HangStep.bAligning ? Settings.FollowLift : Settings.ReachLift);
 			Enter(EHangPhase::Reach);
+		}
+		break;
+	case EHangPhase::TurnReach:
+		if (Advance(TurnHandTime))
+		{
+			// Preserve the old right grip for the left hand before replacing its anchor.
+			HangStep.Left = { Lead.LastPinLocation - Follow.Location, Follow.Normal, Lead.LastPinNormal };
+			Land(Lead);
+			Enter(EHangPhase::TurnTransfer);
+		}
+		break;
+	case EHangPhase::TurnTransfer:
+		if (Advance(TurnTransferTime))
+		{
+			Swing(Follow, TurnHandTime, Settings.FollowLift);
+			Enter(EHangPhase::TurnFollow);
+		}
+		break;
+	case EHangPhase::TurnFollow:
+		if (Advance(TurnHandTime))
+		{
+			HangStep.Right = { Follow.LastPinLocation - Lead.Location, Lead.Normal, Follow.LastPinNormal };
+			Land(Follow);
+			Swing(Lead, TurnSeatTime, FMath::Min(2.f, Settings.FollowLift));
+			Enter(EHangPhase::TurnSeat);
+		}
+		break;
+	case EHangPhase::TurnSeat:
+		if (Advance(TurnSeatTime))
+		{
+			Land(Lead);
+			bHangFacingReversed = !bHangFacingReversed;
+			HangStep = FHangStep();
 		}
 		break;
 	case EHangPhase::Reach:
@@ -312,18 +408,18 @@ void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdCont
 		{
 			if (HangStep.bReturn)
 			{
-				Swing(Lead, ReachSeconds, 7.f, true);
+				Swing(Lead, LeadTime, Settings.ReachLift, true);
 			}
 			else
 			{
-				Swing(Follow, FollowTime, 4.f);
+				Swing(Follow, FollowTime, Settings.FollowLift);
 			}
 			Enter(EHangPhase::Follow);
 		}
 		else
 		{
 			const float Previous = HangStep.Progress;
-			if (Advance(HangStep.bAligning ? PullSeconds * 0.5f : PullSeconds))
+			if (Advance(HangStep.bAligning ? Settings.PullTime * 0.5f : Settings.PullTime))
 			{
 				HangStep.Progress = 1.f;
 			}
@@ -336,14 +432,14 @@ void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdCont
 		break;
 	}
 	case EHangPhase::Follow:
-		if (Advance(HangStep.bReturn ? ReachSeconds : FollowTime))
+		if (Advance(HangStep.bReturn ? LeadTime : FollowTime))
 		{
 			Land(HangStep.bReturn ? Lead : Follow);
 			Enter(EHangPhase::Settle);
 		}
 		break;
 	case EHangPhase::Settle:
-		if (Advance(SettleSeconds))
+		if (Advance(HangStep.bAligning ? FMath::Min(0.08f, Settings.SettleTime) : Settings.SettleTime))
 		{
 			HangStep = FHangStep();
 		}
@@ -353,43 +449,91 @@ void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdCont
 
 void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransform)
 {
-	const FVector Forward = bHangFacingForward
-		? MeshTransform.InverseTransformVectorNoScale(ClimbUp) : FVector::ZeroVector;
-	if (bHangFacingForward)
+	const FVector Up = GetUpDirection();
+	FVector Facing = (GetHangRight() ^ Up).GetSafeNormal();
+	if (HangStep.bTurning)
+	{
+		// Explicit negative yaw keeps the leftward path continuous through 180 degrees.
+		double QuarterTurns = 0;
+		switch (HangStep.Phase)
+		{
+		case EHangPhase::TurnReach: QuarterTurns = HangStep.Progress; break;
+		case EHangPhase::TurnTransfer: QuarterTurns = 1.0; break;
+		case EHangPhase::TurnFollow: QuarterTurns = 1.0 + HangStep.Progress; break;
+		case EHangPhase::TurnSeat: QuarterTurns = 2.0; break;
+		default: break;
+		}
+		Facing = FQuat(Up, -UE_HALF_PI * QuarterTurns).RotateVector(Facing);
+	}
+	const FVector Forward = bHangControlsMove ? MeshTransform.InverseTransformVectorNoScale(Facing) : FVector::ZeroVector;
+	if (bHangControlsMove)
 	{
 		for (FClimbLimbPin* Pin : { &LeftHandPin, &RightHandPin })
 		{
 			Pin->LocalLocation = MeshTransform.InverseTransformPosition(Pin->DisplayedWorld);
 			Pin->LocalNormal = MeshTransform.InverseTransformVectorNoScale(Pin->Normal);
-			Pin->LocalGravityUp = MeshTransform.InverseTransformVectorNoScale(GetUpDirection());
+			Pin->LocalGravityUp = MeshTransform.InverseTransformVectorNoScale(Up);
 		}
 	}
 	LeftHandPin.LocalHangForward = RightHandPin.LocalHangForward = Forward;
 	LeftHandPin.LocalHangOffset = RightHandPin.LocalHangOffset = FVector::ZeroVector;
+	// Publish only. This runs both before and after the swept move. The rig advances once, in world space.
+	FRogueHangDrive& Drive = LeftHandPin.HangDrive;
+	Drive.bEnabled = bHangControlsMove;
+	Drive.Phase = HangStep.Phase;
+	Drive.Progress = HangStep.Progress;
+	Drive.bRightLeads = HangStep.bRightLeads && HangStep.Phase != EHangPhase::TurnFollow;
+	Drive.bReturn = HangStep.bReturn;
+	Drive.ReachDelta = FVector::ZeroVector;
+	const auto& Settings = HangStep.Phase == EHangPhase::Idle ? HangClimb : HangStep.Settings;
+	Drive.BodySwingDamping = FMath::Clamp(Settings.BodySwingDamping, 0.f, 1.f);
+	Drive.TorsoAngularStiffness = FMath::Clamp(Settings.TorsoAngularStiffness, 0.f, 1.f);
+	Drive.SpineStiffness = FMath::Clamp(Settings.SpineStiffness, 0.f, 1.f);
+	Drive.ArmStiffness = FMath::Clamp(Settings.ArmStiffness, 0.25f, 2.f);
+	Drive.ArmContraction = FMath::Clamp(Settings.ArmContraction, 0.f, 2.f);
+	Drive.Nudge = RogueHang::Nudge.GetValueOnGameThread();
 	if (HangStep.Phase == EHangPhase::Idle)
 	{
+		return;
+	}
+	if (HangStep.bTurning)
+	{
+		// Rotate a neutral pair with the chest. Keep the real palm pins in world space
+		// and anticipate the actual landing, independent of the moving wrist's arc.
+		const FVector Mid = (LeftHandPin.LastPinLocation + RightHandPin.LastPinLocation) * 0.5;
+		const FVector Half = (Up ^ Facing) * (0.5 * HangStep.Left.Delta.Size());
+		for (FClimbLimbPin* Pin : { &LeftHandPin, &RightHandPin })
+		{
+			const FVector Rest = Mid + (Pin == &RightHandPin ? Half : -Half);
+			Pin->LocalHangOffset = MeshTransform.InverseTransformVector(Rest - Pin->DisplayedWorld);
+			if (Drive.IsReaching() && (Pin == &RightHandPin) == Drive.bRightLeads)
+			{
+				Drive.ReachDelta = Pin->Location + Pin->Normal * LimbPinSurfaceOffset - Rest;
+			}
+		}
 		return;
 	}
 
 	// The pelvis solve needs a reference pair of palms that move together. Reconstruct them from
 	// the last landed holds, so the free hand's arc contributes nothing to the weight transfer.
-	const FVector ToLeadSide = (ClimbUp ^ ClimbFrameNormal).GetSafeNormal() * (HangStep.bRightLeads ? 1.0 : -1.0);
 	const float Progress = HangStep.Progress;
 	const bool bPull = HangStep.Phase == EHangPhase::Pull;
 	const bool bFollow = HangStep.Phase == EHangPhase::Follow;
 	const bool bSettle = HangStep.Phase == EHangPhase::Settle;
-	const float Load = HangStep.Phase == EHangPhase::Prepare ? Progress : (bSettle ? 1.f - Progress : 1.f);
 	const float PullFraction = bPull ? Progress : ((bFollow || bSettle) ? 1.f : 0.f);
 	const float Travel = HangStep.bReturn ? 0.f : PullFraction;
-	const FVector Bias = (GetUpDirection() * 5.0 + ToLeadSide * (3.0 * (2.0 * Travel - 1.0))) * Load;
 	for (FClimbLimbPin* Pin : { &LeftHandPin, &RightHandPin })
 	{
 		const FHangReach& Reach = Pin == &RightHandPin ? HangStep.Right : HangStep.Left;
 		const FVector Delta = Reach.Delta + (Reach.ToNormal - Reach.FromNormal) * LimbPinSurfaceOffset;
 		const bool bLead = (Pin == &RightHandPin) == HangStep.bRightLeads;
+		if (bLead && HangStep.Phase == EHangPhase::Reach)
+		{
+			Drive.ReachDelta = Delta;
+		}
 		const bool bAdvanced = bSettle ? !HangStep.bReturn : bLead && (bPull || bFollow);
 		const FVector Rest = Pin->LastPinLocation + Pin->LastPinNormal * LimbPinSurfaceOffset
-			+ Delta * (Travel - (bAdvanced ? 1.f : 0.f)) + Bias;
+			+ Delta * (Travel - (bAdvanced ? 1.f : 0.f));
 		Pin->LocalHangOffset = MeshTransform.InverseTransformVector(Rest - Pin->DisplayedWorld);
 	}
 }

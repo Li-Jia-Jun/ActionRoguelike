@@ -9,6 +9,7 @@
 #include "RogueClimbSurfaceMap.h"
 #include "RogueClimbRollingBall.h"
 #include "RogueRideAnchor.h"
+#include "RogueHangSwing.h"
 #include "RogueCharacterMoverComponent.generated.h"
 
 class UAnimMontage;
@@ -21,6 +22,70 @@ class USkeletalMeshComponent;
 class USkeletalMesh;
 struct FRogueClimbLimbContact;
 struct FRogueClimbLimbPlant;
+
+/** Hand-over-hand travel on a ceiling. A stride takes a copy when both grip targets are planned. */
+USTRUCT(BlueprintType)
+struct FClimbHangSettings
+{
+	GENERATED_BODY()
+
+	// Distance along the surface for each hand and the body in one complete exchange.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "cm", ClampMin = "1.0"))
+	float ReachDistance = 33.f;
+
+	// Resistance to horizontal motion relative to the loaded grips. Leaves vertical damping unchanged.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ClampMin = "0", ClampMax = "1"))
+	float BodySwingDamping = 0.30f;
+
+	// Resistance to tilting the shoulder line. Lower values let one shoulder rise into a reach.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ClampMin = "0", ClampMax = "1"))
+	float TorsoAngularStiffness = 0.30f;
+
+	// Resistance to bending between the chest and pelvis. Higher values reduce hip lag.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ClampMin = "0", ClampMax = "1"))
+	float SpineStiffness = 0.30f;
+
+	// Multiplier on the grip-to-shoulder spring. Higher values make the shoulder follow the loaded hand more tightly.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ClampMin = "0.25", ClampMax = "2"))
+	float ArmStiffness = 1.f;
+
+	// Multiplier on active shortening of the arms. Zero removes the voluntary pull-up but still respects wrist reach.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ClampMin = "0", ClampMax = "2"))
+	float ArmContraction = 1.f;
+
+	// Transfer weight to the support hand before the other hand lets go.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "s", ClampMin = "0.01"))
+	float PrepareTime = 0.10f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "s", ClampMin = "0.01"))
+	float ReachTime = 0.30f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "s", ClampMin = "0.01"))
+	float PullTime = 0.20f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "s", ClampMin = "0.01"))
+	float FollowTime = 0.18f;
+
+	// Time to relax onto two hands before another step can start.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "s", ClampMin = "0.0"))
+	float SettleTime = 0.20f;
+
+	// Peak clearance of the leading palm from the ceiling during a reach.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float ReachLift = 7.f;
+
+	// Peak clearance during the trailing hand's shorter arc and in-place matching.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "cm", ClampMin = "0.0"))
+	float FollowLift = 4.f;
+
+	// Time per hand when aligning staggered wall grips on entry.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "s", ClampMin = "0.01"))
+	float MatchTime = 0.16f;
+
+	// Test a single reach and return without advancing the capsule. Release input to repeat.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb")
+	bool bReachOnly = false;
+};
 
 /**
  * Per-foot climb IK probe result. A sphere sweep follows the animated foot bone toward the dominant climb plane; this
@@ -110,13 +175,17 @@ struct FClimbLimbPin
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
 	FVector LocalGravityUp = FVector::UpVector;
 
-	// Suspended only. Forward follows the climber's heading across the roof. The offset takes the
+	// Suspended only. Forward is the hanging torso's facing, independent of travel. The offset takes the
 	// swinging palm back to the reference used to solve the pelvis, leaving its actual IK target free.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
 	FVector LocalHangForward = FVector::ZeroVector;
 
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
 	FVector LocalHangOffset = FVector::ZeroVector;
+
+	// Shared ceiling stride state, read once from the left grip by the suspended pose node.
+	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
+	FRogueHangDrive HangDrive;
 
 	// Feet fade out of plant IK with this alpha. Hands stay pinned and use it for the suspended ceiling pose.
 	// Ordinary wall hangs keep the hand alpha at zero and use ClimbBodyShift.
@@ -1132,8 +1201,9 @@ protected:
 	void RefreshClimbStrideCheck(const FMoverInputCmdContext& InputCmd);
 
 	void RefreshHangTraverse(const FMoverInputCmdContext& InputCmd);
-	void SwapHangGrips();
+	FVector GetHangRight() const;
 	bool PlanHangStep(const FVector2D& Heading);
+	bool PlanHangTurn();
 	void PublishHangPose(const FTransform& MeshTransform);
 
 	// Debug (game.climbing.DebugShake): one log line per tick with the body's move and turn in the climb frame, the frame's
@@ -1479,6 +1549,9 @@ protected:
 	// Release the feet on ceiling entry. Once suspended, all travel uses short hand-over-hand steps.
 	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|Ceiling", meta = (EditCondition = "bClimbCeilings && bDeadHang"))
 	bool bClimbSuspendedIdle = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mover|Climbing|Ceiling", meta = (EditCondition = "bClimbCeilings && bDeadHang && bClimbSuspendedIdle"))
+	FClimbHangSettings HangClimb;
 
 	// Within this angle of a flat underside the climber keeps its heading. Leave beyond slope + hysteresis.
 	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Ceiling", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "89.0"))
@@ -2736,12 +2809,13 @@ protected:
 	float ClimbTurnInPlaceBend = 0.0f;
 	bool bClimbOnCeiling = false;
 	bool bDeadHangSuspended = false; // two landed hands, retained through the release blend
-	// The hands exchange holds at the facing snap. The surface frame and capsule never turn around.
-	bool bHangFacingForward = false;
 	bool bHangControlsMove = false;
 	bool bHangAwaitRelease = false;
-	FVector2D PendingHangHeading = FVector2D::ZeroVector; // keep a tap during the initial grip adjustment
-	enum class EHangPhase : uint8 { Idle, Prepare, Reach, Pull, Follow, Settle };
+	bool bHangFacingReversed = false; // relative to the transported surface frame
+	bool bHangBackHeld = false;
+	bool bHangTurnQueued = false;
+	FVector2D PendingHangHeading = FVector2D::ZeroVector; // a tap during grip alignment or a turn, in surface coordinates
+	using EHangPhase = ERogueHangPhase;
 	// Each grip follows its own part of a curved roof. Offsets and normals ride the same skin as the pin.
 	struct FHangReach
 	{
@@ -2751,15 +2825,17 @@ protected:
 	};
 	struct FHangStep
 	{
+		FClimbHangSettings Settings;
 		EHangPhase Phase = EHangPhase::Idle;
 		double StartedMs = 0.0;
 		float Progress = 0.f;
-		FVector2D Direction = FVector2D::ZeroVector; // body right, transported forward. Latched until both hands land.
+		FVector2D Direction = FVector2D::ZeroVector; // surface map right and up, latched until both hands land
 		double PullDistance = 0.0;
 		FHangReach Left;
 		FHangReach Right;
 		bool bRightLeads = false;
 		bool bAligning = false; // move each hand toward the shared row, without a capsule pull
+		bool bTurning = false;
 		bool bReturn = false;
 	};
 	FHangStep HangStep;

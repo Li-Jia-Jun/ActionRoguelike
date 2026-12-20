@@ -12,61 +12,107 @@ Here `Sᵢ` is a shoulder, `Hᵢ` its hand pin, `Lᵢ` the hand's leash limit at
 
 With `bClimbCeilings` and surface alignment enabled, sustained climbing follows a smooth overhang across the underside. Within 30° of a downward normal the climber carries its own up along the surface. The band ends past 35° to avoid toggling near the boundary. Entering by a grab and turning a sharp corner still use the regular wall limits.
 
-- On **02 / Loop**, hold **W** up the inside. With `bClimbSuspendedIdle` and `bDeadHang` enabled the feet release on ceiling entry, even while holding W. The climber settles on two grips, turns once and continues hand over hand. There is no need to release and press W again.
-- **W** travels along the climber’s heading and **S** backs up while facing the same way. **A** and **D** move sideways. Diagonals combine the two directions at the same step length. A tap after the turn takes one step. Hold to repeat. Releasing or changing direction lets both hands land before stopping or starting the next step.
-- To isolate the reach, enter `game.climbing.HangReachOnly 1` in the console. Push in any direction. The same hand reaches, lands and returns to its original grip while the other hand bears weight. Release before repeating. Use `game.climbing.HangReachOnly 0` to restore travel.
+- On **02 / Loop**, climb up the inside with **W**. With `bClimbSuspendedIdle` and `bDeadHang` enabled the feet release on ceiling entry. The climber still faces the entry wall. Tap **S** to turn around, then hold **W** to continue across the loop.
+- While hanging, **W** moves forward and **A/D** move left/right relative to the shoulders. Tap for one step or hold to repeat. **S** alone requests one [turn in place](#turning-in-place-on-the-ceiling). Diagonals remain travel inputs.
+- To isolate the reach, enable **Reach Only** in the [Hang Climb settings](#trying-it-in-testclimbangles). Push in a travel direction. The same hand reaches, lands and returns to its original grip while the other hand bears weight. Release before repeating. Turn **Reach Only** off to restore travel.
 - The climber braces again after leaving the ceiling band and finishing the current exchange. On the far wall the [turn in place](climb-moving-giant.md#turn-in-place) can pause travel. Input stays relative to the climber through the turn. Once upright, held W goes back up toward the ceiling. Use S to descend.
-- **03 / Sharp 90** is on the right as you spawn. Walk inside, face the **right wall** and jump toward it to grab. Hold W to climb. The curve leads directly onto the flat ceiling. Stop to hang or continue toward the sharp left corner. Check blocking there from both sides. The hard 90° transition and a direct grab from below the ceiling remain unsupported.
+- **03 / Sharp 90** is on the right as you spawn. Walk inside, face the **right wall** and jump toward it to grab. Hold W to climb. Once the feet release, tap S to turn and hold W to follow the curve onto the flat ceiling toward the sharp left corner. Check blocking there from both sides. The hard 90° transition and a direct grab from below the ceiling remain unsupported.
 
 The `Climb Suspended Idle` node in `SKM_Manny_Climb_CtrlRig` runs after weight shift and before surface warp and limb IK. The hand pins supply mesh-space target positions, gravity up and the shared hang alpha. The rig aligns the pelvis-to-shoulders axis with gravity, lifts the clavicles, accounts for the rotated wrist-to-palm offsets, and finds the lowest position within both arm spans. The wall dead hang's translation stays off during this solve. The final limb IK still owns both palm contacts.
 
+### Turning in place on the ceiling
+
+Press **S** once to turn 180° to the left. Holding S ends in a two-hand hang. Release and press again to turn back. A turn requested during a stride waits for both hands to land and align. Tapping **W** during the turn queues one forward step in the new direction. Holding W continues travel.
+
+The turn takes about 1.1 seconds. The climber loads the left hand, reaches the right hand beside it while turning 90°, then transfers weight. The left hand sweeps around the other side of the head to the former right grip as the torso finishes turning. With the left hand planted, the right hand makes a short adjustment onto the original left grip. This keeps the palms separated and avoids dragging a loaded hand.
+
+Mover checks for a temporary hold 11 cm ahead of the left palm, then toward the other palm if the roof ends there. If neither spot works, both hands stay planted. The capsule and surface map keep their orientation while the rig turns around gravity. After the final grip lands, both input axes and the leading-hand choice follow the new facing. On exit the wall frame inherits the new hand order.
+
 ### Hand-over-hand movement
 
-The surface frame keeps its heading throughout. At 95% suspension the torso snaps to face along the projected W direction. This puts the entry wall behind the climber. Both hands exchange holds, including the moving-surface anchors and smoothing history. Returning to braced travel reverses the exchange. The capsule and free camera keep their original frames.
+The surface frame keeps its heading throughout suspended travel. The shoulders start aligned with the surface frame’s right axis projected onto the horizontal plane. Each hand keeps its own moving-surface anchor and smoothing history through entry and exit. The capsule and free camera keep their original frames.
 
-On entry, a wall stride can leave one hand farther forward than the other. At rest, a gap over 1.5 cm triggers a short correction. The trailing hand reaches first, then the other hand follows. They meet on the row halfway between the original grips, keeping their lateral spacing. The capsule stays put. Each hand can correct up to 22 cm per exchange. The climber keeps the existing holds if either new grip fails its surface or reach check.
+On entry, a wall stride can leave one hand farther forward than the other. At rest, a gap over 1.5 cm triggers a short correction. The trailing hand reaches first, then the other hand follows. They meet on the row halfway between the original grips, keeping their lateral spacing. The capsule stays put. Each hand can correct up to one reach per exchange. The climber keeps the existing holds if either new grip fails its surface or reach check.
 
-`RogueCharacterMoverComponent_HangTraverse.cpp` plans both destinations from the same row on the surface map. A stride absorbs up to 11 cm of stagger. Larger gaps trigger the in-place correction first, and a tap during that adjustment carries through to the first step. The outside hand leads on lateral and diagonal pushes. W starts with the right hand and S with the left. Each landing is traced against the actual roof, and the capsule must fit through the pull.
+`RogueCharacterMoverComponent_HangTraverse.cpp` plans both destinations from the same row on the surface map. A stride absorbs up to half a reach of stagger. Larger gaps trigger the in-place correction first, and a tap during that adjustment carries through to the first step. The outside hand leads on lateral and diagonal pushes. W starts with the right hand. Each landing is traced against the actual roof, and the capsule must fit through the pull.
 
 | Phase | Target time | Motion |
 | --- | --- | --- |
-| Prepare | 0.10 s | Lift 5 cm and shift 3 cm toward the supporting arm |
-| Reach | 0.30 s | Lead hand moves 22 cm along a cubic Bézier arc with 7 cm clearance |
-| Pull | 0.20 s | Both grips hold as Mover sweeps the capsule 22 cm on the flat, adjusting travel for the bend on a curved roof |
+| Prepare | 0.10 s | Shorten and stiffen the supporting arm, unload the reaching arm |
+| Reach | 0.30 s | Lead hand moves 33 cm along a cubic Bézier arc with 7 cm clearance |
+| Pull | 0.20 s | Both grips hold as Mover sweeps the capsule 33 cm on the flat, adjusting travel for the bend on a curved roof |
 | Follow | 0.18 s | Trailing hand catches up with 4 cm clearance |
-| Settle | 0.08 s | Lower back into the hanging idle |
+| Settle | 0.20 s | Relax onto both hands and damp the remaining swing before the next stride |
 
-A traveling hand keeps full IK weight but only locks on landing. The rig solves from a reference pair of grips that moves with the load transfer, then adds any extra lift needed to keep both wrists in reach. The final hand IK follows the displayed arc. After the capsule moves, the held targets are converted into the final mesh frame again to prevent sliding.
+A traveling hand keeps full IK weight but only locks on landing. During the reach, the rig uses the planted grip and the planned landing point to find the lowest chest position both arms can reach. The shoulders move toward that position as the support elbow opens. The hips trail behind. On contact, the pendulum adopts this pose once and keeps its velocity. The final hand IK follows the displayed arc. After the capsule moves, the held targets are converted into the final mesh frame again to prevent sliding.
 
-This prototype keeps rigid wrists and leaves the dangling legs outside the original surface-aligned capsule. A physical turning motion, pendulum swing and sharp-corner traversal are still open.
+This prototype keeps rigid wrists and leaves the dangling legs outside the original surface-aligned capsule. Large swings on giants and sharp-corner traversal are still open.
 
-### Body swing during hanging climbs (planned)
+### Body swing during hanging climbs
+
+Open the [hanging climb demo](hanging-climb.html) in a browser to step left or right, release a hand or nudge the pendulum. This offline prototype uses the original combined Stabilization control. The current Blueprint settings are listed [below](#trying-it-in-testclimbangles).
 
 **The first sway should be small. The pull and follow should produce the larger swing.** Before releasing a hand, the climber lifts the body a little with the supporting arm and braces against rotation. After the new grip lands, the climber pulls across and lets momentum carry the hips through the exchange. Use the existing stride timing above. Mirror this rightward example for a leftward step.
 
 | Phase | Grip and muscle action | Expected motion |
 | --- | --- | --- |
 | Prepare | Keep both palms fixed. Shorten the left arm’s target length, increase its stiffness and stabilize the torso. Unload the right hand. | The left elbow bends and the body rises slightly toward the left grip. |
-| Reach | Release the right constraint. Keep the left arm engaged. The right palm follows its Bézier arc at full IK weight with zero support. | Gravity draws the body toward the left grip. Active stabilization keeps the sway small. |
+| Reach | Release the right constraint. Keep the left arm engaged. The right palm follows its Bézier arc at full IK weight with zero support. | Brace against leftward roll. Bring the shoulders between the grips before contact so a wide reach needs only a small lift. |
 | Pull | Attach the right hand on contact. Ramp up its load, shorten its target length and ease angular stabilization. Both grips stay planted through the capsule pull. | The chest accelerates right. The pelvis trails behind. |
 | Follow | Release the left constraint. The right arm carries the load while the left hand catches up. | The hips continue right with a more visible swing. The legs follow slightly later. |
 | Settle | Restore two-hand support, ease the arms toward resting length and damp residual motion. | The body lowers into idle or carries its remaining momentum into the next step. |
 
 #### Two linked pendulums
 
-Use one simulation for ordinary travel, loss of footholds, fast catches and violent motion of a giant or rigid surface. Start with a chest mass suspended from **two independent grip-to-shoulder constraints** and a pelvis mass suspended from the chest. Let the legs trail the pelvis. Each attached hand acts on its own shoulder. Releasing one leaves the other as the sole anchor. Preserve positions and velocities through grip changes.
+The ceiling prototype suspends a rigid chest from **two independent grip-to-shoulder constraints** and a pelvis mass from the chest. The legs trail the pelvis. Each attached hand acts on its own shoulder. Releasing one leaves the other as the sole anchor. Positions and velocities carry through grip changes and consecutive strides. Fast catches, loss of footholds and violent giant motion are future uses of the solver.
 
 Tune arm contraction (desired length), stiffness (resistance to extension) and angular stabilization separately. A stiff arm can still swing freely. Enforce anatomical maximum reach while allowing elbow flexion. Let support changes and gravity generate the sway. Avoid adding a scripted sideways impulse each stride.
 
-#### Implementation handoff
+#### Implementation
 
-1. **Mover** keeps grip planning, the sequencer, moving anchors and swept capsule travel. Publish landed world-space grips, attachment flags, phase progress, gravity and muscle targets. Pass incoming velocity on a catch and optional external impulses once. A moving anchor already drives the swing. Keep world-space mass history independent of `CarryClimbWithSkin()` so the same motion only enters once.
-2. **Control Rig** initially owns a reusable C++ solver with persistent state and bounded fixed substeps, following the lightweight [AnimDynamics](https://dev.epicgames.com/documentation/unreal-engine/animation-blueprint-animdynamics-in-unreal-engine) approach. Use the existing suspended pose as equilibrium. Replace the scripted lift and lateral bias in `PublishHangPose()` as muscle control takes over. Apply the simulated displacement relative to the moving rest pose so the capsule pull counts once.
-3. **Pose and IK** allow the torso to tilt with the chest and pelvis, then correct shoulder reach and run final hand IK. Keep the simulation cosmetic initially. Move solver ownership to Mover if swing later determines collision, grip failure or release velocity.
+1. **Mover** owns grip planning, the sequencer, moving anchors and swept capsule travel. `PublishHangPose()` publishes both palm targets, their resting offsets and the shared `HangDrive` on the left grip. The phase, lead side and return flag identify the supporting hands independently of IK weight. The pendulum also runs during initial grip alignment.
+2. **Control Rig** owns one `FRogueHangSwing` per suspended pose node. `RogueHangSwing.cpp` runs at 240 Hz in world space. A gap over 0.1 s or a wrist jump over 55 cm reseeds from the suspended pose. The hands carry the masses once. `CarryClimbWithSkin()` never moves the simulation history.
+3. **Pose and IK** apply the difference from the moving rest pose. During a reach, `GetReachPose()` uses the same two-arm geometry as idle with the simulated shoulder rotation. The planned grip guides the chest while the free wrist adds no force. The pelvis tilts toward the chest, `spine_05` follows the shoulder bar and both thighs follow hip acceleration. A final reach check keeps both wrists in range before hand IK. Swing is cosmetic and leaves the capsule, camera and grip planning unchanged.
 
-**First checks** — With fixed grips, apply one sideways impulse and watch the pelvis lag and settle. Use `game.climbing.HangReachOnly 1` to isolate the small support-side sway. Restore `0` and compare a full lateral step. Check for planted palm drift, pops on hand exchange and doubled travel. On a moving surface, constant linear speed should settle to a quiet hang, while sudden acceleration or braking should produce a larger swing with the same solver.
+#### Trying it in TestClimbAngles
+
+Use the flat part of **03 / Sharp 90** for a clean view. Let both hands settle before nudging, then hold D for several steps and reverse with A.
+
+In `BP_PlayerCharacter`, select `MoverComp` and expand **Mover → Climbing → Ceiling → Hang Climb**. A planned stride keeps its settings through landing. Edits apply to the next stride. Swing is always active during suspended travel.
+
+| Blueprint setting | Default | Effect |
+| --- | --- | --- |
+| Reach Distance | 33 cm | Step length along the surface. Grip and capsule checks still apply. |
+| Body Swing Damping | 0.30 | 0 to 1. Higher values slow horizontal swing relative to the grips. Saved Stabilization values carry over here. |
+| Arm Contraction | 1.0× | 0 to 2×. Lower values reduce how far the loaded arm actively pulls the torso up. |
+| Arm Stiffness | 1.0× | 0.25 to 2×. Higher values make the loaded arm respond faster to changes in its target length. |
+| Torso Angular Stiffness | 0.30 | 0 to 1. Higher values keep the shoulders more level during one-handed support. |
+| Spine Stiffness | 0.30 | 0 to 1. Higher values keep the hips closer under the chest as it moves. |
+| Prepare, Reach, Pull and Follow Time | 0.10, 0.30, 0.20 and 0.18 s | Durations of the phases above. |
+| Settle Time | 0.20 s | Time on both hands between strides. Compare 0.08 with 0.34. |
+| Reach Lift and Follow Lift | 7 and 4 cm | Peak palm clearance during each hand's arc. |
+| Match Time | 0.16 s | Time per hand to align staggered grips. |
+| Reach Only | Off | Practice one reach and return without capsule travel. |
+
+For less sway, increase **Body Swing Damping** first. For less torso rise during a reach, lower **Arm Contraction**. **Reach Lift** and **Follow Lift** control the free palm's path. Even at zero contraction the rig still raises the shoulders and pelvis as needed to put both wrists within arm's reach. Shorten **Reach Distance** if the torso still rises too far at contact.
+
+While suspended, use `game.climbing.HangNudge 1` to nudge right or `game.climbing.HangNudge -1` to nudge left. Each new nonzero integer triggers once.
+
+**First checks** — With fixed grips, apply one sideways impulse and watch the pelvis lag and settle. Compare a single reach using **Reach Only** with a full lateral step. Check for planted palm drift, pops on hand exchange and doubled travel. On a moving surface, constant linear speed should settle to a quiet hang, while sudden acceleration or braking should produce a larger swing with the same solver.
 
 See [the original Shadow of the Colossus developer interview](https://game.watch.impress.co.jp/docs/20051207/3dwa.htm) and [UpRoom’s two-mass climbing prototype](https://www.uproomgames.com/dev-log/procedural-climbing) for related approaches.
+
+#### Wall clearance during giant swings
+
+Open the [wall contact demo](wall-contact.html) in a browser to compare free swing, spring correction and the spring with a penetration limit.
+
+**Planned after ceiling climbing**, when violent motion of a [moving giant](climb-moving-giant.md) can shake the feet loose. Let the pendulum swing freely. Correct only the displayed pose before the final shoulder reach and hand IK pass.
+
+1. Sample the existing [surface map](surface-warp.md) near the chest and pelvis separately. For each, measure the signed distance from its simulated center to the local tangent plane and subtract its approximate body radius.
+2. Use one critically damped scalar spring per point to ease the pose outward along the local normal. Start with a target offset of `max(0, 2.5 cm − gap)`. A fast inward jolt can outrun the spring, so keep the displayed offset at least `max(0, −1 cm − gap)`. Both distances are tuning suggestions.
+3. Keep these offsets out of the pendulum’s position and velocity history. As the wall recedes, ease the correction back to zero without adding a rebound impulse. This uses no extra traces or physics bodies.
+
+Check a sudden inward jolt followed by a retreat. Watch for planted hand drift and a second kick as the correction fades. The overlap limit is relative to the sampled planes, so check bends and edges where they can differ from the visible skin.
 
 ## Hang states
 - **Per foot:** `ProbeFoot` sphere-sweeps toward the climb frame's plane, within `FootProbeReach`. A touchable same-face hit (not a ceiling, facing the frame) = a foothold; none = that foot hangs (`LeftFootProbe` / `RightFootProbe.bHanging`, `IsLeftFootHanging()` / `IsRightFootHanging()`).

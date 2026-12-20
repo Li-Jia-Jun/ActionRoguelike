@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Units/Highlevel/RigUnit_HighlevelBase.h"
+#include "RogueHangSwing.h"
 #include "RigUnit_RogueClimbSuspendedIdle.generated.h"
 
 /** Manny's suspended pose, at rest and during a hand exchange. Runs after chest and pelvis offsets, before the limb warps and final hand IK.
@@ -22,7 +23,7 @@ struct FRigUnit_RogueClimbSuspendedIdle : public FRigUnit_HighlevelBaseMutable
 	UPROPERTY(meta = (Input))
 	FVector GravityUp = FVector::UpVector;
 
-	// Forward is zero before the facing snap. Offsets describe the support pose independently of hand IK.
+	// Forward preserves the wall's shoulder order. Offsets describe the support pose independently of hand IK.
 	UPROPERTY(meta = (Input))
 	FVector HangForward = FVector::ZeroVector;
 
@@ -31,6 +32,9 @@ struct FRigUnit_RogueClimbSuspendedIdle : public FRigUnit_HighlevelBaseMutable
 
 	UPROPERTY(meta = (Input))
 	FVector RightHangOffset = FVector::ZeroVector;
+
+	UPROPERTY(meta = (Input))
+	FRogueHangDrive HangDrive;
 
 	UPROPERTY(meta = (Input, ClampMin = "0", ClampMax = "1"))
 	float Weight = 0.0f;
@@ -46,4 +50,7 @@ struct FRigUnit_RogueClimbSuspendedIdle : public FRigUnit_HighlevelBaseMutable
 
 	UPROPERTY(meta = (Input, ClampMin = "90", ClampMax = "179", Units = "Degrees"))
 	float ElbowAngle = 164.0f;
+
+	UPROPERTY()
+	FRogueHangSwing Swing;
 };

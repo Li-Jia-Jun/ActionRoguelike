@@ -11,6 +11,10 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	URigHierarchy* Rig = ExecuteContext.Hierarchy;
 	const double Alpha = FMath::Clamp<double>(Weight, 0.0, 1.0);
 	const FVector Up = GravityUp.GetSafeNormal();
+	if (!HangDrive.bEnabled || Alpha < 0.95 || HangForward.IsNearlyZero())
+	{
+		Swing.bActive = false;
+	}
 	if (!Rig || Alpha <= UE_SMALL_NUMBER || Up.IsZero())
 	{
 		return;
@@ -54,16 +58,14 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		return;
 	}
 
-	// First stand the torso up. Apply the entire yaw on the tick the two grip assignments exchange.
+	// Blend directly into suspension with the same shoulder order throughout the bend.
 	const FQuat From = FRotationMatrix::MakeFromZY(Torso, Right).ToQuat();
-	const FQuat To = FRotationMatrix::MakeFromZY(Up, Right).ToQuat();
-	FQuat Tilt = FQuat::Slerp(FQuat::Identity, To * From.Inverse(), Alpha);
 	const FVector Heading = FVector::VectorPlaneProject(HangForward, Up).GetSafeNormal();
-	if (!Heading.IsZero())
-	{
-		Tilt = (FRotationMatrix::MakeFromZX(Up, Heading).ToQuat() * To.Inverse() * Tilt).GetNormalized();
-	}
+	const FQuat To = Heading.IsZero() ? FRotationMatrix::MakeFromZY(Up, Right).ToQuat()
+		: FRotationMatrix::MakeFromZX(Up, Heading).ToQuat();
+	const FQuat Tilt = FQuat::Slerp(FQuat::Identity, To * From.Inverse(), Alpha);
 	const FVector Targets[] = { LeftPalm, RightPalm };
+	FVector Raised[2];
 	FVector Centers[2];
 	double Spans[2];
 	FQuat Shrug[2];
@@ -80,6 +82,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		Shrug[Side] = Axis.IsZero() ? FQuat::Identity
 			: FQuat(Axis, FMath::DegreesToRadians(FMath::Clamp<double>(ClavicleLift, 0.0, 30.0)) * Alpha);
 		const FVector Shoulder = Pivot + Tilt.RotateVector(Clavicle - Pivot) + Shrug[Side].RotateVector(Outward);
+		Raised[Side] = Shoulder;
 
 		const FTransform Wrist = Rig->GetGlobalTransform(Arm.Wrist);
 		WristRotation[Side] = (HandTilt * Wrist.GetRotation()).GetNormalized();
@@ -106,9 +109,62 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	};
 	if (!Solve(Centers[0] + LeftHangOffset, Centers[1] + RightHangOffset))
 	{
+		Swing.bActive = false;
 		return;
 	}
-	if (!LeftHangOffset.IsZero() || !RightHangOffset.IsZero())
+	const int32 Spine = Bone(TEXT("spine_05"));
+	const bool bSwing = HangDrive.bEnabled && Alpha >= 0.95 && !Heading.IsZero() && Spine != INDEX_NONE;
+	FQuat SpineTilt = FQuat::Identity;
+	FQuat ChestTilt = FQuat::Identity;
+	FQuat LegTilt = FQuat::Identity;
+	if (bSwing)
+	{
+		// Place a rigid shoulder frame on the same two-arm solution as idle. The reference
+		// travels with the capsule pull, but only the attached wrists can accelerate the masses.
+		const FTransform& World = ExecuteContext.GetToWorldSpaceTransform();
+		const FVector Chest = (Raised[0] + Raised[1]) * 0.5 - Up * 7.5;
+		const FVector Offsets[] = { LeftHangOffset, RightHangOffset };
+		FRogueHangFrame Frame;
+		Frame.Drive = HangDrive;
+		Frame.Up = World.TransformVectorNoScale(Up);
+		Frame.RestChest = World.TransformPosition(Chest + Shift);
+		Frame.SpineLength = World.TransformVector(Chest - Pivot).Size();
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			auto& Arm = Frame.Arms[Side];
+			Arm.ShoulderOffset = World.TransformVector(Raised[Side] - Chest);
+			Arm.Wrist = World.TransformPosition(Raised[Side] + Centers[Side]);
+			Arm.RestWrist = Arm.Wrist + World.TransformVector(Offsets[Side]);
+			Arm.Span = Spans[Side] * World.GetScale3D().GetAbsMax();
+		}
+		Swing.Advance(Frame, ExecuteContext.GetDeltaTime<float>());
+		ChestTilt = FQuat::MakeFromRotationVector(World.InverseTransformVectorNoScale(Swing.ChestAngle));
+		LegTilt = FQuat::MakeFromRotationVector(World.InverseTransformVectorNoScale(Swing.LegLean));
+		FVector PoseChest = Swing.Chest, PoseHip = Swing.Hip;
+		if (HangDrive.IsReaching())
+		{
+			// Plan against the final grip. The traveling wrist contributes no support or force.
+			const int32 Lead = HangDrive.bRightLeads ? 1 : 0;
+			Swing.GetReachPose(Frame, Lead, Frame.Arms[Lead].RestWrist + HangDrive.ReachDelta, HangDrive.Progress, PoseChest, PoseHip);
+		}
+		SpineTilt = FQuat::FindBetweenNormals(Down, World.InverseTransformVectorNoScale((PoseHip - PoseChest).GetSafeNormal()));
+
+		// The lower spine pivots at the pelvis. Counter-rotate at the clavicles' parent so
+		// the shoulder bar follows the simulated chest independently of the hip lag.
+		const FVector Joint = Pivot + Tilt.RotateVector(Location(Spine) - Pivot);
+		const FVector JointDelta = SpineTilt.RotateVector(Joint - Pivot) - (Joint - Pivot);
+		auto RotationDelta = [&](const FVector& Point)
+		{
+			return JointDelta + ChestTilt.RotateVector(Point - Joint) - (Point - Joint);
+		};
+		Shift += World.InverseTransformVector(PoseChest - Frame.RestChest) - RotationDelta(Chest);
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			Centers[Side] -= RotationDelta(Raised[Side]);
+			Shrug[Side] = ChestTilt * Shrug[Side] * ChestTilt.Inverse();
+		}
+	}
+	if (bSwing || !LeftHangOffset.IsZero() || !RightHangOffset.IsZero())
 	{
 		// An extended free hand can require a little more lift. Keep the weight over the support
 		// and raise just enough for both arm spans. Fall back to the joint solve for a wide split.
@@ -135,9 +191,24 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		}
 	}
 
-	Body.SetRotation((Tilt * Body.GetRotation()).GetNormalized());
+	Body.SetRotation((SpineTilt * Tilt * Body.GetRotation()).GetNormalized());
 	Body.AddToTranslation(Shift * Alpha);
 	Rig->SetGlobalTransform(Pelvis, Body, true);
+	if (bSwing)
+	{
+		auto CounterRotate = [&](int32 Index, const FQuat& Desired)
+		{
+			if (Index != INDEX_NONE)
+			{
+				FTransform Pose = Rig->GetGlobalTransform(Index);
+				Pose.SetRotation((Desired * SpineTilt.Inverse() * Pose.GetRotation()).GetNormalized());
+				Rig->SetGlobalTransform(Index, Pose, true);
+			}
+		};
+		CounterRotate(Spine, ChestTilt);
+		CounterRotate(Bone(TEXT("thigh_l")), LegTilt);
+		CounterRotate(Bone(TEXT("thigh_r")), LegTilt);
+	}
 	const int32 Neck = Bone(TEXT("neck_01"));
 	if (Neck != INDEX_NONE)
 	{

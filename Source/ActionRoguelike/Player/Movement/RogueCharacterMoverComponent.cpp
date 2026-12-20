@@ -1375,6 +1375,15 @@ void URogueCharacterMoverComponent::RefreshClimbUp(const FMoverInputCmdContext& 
 	bClimbOnCeiling = CanClimbCeilings() && (bFinishingStep || RogueClimbOrientation::IsCeiling(UpDot, bClimbOnCeiling,
 		ClimbCeilingSlopeDegrees, ClimbCeilingHysteresisDegrees));
 	ClimbUp = GetClimbWallUp(N);
+	if (!bClimbOnCeiling && bHangFacingReversed)
+	{
+		// The braced pose takes over the new hand order. Keep the map and capsule in
+		// their original frame until this handoff, even across repeated ceiling turns.
+		ClimbUp = -ClimbUp;
+		bHangFacingReversed = false;
+		bClimbMapHeld = false;
+		ClimbSurfaceMap.Rebase(ClimbSurfaceMap.Origin, N, ClimbUp);
+	}
 
 	if (bClimbOnCeiling || UpDot >= GetMantleWalkableDot())
 	{
@@ -1880,7 +1889,7 @@ void URogueCharacterMoverComponent::HandlePostFinalize(const FMoverSyncState& Sy
 	ApplyClimbVisualEase();
 	// Hand targets were evaluated before the swept pull. Re-express them in the final mesh frame
 	// or even a firmly planted palm will skate by one tick's capsule travel during the pull.
-	if (bSustained && bHangFacingForward && CacheOwnerCharacter && CacheOwnerCharacter->GetMesh())
+	if (bSustained && bHangControlsMove && CacheOwnerCharacter && CacheOwnerCharacter->GetMesh())
 	{
 		PublishHangPose(CacheOwnerCharacter->GetMesh()->GetComponentTransform());
 	}
@@ -3138,7 +3147,14 @@ FVector2D URogueCharacterMoverComponent::GetClimbStickHeading(const FMoverInputC
 	}
 	const FCharacterDefaultInputs* Inputs = InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
 	const FVector Stick = Inputs ? Inputs->GetMoveInput() : FVector::ZeroVector;
-	return (FVector2D(Stick.X, Stick.Y).Size() > FootPlantIdleInputDeadzone) ? FVector2D(Stick.Y, Stick.X).GetSafeNormal() : FVector2D::ZeroVector;
+	// Map character input to (surface right, surface up) once for both map coverage and grip planning.
+	// Hanging starts facing the approach wall. A half-turn reverses both character axes.
+	FVector2D Heading(Stick.Y, bHangControlsMove ? -Stick.X : Stick.X);
+	if (bHangControlsMove && bHangFacingReversed)
+	{
+		Heading = -Heading;
+	}
+	return Heading.Size() > FootPlantIdleInputDeadzone ? Heading.GetSafeNormal() : FVector2D::ZeroVector;
 }
 
 URogueCharacterMoverComponent::FClimbMapShape URogueCharacterMoverComponent::MakeClimbMapShape(const FMoverInputCmdContext& InputCmd,
@@ -3156,12 +3172,7 @@ URogueCharacterMoverComponent::FClimbMapShape URogueCharacterMoverComponent::Mak
 	}
 
 	// The HEADING in (s, t) = (right, up): the settled stick, as the stride check reads it right after this.
-	FVector2D Heading = GetClimbStickHeading(InputCmd);
-	// The hanging body's right is opposite the surface frame's right. Extend the grid toward the new grip.
-	if (bHangControlsMove)
-	{
-		Heading.X *= -1.0;
-	}
+	const FVector2D Heading = GetClimbStickHeading(InputCmd);
 	// THE LEAD: how far past the limbs' holds the map reaches toward the stick - the next strike's holds and the body there (the
 	// stride check reads no farther ahead). The map is built round the body every tick, so it needn't see a whole stride ahead.
 	const double Lead = FMath::Max(0.0f, ClimbSurfaceMapMoveLead);

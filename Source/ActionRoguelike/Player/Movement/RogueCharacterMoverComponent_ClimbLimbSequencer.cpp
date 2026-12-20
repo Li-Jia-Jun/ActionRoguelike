@@ -749,8 +749,16 @@ FVector URogueCharacterMoverComponent::EvaluateRegripSwing(FClimbLimbPin& Pin, c
 	// travels across, and comes straight DOWN onto the target. A cubic's midpoint only reaches 3/4 of its handle height, so
 	// the handles are scaled to make RegripSwingLift the arc's PEAK. P3 is the live target, so the arc tracks it if it moves.
 	const float Handle = Pin.RegripSwingLift / 0.75f;
-	const FVector P1 = From + Pin.RegripSwingFromNormal * Handle;
-	const FVector P2 = To + Pin.Normal * Handle;
+	FVector Bend = FVector::ZeroVector;
+	if ((HangStep.Phase == EHangPhase::TurnReach && &Pin == &RightHandPin)
+		|| (HangStep.Phase == EHangPhase::TurnFollow && &Pin == &LeftHandPin))
+	{
+		// Sweep the hands around opposite sides of the head as the shoulders turn.
+		const FVector Forward = (GetHangRight() ^ GetUpDirection()).GetSafeNormal();
+		Bend = Forward * (&Pin == &RightHandPin ? 20.0 : -20.0);
+	}
+	const FVector P1 = From + Pin.RegripSwingFromNormal * Handle + Bend;
+	const FVector P2 = To + Pin.Normal * Handle + Bend;
 	const float V = 1.0f - U;
 	const FVector Point = From * (V * V * V) + P1 * (3.0f * V * V * U) + P2 * (3.0f * V * U * U) + To * (U * U * U);
 	OutNormal = FMath::Lerp(Pin.RegripSwingFromNormal, Pin.Normal, U).GetSafeNormal();

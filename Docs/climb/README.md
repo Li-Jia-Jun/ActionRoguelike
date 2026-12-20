@@ -10,7 +10,7 @@ The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle a
 |---|---|
 | [Grab, hold & the climb frame](climb-enter-detection.md) | two seed rows (the hands first) + the lip search, per-sample vs body rules, the climb frame from the map, the grab (detect far, fire on contact or time-to-contact), stay / move, the entry phase (approach, brace, IK arming, input dead zone), the standoff controller, the climb capsule (the torso: half height + vertical offset, growing back by the smallest push-out, the root ease), further reading on body swing |
 | [Surface map & warp](surface-warp.md) | the marched surface map (seed rows, a geometry-only march, who reads it), the warp formula, per-joint, reach rule, pins + leash through the map |
-| [Hang](hang.md) | hang states, a hanging foot letting go, the procedural dead hang, the hang anim recipe, hang-move experiments, the planned tuck |
+| [Hang](hang.md) | foot release, wall dead hang, suspended ceiling travel, the two-mass pendulum and its tuning controls |
 | [Ceiling climbing](climb-ceiling.md) | research and prototype notes on suspended idle, shared upper-body IK and human hand-over-hand travel |
 | [Limb IK](limb-ik.md) | pins (where + how much: predictive placement, IK follow, corner pins, foot probes) and the Climb Limb IK swivel solver |
 | [Stopping well: the idle retreat](idle-retreat.md) | bad-segment skip, sequenced retreat (also at a corner turn's rest, the turn's idle), re-grip swing, weight shift, reach leash + cap (a limb it drags at rest joins the re-grip queue), clip-switch blend |
