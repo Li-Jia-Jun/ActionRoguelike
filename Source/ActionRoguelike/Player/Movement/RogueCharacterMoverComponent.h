@@ -29,9 +29,13 @@ struct FClimbHangSettings
 {
 	GENERATED_BODY()
 
-	// Distance along the surface for each hand and the body in one complete exchange.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "cm", ClampMin = "1.0"))
+	// Sideways travel per hand exchange (A/D). Diagonals blend the two distances.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (DisplayName = "Side Reach Distance", ForceUnits = "cm", ClampMin = "1.0"))
 	float ReachDistance = 33.f;
+
+	// Forward travel per hand exchange (W), including after a turn. Shorter steps keep the reach closer to the shoulders.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "cm", ClampMin = "1.0"))
+	float ForwardReachDistance = 30.f;
 
 	// Resistance to horizontal motion relative to the loaded grips. Leaves vertical damping unchanged.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ClampMin = "0", ClampMax = "1"))
@@ -82,9 +86,15 @@ struct FClimbHangSettings
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "s", ClampMin = "0.01"))
 	float MatchTime = 0.16f;
 
-	// Test a single reach and return without advancing the capsule. Release input to repeat.
+	// Procedural gaze for suspended idle, hand-over-hand travel and turns in place.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb")
-	bool bReachOnly = false;
+	FClimbHangLookSettings HeadLook;
+
+	// Squared projection of the unit heading gives a 50/50 blend at 45 degrees in either facing.
+	double StepDistance(double ForwardComponent) const
+	{
+		return FMath::Lerp(FMath::Max(1.f, ReachDistance), FMath::Max(1.f, ForwardReachDistance), FMath::Square(ForwardComponent));
+	}
 };
 
 /**
@@ -846,6 +856,10 @@ protected:
 
 	UFUNCTION()
 	void HandlePreSimulationTick(const FMoverTimeStep& TimeStep, const FMoverInputCmdContext& InputCmd);
+
+	// Transfer a suspended pose's facing to the first upright move, before Mover finalizes it.
+	UFUNCTION()
+	void HandleHangRelease(const FMoverTimeStep& TimeStep, FMoverSyncState& SyncState, FMoverAuxStateContext& AuxState);
 
 	// Every frame once Mover has finalized it (OnPostFinalize, after it put the mesh back on its base visual transform): eases
 	// the root offset out, catches the capsule's orientation snap on the climb's grab and exit, and lays the offset over the
@@ -2773,6 +2787,7 @@ protected:
 	FVector ClimbCarryVelocity = FVector::ZeroVector;
 	// Set by a let-go into the air (HandleMovementModeChanged), added to the next sim tick's starting velocity.
 	FVector PendingClimbExitVelocity = FVector::ZeroVector;
+	FVector PendingHangExitFacing = FVector::ZeroVector;
 	// The components and actors the simulation already ticks after (EnsureClimbTicksAfter).
 	TArray<TWeakObjectPtr<UActorComponent>> ClimbTickPrerequisites;
 	TArray<TWeakObjectPtr<AActor>> ClimbTickPrerequisiteActors;
@@ -2810,7 +2825,6 @@ protected:
 	bool bClimbOnCeiling = false;
 	bool bDeadHangSuspended = false; // two landed hands, retained through the release blend
 	bool bHangControlsMove = false;
-	bool bHangAwaitRelease = false;
 	bool bHangFacingReversed = false; // relative to the transported surface frame
 	bool bHangBackHeld = false;
 	bool bHangTurnQueued = false;
@@ -2834,9 +2848,9 @@ protected:
 		FHangReach Left;
 		FHangReach Right;
 		bool bRightLeads = false;
+		bool bForwardTransfer = false; // release the trailing hand at the catch, before the pull
 		bool bAligning = false; // move each hand toward the shared row, without a capsule pull
 		bool bTurning = false;
-		bool bReturn = false;
 	};
 	FHangStep HangStep;
 	FVector HangMoveDelta = FVector::ZeroVector;
@@ -3018,6 +3032,7 @@ protected:
 	// The capsule's rotation and climb state at the last finalize: the orientation snap's "before".
 	FQuat ClimbEaseLastCapsuleQuat = FQuat::Identity;
 	bool bClimbEaseLastSustained = false;
+	bool bClimbEaseLastSuspended = false;
 	bool bClimbEaseLastInClimbState = false;
 	bool bClimbEaseHasLast = false;
 	// The camera boom (the owner's spring arm, found in BeginPlay), its authored relative location, and whether it's off it now

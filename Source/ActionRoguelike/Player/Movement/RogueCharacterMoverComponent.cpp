@@ -198,6 +198,7 @@ void URogueCharacterMoverComponent::BeginPlay()
 	}
 
 	OnPreSimulationTick.AddDynamic(this, &URogueCharacterMoverComponent::HandlePreSimulationTick);
+	OnPostMovement.AddDynamic(this, &URogueCharacterMoverComponent::HandleHangRelease);
 	OnPostFinalize.AddDynamic(this, &URogueCharacterMoverComponent::HandlePostFinalize);
 	OnMovementModeChanged.AddDynamic(this, &URogueCharacterMoverComponent::HandleMovementModeChanged);
 
@@ -983,11 +984,52 @@ void URogueCharacterMoverComponent::HandleMovementModeChanged(const FName& Previ
 	// Letting go of a moving skin into the air keeps the skin's velocity (CheckForExternalMovement adds it next sim tick: the air
 	// mode's first move this tick already started from the climb's velocity).
 	const UBaseMovementMode* PreviousMode = FindMovementModeByName(PreviousMovementModeName);
-	if (bClimbLetGoKeepsSkinVelocity && !ClimbCarryVelocity.IsNearlyZero()
-		&& PreviousMode && PreviousMode->HasGameplayTag(RogueSharedGameplayTags::Mover_Climb_Sustained, /*bExactMatch*/ true)
+	if (PreviousMode && PreviousMode->HasGameplayTag(RogueSharedGameplayTags::Mover_Climb_Sustained, /*bExactMatch*/ true)
 		&& NewMode && NewMode->HasGameplayTag(Mover_IsInAir, /*bExactMatch*/ true))
 	{
-		PendingClimbExitVelocity = ClimbCarryVelocity;
+		if (bClimbLetGoKeepsSkinVelocity && !ClimbCarryVelocity.IsNearlyZero())
+		{
+			PendingClimbExitVelocity = ClimbCarryVelocity;
+		}
+		// The capsule still follows the roof. Read the exact heading published to the rig,
+		// including a partial hand swap, before Falling moves the mesh with the capsule.
+		if (bHangControlsMove && bDeadHangSuspended && CacheOwnerCharacter && CacheOwnerCharacter->GetMesh())
+		{
+			const FTransform& Mesh = CacheOwnerCharacter->GetMesh()->GetComponentTransform();
+			PendingHangExitFacing = Mesh.TransformVectorNoScale(LeftHandPin.LocalHangForward);
+		}
+	}
+}
+
+void URogueCharacterMoverComponent::HandleHangRelease(const FMoverTimeStep& TimeStep, FMoverSyncState& SyncState,
+	FMoverAuxStateContext& AuxState)
+{
+	if (PendingHangExitFacing.IsZero())
+	{
+		return;
+	}
+	const FVector Facing = PendingHangExitFacing;
+	PendingHangExitFacing = FVector::ZeroVector;
+	USceneComponent* Updated = GetUpdatedComponent();
+	FMoverDefaultSyncState* Sync = SyncState.SyncStateCollection.FindMutableDataByType<FMoverDefaultSyncState>();
+	if (!Updated || !Sync)
+	{
+		return;
+	}
+
+	// Falling has already swept the upright capsule. Yaw is free about its axis.
+	// Commit it to both the component and Mover so the next move starts in the same facing.
+	const FQuat Upright = FRotationMatrix::MakeFromZX(GetUpDirection(), Facing).ToQuat();
+	Updated->SetWorldRotation(Upright);
+	Sync->SetTransforms_WorldSpace(Sync->GetLocation_WorldSpace(), Upright.Rotator(), Sync->GetVelocity_WorldSpace(),
+		FVector::ZeroVector, Sync->GetMovementBase(), Sync->GetMovementBaseBoneName());
+
+	// The mesh now owns that rotation. Don't apply last frame's mesh-local hang pose again.
+	for (FClimbLimbPin* Hand : { &LeftHandPin, &RightHandPin })
+	{
+		Hand->HangAlpha = 0.f;
+		Hand->LocalHangForward = FVector::ZeroVector;
+		Hand->HangDrive.bEnabled = false;
 	}
 }
 
@@ -1871,7 +1913,9 @@ void URogueCharacterMoverComponent::HandlePostFinalize(const FMoverSyncState& Sy
 		const bool bLetGo = bClimbEaseLastSustained && !bInClimb;
 		if ((bGrab || bLetGo) && !Rotation.Equals(ClimbEaseLastCapsuleQuat, 1.e-4))
 		{
-			const FQuat TurnBack = Rotation.Inverse() * ClimbEaseLastCapsuleQuat; // capsule-local: the old rotation, seen from the new
+			// Suspension was already upright in world space. Restoring the roof-aligned
+			// capsule rotation here would undo the hand swap on the mesh for a few frames.
+			const FQuat TurnBack = bLetGo && bClimbEaseLastSuspended ? FQuat::Identity : Rotation.Inverse() * ClimbEaseLastCapsuleQuat;
 			// The boom's origin before the ease: its authored place, at the walking body's centre if it keeps that height.
 			FVector BoomLocal = ClimbCameraBoomBaseLocation;
 			if (bClimbCameraKeepsWalkingHeight)
@@ -1883,6 +1927,7 @@ void URogueCharacterMoverComponent::HandlePostFinalize(const FMoverSyncState& Sy
 	}
 	ClimbEaseLastCapsuleQuat = Rotation;
 	bClimbEaseLastSustained = bSustained;
+	bClimbEaseLastSuspended = bSustained && bHangControlsMove && bDeadHangSuspended;
 	bClimbEaseLastInClimbState = bInClimb;
 	bClimbEaseHasLast = true;
 

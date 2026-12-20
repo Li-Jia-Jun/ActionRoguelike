@@ -17,6 +17,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	}
 	if (!Rig || Alpha <= UE_SMALL_NUMBER || Up.IsZero())
 	{
+		LookYaw = LookYawRate = 0.f;
 		return;
 	}
 
@@ -114,6 +115,8 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	}
 	const int32 Spine = Bone(TEXT("spine_05"));
 	const bool bSwing = HangDrive.bEnabled && Alpha >= 0.95 && !Heading.IsZero() && Spine != INDEX_NONE;
+	const bool bBetweenSteps = Swing.bActive && Swing.PreviousDrive.Phase == ERogueHangPhase::Settle
+		&& HangDrive.Phase == ERogueHangPhase::Idle;
 	FQuat SpineTilt = FQuat::Identity;
 	FQuat ChestTilt = FQuat::Identity;
 	FQuat LegTilt = FQuat::Identity;
@@ -146,6 +149,15 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			// Plan against the final grip. The traveling wrist contributes no support or force.
 			const int32 Lead = HangDrive.bRightLeads ? 1 : 0;
 			Swing.GetReachPose(Frame, Lead, Frame.Arms[Lead].RestWrist + HangDrive.ReachDelta, HangDrive.Progress, PoseChest, PoseHip);
+		}
+		else if (HangDrive.Phase == ERogueHangPhase::Follow)
+		{
+			// The pull has finished, so the trailing wrist's rest target is now its landing.
+			// Ease into the required height before the returning hand reaches its span limit.
+			const auto& Trail = Frame.Arms[HangDrive.bRightLeads ? 0 : 1];
+			const FVector Lift = Frame.Up * (Swing.LiftForWrist(Trail, Trail.RestWrist, Frame.Up) * HangDrive.Progress);
+			PoseChest += Lift;
+			PoseHip += Lift;
 		}
 		SpineTilt = FQuat::FindBetweenNormals(Down, World.InverseTransformVectorNoScale((PoseHip - PoseChest).GetSafeNormal()));
 
@@ -209,14 +221,46 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		CounterRotate(Bone(TEXT("thigh_l")), LegTilt);
 		CounterRotate(Bone(TEXT("thigh_r")), LegTilt);
 	}
-	const int32 Neck = Bone(TEXT("neck_01"));
-	if (Neck != INDEX_NONE)
+	// Ease in the body's frame so reversing a stride never sends the gaze around
+	// the back of the head. Keep looking through the idle tick between two steps.
+	const float Dt = ExecuteContext.GetDeltaTime<float>();
+	const FClimbHangLookSettings& Look = HangDrive.HeadLook;
+	const float MaxYaw = FMath::Clamp(Look.MaxYaw, 0.f, 90.f);
+	const float Aim = FMath::Clamp(HangDrive.LookYawDegrees, -MaxYaw, MaxYaw);
+	if (Dt > 0.1f || !HangDrive.bEnabled || Look.SmoothingTime <= UE_SMALL_NUMBER)
 	{
-		FTransform Head = Rig->GetGlobalTransform(Neck);
-		const FQuat LookUp(Tilt.RotateVector(Right), -FMath::DegreesToRadians(FMath::Clamp<double>(HeadLift, 0.0, 40.0)) * Alpha);
-		Head.SetRotation((LookUp * Head.GetRotation()).GetNormalized());
-		Rig->SetGlobalTransform(Neck, Head, true);
+		LookYaw = HangDrive.bEnabled ? Aim : 0.f;
+		LookYawRate = 0.f;
 	}
+	else if (Dt > 0.f && !bBetweenSteps)
+	{
+		FMath::CriticallyDampedSmoothing(LookYaw, LookYawRate, Aim, 0.f, Dt, Look.SmoothingTime);
+	}
+	// Use Manny's reference shoulder line to recover each bone's neutral axes.
+	// An additive neck rotation would leave the idle clip's head turns intact.
+	const FVector RefRight = Rig->GetInitialGlobalTransform(Arms[1].Shoulder).GetLocation()
+		- Rig->GetInitialGlobalTransform(Arms[0].Shoulder).GetLocation();
+	const FQuat RefInverse = FRotationMatrix::MakeFromZY(FVector::UpVector, RefRight).ToQuat().Inverse();
+	const FQuat BodyFrame = Tilt * From;
+	const float Pitch = HangDrive.bEnabled ? Look.UpwardPitch : HeadLift;
+	const FQuat Gaze = BodyFrame * FRotator(FMath::Clamp(Pitch, 0.f, 40.f), LookYaw, 0.f).Quaternion();
+	const FQuat ShoulderFrame = ChestTilt * BodyFrame;
+	auto AimBone = [&](FName Name, double Fraction)
+	{
+		const int32 Index = Bone(Name);
+		if (Index == INDEX_NONE)
+		{
+			return;
+		}
+		FTransform Pose = Rig->GetGlobalTransform(Index);
+		const FQuat Neutral = RefInverse * Rig->GetInitialGlobalTransform(Index).GetRotation();
+		const FQuat Desired = FQuat::Slerp(ShoulderFrame, Gaze, Fraction) * Neutral;
+		Pose.SetRotation(FQuat::Slerp(Pose.GetRotation(), Desired, Alpha).GetNormalized());
+		Rig->SetGlobalTransform(Index, Pose, true);
+	};
+	AimBone(TEXT("neck_01"), 0.30);
+	AimBone(TEXT("neck_02"), 0.65);
+	AimBone(TEXT("head"), 1.0);
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
 		const FArm& Arm = Arms[Side];

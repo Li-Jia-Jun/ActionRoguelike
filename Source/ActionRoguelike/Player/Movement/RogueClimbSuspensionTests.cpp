@@ -356,21 +356,25 @@ bool FRogueClimbSuspendedIdleTest::RunTest(const FString& Parameters)
 		double PeakChest = 0;
 		double PeakHip = 0;
 		double PeakHead = 0;
+		double PeakShoulderChange = 0;
 	};
 	auto Stride = [&](const FVector& Direction, bool bContinuous, const FClimbHangSettings& Settings = FClimbHangSettings())
 	{
-		const FVector Step = Direction * Settings.ReachDistance;
+		const FVector Step = Direction * Settings.StepDistance(Direction | Forward);
 		Drive.BodySwingDamping = Settings.BodySwingDamping;
 		Drive.TorsoAngularStiffness = Settings.TorsoAngularStiffness;
 		Drive.SpineStiffness = Settings.SpineStiffness;
 		Drive.ArmStiffness = Settings.ArmStiffness;
 		Drive.ArmContraction = Settings.ArmContraction;
 		Drive.ReachDelta = Step;
+		Drive.bForwardTransfer = Direction == Forward;
 		Drive.bRightLeads = (Direction | BodyRight) > 0.1 || Direction == Forward;
 		FClimbLimbPin& Lead = Drive.bRightLeads ? *R : *L;
 		FClimbLimbPin& Follow = Drive.bRightLeads ? *L : *R;
 		const FVector A = Lead.LocalLocation, B = Follow.LocalLocation;
 		const FVector Before = Location(TEXT("pelvis")), Above = Chest();
+		const FName TrailShoulder = Drive.bRightLeads ? TEXT("upperarm_l") : TEXT("upperarm_r");
+		FVector LastShoulder = Location(TrailShoulder), LastMotion = FVector::ZeroVector;
 		double ReachSway = 0, PullLag = 0, PeakRoll = 0;
 		FReachRise Rise;
 		auto Phase = [&](ERogueHangPhase PhaseId, float Seconds)
@@ -384,13 +388,18 @@ bool FRogueClimbSuspendedIdleTest::RunTest(const FString& Parameters)
 				const FVector Travel = Step * (PhaseId == ERogueHangPhase::Pull ? Drive.Progress :
 					(PhaseId >= ERogueHangPhase::Follow ? 1.0 : 0.0));
 				// The flat-roof Bézier has vertical handles and an eased time parameter.
-				const double U = Drive.Progress;
+				double U = Drive.Progress;
+				if (Drive.bForwardTransfer && Drive.IsFollowing())
+				{
+					const double Time = PhaseId == ERogueHangPhase::Pull ? T * Settings.PullTime : Settings.PullTime + T * Settings.FollowTime;
+					U = FMath::SmoothStep(0.0, 1.0, Time / (Settings.PullTime + Settings.FollowTime));
+				}
 				const FVector AcrossStep = Step * FMath::SmoothStep(0.0, 1.0, U);
 				if (PhaseId == ERogueHangPhase::Reach)
 				{
 					Lead.LocalLocation = A + AcrossStep - Up * (4.0 * Settings.ReachLift * U * (1 - U));
 				}
-				if (PhaseId == ERogueHangPhase::Follow)
+				if (Drive.IsFollowing())
 				{
 					Follow.LocalLocation = B + AcrossStep - Up * (4.0 * Settings.FollowLift * U * (1 - U));
 				}
@@ -402,6 +411,14 @@ bool FRogueClimbSuspendedIdleTest::RunTest(const FString& Parameters)
 				}
 				const FVector LastHip = Location(TEXT("pelvis"));
 				const FVector Hip = EvaluateSwing();
+				const FVector Shoulder = Location(TrailShoulder);
+				const FVector Motion = Shoulder - LastShoulder;
+				if (PhaseId == ERogueHangPhase::Follow || PhaseId == ERogueHangPhase::Settle)
+				{
+					Rise.PeakShoulderChange = FMath::Max(Rise.PeakShoulderChange, (Motion - LastMotion).Size());
+				}
+				LastShoulder = Shoulder;
+				LastMotion = Motion;
 				MaxFrameMotion = FMath::Max(MaxFrameMotion, FVector::Dist(LastHip, Hip));
 				// Keep the original idle height as the datum even across consecutive steps.
 				Rise.PeakChest = FMath::Max(Rise.PeakChest, (Chest() - StartChest) | Up);
@@ -457,8 +474,7 @@ bool FRogueClimbSuspendedIdleTest::RunTest(const FString& Parameters)
 	AddInfo(FString::Printf(TEXT("Peak hip movement over a 60 Hz frame %.2f cm"), MaxFrameMotion));
 	TestTrue(TEXT("Consecutive exchanges keep a continuous hip pose"), MaxFrameMotion < 3.0);
 
-	// Compare long lateral reaches from identical grips and idle poses, including the final IK limits.
-	auto LateralReach = [&](const FClimbHangSettings& Settings)
+	auto ResetHang = [&]()
 	{
 		ClipTime = 0;
 		Drive = FRogueHangDrive();
@@ -468,6 +484,11 @@ bool FRogueClimbSuspendedIdleTest::RunTest(const FString& Parameters)
 		EvaluateSwing();
 		Drive.bEnabled = true;
 		EvaluateSwing();
+	};
+	// Compare long lateral reaches from identical grips and idle poses, including the final IK limits.
+	auto LateralReach = [&](const FClimbHangSettings& Settings)
+	{
+		ResetHang();
 		const FReachRise Rise = Stride(BodyRight, false, Settings);
 		AddInfo(FString::Printf(TEXT("%.0f cm stride, damping %.2f, contraction %.2f, chest rise midpoint %.2f cm, peak %.2f cm"),
 			Settings.ReachDistance, Settings.BodySwingDamping, Settings.ArmContraction, Rise.Midpoint, Rise.Peak));
@@ -508,6 +529,26 @@ bool FRogueClimbSuspendedIdleTest::RunTest(const FString& Parameters)
 			*Direction.ToCompactString(), Repeat.PeakChest, Repeat.PeakHip, Repeat.PeakHead));
 		TestTrue(TEXT("The animated clip stays low across repeated steps and reversals"),
 			Repeat.PeakHead < 8 && Repeat.PeakChest < 8 && Repeat.PeakHip < 10);
+	}
+	// A stiff torso used to jump upward as the trailing arm straightened just before contact.
+	// Check the change in displacement over consecutive 60 Hz frames, including the catch.
+	SlowStep.FollowTime = 0.3f;
+	SlowStep.FollowLift = 6;
+	SlowStep.BodySwingDamping = 0.6f;
+	SlowStep.TorsoAngularStiffness = 0.8f;
+	SlowStep.SpineStiffness = 0.7f;
+	SlowStep.ArmStiffness = 1.2f;
+	for (float Distance : { 30.f, 38.f })
+	{
+		ResetHang();
+		SlowStep.ForwardReachDistance = Distance;
+		double PeakChange = 0;
+		for (int32 Index = 0; Index < 5; ++Index)
+		{
+			PeakChange = FMath::Max(PeakChange, Stride(Forward, true, SlowStep).PeakShoulderChange);
+		}
+		AddInfo(FString::Printf(TEXT("%.0f cm forward, peak trailing shoulder change %.3f cm/frame^2"), Distance, PeakChange));
+		TestTrue(TEXT("The trailing shoulder eases into the forward catch"), PeakChange < 0.65);
 	}
 	AddInfo(FString::Printf(TEXT("Maximum swinging palm error %.3f cm"), MaxPalmError));
 	TestTrue(TEXT("Swing preserves palm contacts and the navigation root"), MaxPalmError < 0.5 && Location(TEXT("root")).Equals(OriginalRoot, 0.01));
@@ -760,25 +801,8 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Suspension keeps the entry wall facing opposite surface up"),
 		Mover->ClimbUp.Equals(Forward, 0.01) && KeepsWallFacing());
 
-	Mover->HangClimb.bReachOnly = true;
 	const FVector D = FVector::RightVector;
 	double Peak = 0.0;
-	int32 Releases = 0;
-	bool bSupported = true;
-	for (int32 Frame = 0; Frame < 100; ++Frame)
-	{
-		const bool bHeld = R.bPinned;
-		Tick(D);
-		Releases += bHeld && !R.bPinned;
-		Peak = FMath::Max(Peak, Roof.Z - R.DisplayedWorld.Z - Mover->LimbPinSurfaceOffset);
-		bSupported &= L.bPinned && L.DisplayedWorld.Equals(LeftHold + FVector::DownVector * 5, 0.01);
-	}
-	TestTrue(TEXT("One reach and return on a held key, seven cm arc and no capsule or support drift"),
-		Releases == 2 && FMath::IsNearlyEqual(Peak, 7.0, 0.2) && bSupported && R.bPinned
-		&& R.Location.Equals(RightHold, 0.01) && Capsule->GetComponentLocation().Equals(Origin, 0.01));
-	Mover->HangClimb.bReachOnly = false;
-	Tick(FVector::ZeroVector);
-
 	bool bOrder = true;
 	bool bStaysHanging = true;
 	int32 Leads = 0;
@@ -790,12 +814,17 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 		const EPhase Phase = Mover->HangStep.Phase;
 		Leads += Phase == EPhase::Reach && Before != Phase;
 		Follows += Phase == EPhase::Follow && Before != Phase;
+		if (Phase == EPhase::Reach)
+		{
+			Peak = FMath::Max(Peak, Roof.Z - R.DisplayedWorld.Z - Mover->LimbPinSurfaceOffset);
+		}
 		bOrder &= (Phase != EPhase::Reach || (!R.bPinned && L.bPinned))
 			&& (Phase != EPhase::Follow || (R.bPinned && !L.bPinned))
 			&& (Mover->GetHangMoveDelta().IsZero() || (Phase == EPhase::Pull && L.bPinned && R.bPinned));
 		bStaysHanging &= Mover->bDeadHangSuspended && Mover->IsLowerBodyHanging() && Mover->GetClimbMoveSpeedFraction() == 0.f
 			&& (L.bPinned || R.bPinned) && L.Weight == 1.f && R.Weight == 1.f && L.HangAlpha > 0.95f;
 	}
+	TestTrue(TEXT("The leading hand clears the ceiling by seven cm"), FMath::IsNearlyEqual(Peak, 7.0, 0.2));
 	TestTrue(TEXT("D repeats right then left and completes its second pull after release"), Leads == 2 && Follows == 2 && bOrder && bStaysHanging);
 	TestTrue(TEXT("Capsule and both palms translate exactly two steps"), L.bPinned && R.bPinned
 		&& Capsule->GetComponentLocation().Equals(Origin + Right * 66, 0.05)
@@ -854,10 +883,17 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 		{
 			Tick(Frame < 12 ? Stick : FVector::ZeroVector);
 			bReached |= Mover->HangStep.Phase == EPhase::Reach && (L.bPinned != R.bPinned);
+			if (Frame == 20)
+			{
+				const double ExpectedYaw = FMath::RadiansToDegrees(FMath::Atan2(Stick.Y, Stick.X));
+				TestTrue(TEXT("Gaze keeps the planned heading after input release"),
+					FMath::IsNearlyEqual(double(L.HangDrive.LookYawDegrees), ExpectedYaw, 0.5));
+			}
 			bKeptFacing &= Mover->IsHangControllingMove() && Mover->IsLowerBodyHanging()
 				&& L.HangAlpha >= 0.95f && KeepsWallFacing();
 		}
-		Expected += (-Forward * Stick.X + Right * Stick.Y).GetSafeNormal() * 33;
+		const double Distance = Stick == W ? 30.0 : 31.5; // diagonals halfway between 30 forward and 33 sideways
+		Expected += (-Forward * Stick.X + Right * Stick.Y).GetSafeNormal() * Distance;
 		TestTrue(FString::Printf(TEXT("Hanging stride %s moves both hands and the capsule"), *Stick.ToCompactString()),
 			bReached && L.bPinned && R.bPinned && Capsule->GetComponentLocation().Equals(Expected, 0.05)
 			&& L.Location.Equals(LeftHold + Expected - Origin, 0.05) && R.Location.Equals(RightHold + Expected - Origin, 0.05));
@@ -916,6 +952,21 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 		Pose.Rig->Evaluate_AnyThread();
 	};
 	EvaluateTurn(0);
+	// Recover the face direction from the final head bone, independent of its local axes.
+	const FRigElementKey HeadKey(TEXT("head"), ERigElementType::Bone);
+	auto Reference = [&](FName Name)
+	{
+		return Pose.Bones->GetInitialGlobalTransform(FRigElementKey(Name, ERigElementType::Bone)).GetLocation();
+	};
+	const FVector RestForward = ((Reference(TEXT("upperarm_r")) - Reference(TEXT("upperarm_l"))) ^ FVector::UpVector).GetSafeNormal();
+	const FVector FaceAxis = Pose.Bones->GetInitialGlobalTransform(HeadKey).InverseTransformVectorNoScale(RestForward);
+	auto HeadYaw = [&]()
+	{
+		const FVector Gaze = Pose.Bones->GetGlobalTransform(HeadKey).TransformVectorNoScale(FaceAxis);
+		const FVector Ahead = Pose.Left->LocalHangForward;
+		return FMath::RadiansToDegrees(FMath::Atan2(Gaze | (RigUp ^ Ahead), Gaze | Ahead));
+	};
+	double TurnLead = 0, IdleDrift = 0;
 	const FVector InitialHead = Pose.Location(TEXT("head"));
 	FVector PrevHip = Pose.Location(TEXT("pelvis"));
 	double MaxHipStep = 0, MaxHeadRise = 0, MaxPalmError = 0, MinAlignment = 1;
@@ -930,6 +981,14 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 		Tick(-W);
 		Turns += !bWasTurning && Mover->HangStep.bTurning;
 		EvaluateTurn((Frame + 1) / 60.0);
+		if (Frame == 8)
+		{
+			TurnLead = HeadYaw();
+		}
+		if (Frame >= 100)
+		{
+			IdleDrift = FMath::Max(IdleDrift, FMath::Abs(HeadYaw()));
+		}
 		const FVector Hip = Pose.Location(TEXT("pelvis"));
 		const FVector Shoulders = (Pose.Location(TEXT("upperarm_r")) - Pose.Location(TEXT("upperarm_l"))).GetSafeNormal();
 		MinAlignment = FMath::Min(MinAlignment, Shoulders | (RigUp ^ Pose.Left->LocalHangForward));
@@ -953,46 +1012,68 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 		MinAlignment, MaxHipStep, MaxHeadRise, MaxPalmError));
 	TestTrue(TEXT("The rig turns continuously below the roof with both palms tracking"),
 		MinAlignment > 0.95 && MaxHipStep < 3 && MaxHeadRise < 8 && MaxPalmError < 0.5);
+	AddInfo(FString::Printf(TEXT("Turn lead %.2f degrees, idle gaze drift %.2f degrees"), TurnLead, IdleDrift));
+	TestTrue(TEXT("The head leads left, then faces forward through the idle clip"), TurnLead < -5 && IdleDrift < 1);
 	TestTrue(TEXT("Held S turns once to the left with continuous support and no capsule travel"),
 		Turns == 1 && bTurnStable && bPassedLeft && bRightFirst && bLeftSecond && MinGap > 8);
 	TestTrue(TEXT("The turn exchanges the exact holds and ends facing the opposite way"),
 		Mover->HangStep.Phase == EPhase::Idle && Facing().Equals(Forward, 0.01) && L.bPinned && R.bPinned
 		&& L.Location.Equals(OldRight, 0.05) && R.Location.Equals(OldLeft, 0.05));
+	int32 GazeFrame = 160;
 	for (const FVector& Stick : { D, -D, W })
 	{
 		for (int32 Frame = 0; Frame < 65; ++Frame)
 		{
 			Tick(Frame < 12 ? Stick : FVector::ZeroVector);
+			EvaluateTurn(++GazeFrame / 60.0);
+			if (Frame == 28)
+			{
+				const double Yaw = HeadYaw();
+				AddInfo(FString::Printf(TEXT("After turn, input %s head yaw %.2f degrees"), *Stick.ToCompactString(), Yaw));
+				TestTrue(TEXT("The head follows the stride through the pull after turning"),
+					FMath::IsNearlyEqual(Yaw, 70.0 * Stick.Y, 5.0));
+			}
 			if (Frame == 10)
 			{
 				TestTrue(TEXT("Leading hand follows the new facing"), Stick == -D ? !L.bPinned && R.bPinned : L.bPinned && !R.bPinned);
 			}
 		}
-		Expected += (Forward * Stick.X - Right * Stick.Y) * 33;
+		Expected += Forward * Stick.X * 30 - Right * Stick.Y * 33;
 		TestTrue(TEXT("D, A and W travel relative to the turned shoulders"),
 			Capsule->GetComponentLocation().Equals(Expected, 0.05) && Facing().Equals(Forward, 0.01));
 	}
 	// A tap during a stride waits until both hands arrive. A second turn restores the original order.
+	Mover->HangClimb.HeadLook.TurnLead = 12.f;
+	Mover->HangClimb.HeadLook.SmoothingTime = 0.f;
+	bool bCheckedTurnLead = false;
 	for (int32 Frame = 0; Frame < 145; ++Frame)
 	{
 		Tick(Frame < 10 ? W : Frame == 12 ? -W : FVector::ZeroVector);
+		EvaluateTurn(++GazeFrame / 60.0);
 		if (Mover->HangStep.bTurning)
 		{
 			bTurnStable &= Capsule->GetComponentLocation().Equals(Center, 0.05);
+			if (!bCheckedTurnLead)
+			{
+				TestTrue(TEXT("Zero smoothing applies the custom turn lead immediately"), FMath::IsNearlyEqual(HeadYaw(), -12.0, 0.1));
+				bCheckedTurnLead = true;
+			}
 		}
 	}
+	Mover->HangClimb.HeadLook = FClimbHangLookSettings();
 	TestTrue(TEXT("A queued S finishes the forward step before turning back"),
-		bTurnStable && KeepsWallFacing() && L.bPinned && R.bPinned && Capsule->GetComponentLocation().Equals(Center, 0.05)
+		bCheckedTurnLead && bTurnStable && KeepsWallFacing() && L.bPinned && R.bPinned && Capsule->GetComponentLocation().Equals(Center, 0.05)
 		&& L.Location.Equals(LeftHold + Center - Origin, 0.05) && R.Location.Equals(RightHold + Center - Origin, 0.05));
 
 	// A W tap during the exchange must survive until the new facing is committed.
+	Mover->HangClimb.ForwardReachDistance = 26.f;
 	for (int32 Pass = 0; Pass < 2; ++Pass)
 	{
 		for (int32 Frame = 0; Frame < 145; ++Frame)
 		{
 			Tick(Frame == 0 ? -W : Frame == 20 ? W : FVector::ZeroVector);
 		}
-		const FVector Destination = Pass == 0 ? Center + Forward * 33 : Center;
+		const FVector Destination = Pass == 0 ? Center + Forward * 26 : Center;
 		TestTrue(TEXT("W during a turn takes exactly one step in the new direction"),
 			L.bPinned && R.bPinned && Mover->HangStep.Phase == EPhase::Idle
 			&& Capsule->GetComponentLocation().Equals(Destination, 0.05) && Mover->bHangFacingReversed == (Pass == 0));
@@ -1021,6 +1102,9 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 	Mover->HangClimb.SpineStiffness = 0.8f;
 	Mover->HangClimb.ArmStiffness = 1.15f;
 	Mover->HangClimb.ArmContraction = 0.7f;
+	Mover->HangClimb.HeadLook.MaxYaw = 35.f;
+	Mover->HangClimb.HeadLook.UpwardPitch = 12.f;
+	Mover->HangClimb.HeadLook.SmoothingTime = 0.f;
 	Mover->HangClimb.SettleTime = 0.1f;
 	Peak = 0;
 	int32 ReachTicks = 0, SettleTicks = 0;
@@ -1028,9 +1112,13 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 	for (int32 Frame = 0; Frame < 80; ++Frame)
 	{
 		Tick(Frame < 10 ? D : FVector::ZeroVector);
+		EvaluateTurn(++GazeFrame / 60.0);
 		if (Mover->HangStep.Phase == EPhase::Reach)
 		{
 			++ReachTicks;
+			const FVector Look = Pose.Bones->GetGlobalTransform(HeadKey).TransformVectorNoScale(FaceAxis);
+			const double Pitch = FMath::RadiansToDegrees(FMath::Asin(Look | RigUp));
+			bKeptTuning &= FMath::IsNearlyEqual(HeadYaw(), 35.0, 0.1) && FMath::IsNearlyEqual(Pitch, 12.0, 0.1);
 			Peak = FMath::Max(Peak, Roof.Z - R.DisplayedWorld.Z - Mover->LimbPinSurfaceOffset);
 			bKeptTuning &= FMath::IsNearlyEqual(L.HangDrive.BodySwingDamping, 0.65f)
 				&& FMath::IsNearlyEqual(L.HangDrive.TorsoAngularStiffness, 0.2f)
@@ -1039,6 +1127,7 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 				&& FMath::IsNearlyEqual(L.HangDrive.ArmContraction, 0.7f);
 			if (ReachTicks == 1)
 			{
+				AddInfo(FString::Printf(TEXT("Custom head look: yaw %.2f, pitch %.2f degrees"), HeadYaw(), Pitch));
 				bKeptTuning &= L.HangDrive.ReachDelta.Equals(Right * 24, 0.05);
 				Mover->HangClimb = FClimbHangSettings();
 			}
@@ -1175,7 +1264,7 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 			&& Mover->ClimbUp.Z > 0 && !Mover->IsHangControllingMove() && Mover->CanClimbNow()
 			&& Capsule->GetComponentLocation().Y < LoopCenter.Y - Radius * 0.45);
 	}
-	TestTrue(TEXT("The rig receives the planted supports during travel and reach-only mode"), bSupportMatches);
+	TestTrue(TEXT("The rig receives the planted supports throughout travel"), bSupportMatches);
 	Mode->OnUnregistered();
 	return true;
 }

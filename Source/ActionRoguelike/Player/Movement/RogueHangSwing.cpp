@@ -29,19 +29,16 @@ namespace RogueHangSwing
 		case ERogueHangPhase::Prepare:
 			return FMath::Lerp(Rest, bLead ? Rest + 5.5 : Prepare, T);
 		case ERogueHangPhase::Reach:
-			// Let the support elbow open again as the shoulders move between the two grips.
-			return T < 0.5 ? FMath::Lerp(Prepare, Reach, FMath::SmoothStep(0.0, 0.5, T))
+			// Keep the old arm loaded until the forward catch. Opening it during the
+			// approach gives the chest a downward velocity just as support changes.
+			return (Drive.bForwardTransfer || T < 0.5) ? FMath::Lerp(Prepare, Reach, FMath::SmoothStep(0.0, 0.5, T))
 				: FMath::Lerp(Reach, Extended, FMath::SmoothStep(0.5, 1.0, T));
 		case ERogueHangPhase::Pull:
-			if (Drive.bReturn)
-			{
-				return bLead ? Catch : Extended;
-			}
 			return bLead ? FMath::Lerp(Catch, Pull, T) : FMath::Lerp(Extended, Rest + 6.0, T);
 		case ERogueHangPhase::Follow:
-			return FMath::Lerp(Drive.bReturn ? Extended : Pull, Follow, T);
+			return FMath::Lerp(Pull, Follow, T);
 		case ERogueHangPhase::Settle:
-			return FMath::Lerp(bLead != Drive.bReturn ? Follow : Catch, Rest, FMath::Min(1.0, T * 1.6));
+			return FMath::Lerp(bLead ? Follow : Catch, Rest, FMath::Min(1.0, T * 1.6));
 		default:
 			return Rest;
 		}
@@ -53,15 +50,12 @@ namespace RogueHangSwing
 		const FVector Down = -Frame.Up;
 		const double Progress = Drive.Progress;
 		double Brace = 1.0;
-		if (!Drive.bReturn)
+		switch (Drive.Phase)
 		{
-			switch (Drive.Phase)
-			{
-			case ERogueHangPhase::Pull: Brace -= 0.9 * Progress; break;
-			case ERogueHangPhase::Follow: Brace = 0.1; break;
-			case ERogueHangPhase::Settle: Brace = 0.1 + 0.9 * Progress; break;
-			default: break;
-			}
+		case ERogueHangPhase::Pull: Brace -= 0.9 * Progress; break;
+		case ERogueHangPhase::Follow: Brace = 0.1; break;
+		case ERogueHangPhase::Settle: Brace = 0.1 + 0.9 * Progress; break;
+		default: break;
 		}
 		const double PhaseDamping = (0.4 + 0.6 * Brace)
 			* (Drive.Phase == ERogueHangPhase::Settle ? 1.0 + 0.58 * Progress : 1.0);
@@ -109,12 +103,16 @@ namespace RogueHangSwing
 			const double Stiffness = ArmSpring * Drive.ArmStiffness * (1.0 + 0.15 * Support);
 			// Preload the spring with half the weight at rest, allowing for the arm's inclination.
 			const double Preload = Total * Gravity * 0.5 / (Stiffness * FMath::Max(0.5, RestDelta.GetSafeNormal() | Frame.Up));
-			const double Length = ArmLength(Drive, bLead, RestDelta.Size() - Preload, S.CatchLength);
+			// The forward catch starts under full load. An unloaded spring would let
+			// the chest drop until the elbow hit its hard limit.
+			const bool bTransfer = Drive.bForwardTransfer && Drive.Phase == ERogueHangPhase::Pull;
+			const double Catch = bTransfer ? S.CatchLength - 2.0 * Preload : S.CatchLength;
+			const double Length = ArmLength(Drive, bLead, RestDelta.Size() - Preload, Catch);
 			const double Closing = (S.ChestVelocity + (S.Spin ^ Lever) - Speed[Side]) | N;
 			const FVector Pull = N * FMath::Clamp(Stiffness * (Delta.Size() - Length) - ArmDamping * Closing, 0.0, 210000.0);
 			Force += Pull;
 			// Brace against support-side roll as the free shoulder extends for the catch.
-			const double Counter = Drive.Phase == ERogueHangPhase::Reach ? Progress : 0.0;
+			const double Counter = Drive.Phase == ERogueHangPhase::Reach ? Progress : (bTransfer ? 1.0 - Progress : 0.0);
 			Torque += (Lever ^ Pull) * (1.0 - Counter);
 		}
 
@@ -182,8 +180,8 @@ namespace RogueHangSwing
 void FRogueHangSwing::GetReachPose(const FRogueHangFrame& Frame, int32 Lead, const FVector& LandingWrist, double Progress,
 	FVector& OutChest, FVector& OutHip) const
 {
-	// Approach the lowest two-hand catch with the shoulders. Holding the chest over the
-	// old grip and solving only vertically would turn a wide step into a deep pull-up.
+	// Plan the shoulder position at contact. A purely vertical correction would turn
+	// a wide step into a deep pull-up.
 	const auto& Moving = Frame.Arms[Lead];
 	const auto& Planted = Frame.Arms[1 - Lead];
 	const FQuat Rotation = FQuat::MakeFromRotationVector(ChestAngle);
@@ -191,7 +189,22 @@ void FRogueHangSwing::GetReachPose(const FRogueHangFrame& Frame, int32 Lead, con
 	const FVector B = Planted.Wrist - Chest - Rotation.RotateVector(Planted.ShoulderOffset);
 	const FVector Down = -Frame.Up;
 	FVector Catch;
-	if (!RogueClimbHang::LowestInTwoBallsAndHalfSpace(A, Moving.Span, B, Planted.Span, Down,
+	if (Frame.Drive.bForwardTransfer)
+	{
+		// Aim along the horizontal line between the two shoulder targets. Seeking the
+		// lowest two-arm pose here would slide the chest back and forth as it rolls.
+		// Stay near the rear hold for short steps. Allow about 2 cm more rise than
+		// a centred catch for longer steps, leaving a little bend in the new arm.
+		const FVector Back = FVector::VectorPlaneProject(B - A, Frame.Up);
+		constexpr double ExtraRiseCm = 2.0;
+		const double Radius = FMath::Sqrt(0.25 * Back.SizeSquared() + 2.0 * Moving.Span * ExtraRiseCm);
+		const FVector Target = FVector::VectorPlaneProject(A, Frame.Up) + (Back * 0.8).GetClampedToMaxSize(Radius);
+		const double Lift = FMath::Max(LiftForWrist(Moving, LandingWrist - Target, Frame.Up),
+			LiftForWrist(Planted, Planted.Wrist - Target, Frame.Up));
+		const double ElbowSlackCm = FMath::Min(Frame.Drive.ArmContraction, 1.f);
+		Catch = Target + Frame.Up * (Lift + ElbowSlackCm);
+	}
+	else if (!RogueClimbHang::LowestInTwoBallsAndHalfSpace(A, Moving.Span, B, Planted.Span, Down,
 		FMath::Max(A | Down, B | Down), Down, Catch))
 	{
 		OutChest = Chest;
@@ -227,7 +240,7 @@ void FRogueHangSwing::Advance(const FRogueHangFrame& Frame, double DeltaTime)
 		Chest = Frame.RestChest;
 		Hip = Chest - Frame.Up * Frame.SpineLength;
 		// The rig may resume after a hitch partway through a catch, with no prior flight sample.
-		const bool bCatchingLead = Drive.Phase != ERogueHangPhase::Settle || Drive.bReturn;
+		const bool bCatchingLead = Drive.Phase != ERogueHangPhase::Settle;
 		const auto& CatchArm = Frame.Arms[bCatchingLead == Drive.bRightLeads ? 1 : 0];
 		CatchLength = FMath::Min(CatchArm.Span, FVector::Dist(Chest + CatchArm.ShoulderOffset, CatchArm.Wrist));
 		PreviousDrive = Drive;

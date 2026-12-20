@@ -10,6 +10,29 @@ enum class ERogueHangPhase : uint8
 	TurnReach, TurnTransfer, TurnFollow, TurnSeat
 };
 
+/** Gaze relative to the hanging character. Angles are in degrees. */
+USTRUCT(BlueprintType)
+struct FClimbHangLookSettings
+{
+	GENERATED_BODY()
+
+	// How far above horizontal to look while hanging, including at rest.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Head Look", meta = (ForceUnits = "deg", ClampMin = "0", ClampMax = "40"))
+	float UpwardPitch = 20.f;
+
+	// Maximum angle to either side of the shoulders. Also limits turn lead.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Head Look", meta = (ForceUnits = "deg", ClampMin = "0", ClampMax = "90"))
+	float MaxYaw = 70.f;
+
+	// How far the head looks ahead of the shoulders during a turn in place.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Head Look", meta = (ForceUnits = "deg", ClampMin = "0", ClampMax = "90"))
+	float TurnLead = 25.f;
+
+	// Response time for looking sideways and returning to center. Zero snaps to the target.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Head Look", meta = (ForceUnits = "s", ClampMin = "0", UIMax = "1"))
+	float SmoothingTime = 0.14f;
+};
+
 /** One snapshot per animation update. A traveling hand still has full IK weight. */
 USTRUCT(BlueprintType)
 struct FRogueHangDrive
@@ -28,12 +51,20 @@ struct FRogueHangDrive
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	bool bRightLeads = false;
 
+	// On a forward step the rear hand lets go as soon as the front hand lands.
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
-	bool bReturn = false;
+	bool bForwardTransfer = false;
 
 	// World-space displacement of the planned lead grip from its starting hold.
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	FVector ReachDelta = FVector::ZeroVector;
+
+	// Signed yaw relative to the hanging body's current facing. Positive looks right.
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	float LookYawDegrees = 0.f;
+
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	FClimbHangLookSettings HeadLook;
 
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	float BodySwingDamping = 0.3f;
@@ -59,11 +90,16 @@ struct FRogueHangDrive
 			|| Phase == ERogueHangPhase::TurnFollow || Phase == ERogueHangPhase::TurnSeat;
 	}
 
+	bool IsFollowing() const
+	{
+		return Phase == ERogueHangPhase::Follow || (bForwardTransfer && Phase == ERogueHangPhase::Pull);
+	}
+
 	bool Supports(int32 Side) const
 	{
 		const bool bLead = (Side == 1) == bRightLeads;
 		if (IsReaching()) { return !bLead; }
-		return Phase != ERogueHangPhase::Follow || (bReturn ? !bLead : bLead);
+		return bLead || !IsFollowing();
 	}
 };
 
@@ -123,7 +159,5 @@ struct FRogueHangSwing
 	void Advance(const FRogueHangFrame& Frame, double DeltaTime);
 	void GetReachPose(const FRogueHangFrame& Frame, int32 Lead, const FVector& LandingWrist, double Progress,
 		FVector& OutChest, FVector& OutHip) const;
-
-private:
 	double LiftForWrist(const FRogueHangFrame::FArm& Arm, const FVector& Wrist, const FVector& Up) const;
 };

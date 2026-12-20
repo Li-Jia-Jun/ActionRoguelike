@@ -45,6 +45,7 @@ struct FRigUnit_RogueClimbSuspendedIdle : public FRigUnit_HighlevelBaseMutable
 	UPROPERTY(meta = (Input, ClampMin = "0", ClampMax = "90", Units = "Degrees"))
 	float WristTilt = 70.0f;
 
+	// Fallback pitch when previewing the pose without a Mover hang drive.
 	UPROPERTY(meta = (Input, ClampMin = "0", ClampMax = "40", Units = "Degrees"))
 	float HeadLift = 20.0f;
 
@@ -53,4 +54,10 @@ struct FRigUnit_RogueClimbSuspendedIdle : public FRigUnit_HighlevelBaseMutable
 
 	UPROPERTY()
 	FRogueHangSwing Swing;
+
+	UPROPERTY()
+	float LookYaw = 0.f;
+
+	UPROPERTY()
+	float LookYawRate = 0.f;
 };
