@@ -39,11 +39,12 @@ bool URogueCharacterMoverComponent::IsGettingUp() const
 
 void URogueCharacterMoverComponent::RefreshGetUpGround()
 {
+	const auto& GetUpSettings = Profile().GetUp;
 	// THE SURFACE THE BODY LIES AGAINST, where the rule applies: the climb frame's, or at a corner turn's rest the crease's bisector
 	// (Mid's pose faces into it). Anywhere else - a strike, a mantle, the get-up itself, off the climb - nothing lies. With no get-up
 	// clip there's no lying at all: a walkable climb frame ends the climb, as before.
 	FVector Normal = FVector::ZeroVector;
-	if (GetUpMontage)
+	if (GetUpSettings.GetUpMontage)
 	{
 		if (IsClimbing() && bClimbFrameValid)
 		{
@@ -73,13 +74,13 @@ void URogueCharacterMoverComponent::RefreshGetUpGround()
 			GetUpLieSinceMs = -1.0;
 		}
 	}
-	else if (UpDot >= FMath::Cos(FMath::DegreesToRadians(static_cast<double>(GetUpLieSlopeDegrees))))
+	else if (UpDot >= FMath::Cos(FMath::DegreesToRadians(static_cast<double>(GetUpSettings.GetUpLieSlopeDegrees))))
 	{
 		if (GetUpLieSinceMs < 0.0)
 		{
 			GetUpLieSinceMs = LastPreSimTimeMs;
 		}
-		bLyingOnGround = LastPreSimTimeMs - GetUpLieSinceMs >= GetUpLieSettleSeconds * 1000.0;
+		bLyingOnGround = LastPreSimTimeMs - GetUpLieSinceMs >= GetUpSettings.GetUpLieSettleSeconds * 1000.0;
 	}
 	else
 	{
@@ -112,7 +113,7 @@ bool URogueCharacterMoverComponent::ShouldBeginGetUp(const FMoverInputCmdContext
 {
 	// Lying, in a state the rule covers (the climb, a corner turn's rest), with a clip to play: any stick push - a held one too, so
 	// climbing onto a flat top flows straight into the get-up - or jump, which on the ground has nowhere to let go to.
-	if (!bLyingOnGround || !GetUpMontage || !(IsClimbing() || IsCornerTurnHolding()) || !CacheOwnerCharacter || !CacheOwnerCharacter->GetMesh())
+	if (!bLyingOnGround || !Profile().GetUp.GetUpMontage || !(IsClimbing() || IsCornerTurnHolding()) || !CacheOwnerCharacter || !CacheOwnerCharacter->GetMesh())
 	{
 		return false;
 	}
@@ -126,12 +127,12 @@ bool URogueCharacterMoverComponent::BeginGetUp()
 	USkeletalMeshComponent* Mesh = CacheOwnerCharacter ? CacheOwnerCharacter->GetMesh() : nullptr;
 	UAnimInstance* AnimInstance = Mesh ? Mesh->GetAnimInstance() : nullptr;
 	const FVector BodyNormal = GetUpGroundNormal;
-	if (!GetUpMontage || !Updated || !AnimInstance || BodyNormal.IsZero())
+	if (!Profile().GetUp.GetUpMontage || !Updated || !AnimInstance || BodyNormal.IsZero())
 	{
 		return false;
 	}
-	const bool bBodyPelvis = Mesh->GetBoneIndex(GetUpPelvisBoneName) != INDEX_NONE;
-	const FVector BodyPelvis = bBodyPelvis ? Mesh->GetBoneLocation(GetUpPelvisBoneName) : Mesh->GetComponentLocation();
+	const bool bBodyPelvis = Mesh->GetBoneIndex(Profile().GetUp.GetUpPelvisBoneName) != INDEX_NONE;
+	const FVector BodyPelvis = bBodyPelvis ? Mesh->GetBoneLocation(Profile().GetUp.GetUpPelvisBoneName) : Mesh->GetComponentLocation();
 
 	// THE GROUND the get-up stands on: the real surface under the pelvis - traced into it along the body's plane's normal, from a
 	// little above the pelvis to the standoff and the anchor reach past it. Not the body's plane itself: that's the climb frame, the
@@ -145,7 +146,7 @@ bool URogueCharacterMoverComponent::BeginGetUp()
 	{
 		FHitResult GroundHit;
 		const FVector TraceStart = BodyPelvis + BodyNormal * 10.0;
-		const FVector TraceEnd = BodyPelvis - BodyNormal * (GetClimbStandoff() + ClimbBodyAnchorReach);
+		const FVector TraceEnd = BodyPelvis - BodyNormal * (GetClimbStandoff() + Profile().Anchoring.ClimbBodyAnchorReach);
 		if (RogueSurfaceQuery::LineTraceSingle(World, GroundHit, TraceStart, TraceEnd, CLIMB_CHANNEL, ClimbQueryParams) && !GroundHit.bStartPenetrating
 			&& FVector::DotProduct(GroundHit.ImpactNormal, GetUpDirection()) >= GetMantleWalkableDot())
 		{
@@ -217,11 +218,11 @@ bool URogueCharacterMoverComponent::BeginGetUp()
 
 	// THE MONTAGE, for the pose, and its root motion as a layered move, for the capsule (as BeginMantle, which says why each step).
 	AnimInstance->SetRootMotionMode(ERootMotionMode::RootMotionFromMontagesOnly);
-	if (AnimInstance->Montage_Play(GetUpMontage, GetUpMontagePlayRate) <= 0.0f)
+	if (AnimInstance->Montage_Play(Profile().GetUp.GetUpMontage, Profile().GetUp.GetUpMontagePlayRate) <= 0.0f)
 	{
 		return false;
 	}
-	FAnimMontageInstance* MontageInstance = AnimInstance->GetActiveInstanceForMontage(GetUpMontage);
+	FAnimMontageInstance* MontageInstance = AnimInstance->GetActiveInstanceForMontage(Profile().GetUp.GetUpMontage);
 	if (!MontageInstance)
 	{
 		return false;
@@ -229,11 +230,11 @@ bool URogueCharacterMoverComponent::BeginGetUp()
 	MontageInstance->PushDisableRootMotion();
 	const float StartPosition = MontageInstance->GetPosition();
 	TSharedPtr<FLayeredMove_AnimRootMotion> GetUpMove = MakeShared<FLayeredMove_AnimRootMotion>();
-	GetUpMove->MontageState.Montage = GetUpMontage;
-	GetUpMove->MontageState.PlayRate = GetUpMontagePlayRate;
+	GetUpMove->MontageState.Montage = Profile().GetUp.GetUpMontage;
+	GetUpMove->MontageState.PlayRate = Profile().GetUp.GetUpMontagePlayRate;
 	GetUpMove->MontageState.StartingMontagePosition = StartPosition;
 	GetUpMove->MontageState.CurrentPosition = StartPosition;
-	GetUpMove->DurationMs = ((GetUpMontage->GetPlayLength() - StartPosition) / FMath::Abs(GetUpMontagePlayRate)) * 1000.0f;
+	GetUpMove->DurationMs = ((Profile().GetUp.GetUpMontage->GetPlayLength() - StartPosition) / FMath::Abs(Profile().GetUp.GetUpMontagePlayRate)) * 1000.0f;
 	// Zero the velocity handed to Walking when the move ends: no launch or skate as the body stands.
 	GetUpMove->FinishVelocitySettings.FinishVelocityMode = ELayeredMoveFinishVelocityMode::SetVelocity;
 	GetUpMove->FinishVelocitySettings.SetVelocity = FVector::ZeroVector;
@@ -251,7 +252,7 @@ bool URogueCharacterMoverComponent::BeginGetUp()
 
 	// The camera boom's origin rides the capsule: it keeps its world spot and eases over, as in the climb's own capsule hand-offs.
 	FVector BoomLocal = ClimbCameraBoomBaseLocation;
-	if (bClimbCameraKeepsWalkingHeight)
+	if (Profile().Capsule.bClimbCameraKeepsWalkingHeight)
 	{
 		BoomLocal.Z -= bClimbCapsuleShiftPending ? PendingClimbCapsuleShift : ClimbCapsuleShift;
 	}
@@ -264,7 +265,7 @@ bool URogueCharacterMoverComponent::BeginGetUp()
 			SlopeOf(N), bGroundTraced ? TEXT("under the pelvis") : TEXT("the body's plane - nothing walkable traced under the pelvis"), SlopeOf(BodyNormal),
 			FMath::RadiansToDegrees(OldRotation.AngularDistance(Frame)), FVector::Dist(Updated->GetComponentLocation(), Location),
 			bClipStart ? *FString::Printf(TEXT("the clip's first frame: its %s %.0f cm above its floor (lying: about 10-30), its root turned %.0f deg from where the montage locks it (about 90: it lies down by its root, and its root motion stands the capsule up)"),
-				*GetUpPelvisBoneName.ToString(), ClipPelvis.Z, FMath::RadiansToDegrees(RootFromLocked.GetRotation().AngularDistance(FQuat::Identity)))
+				*Profile().GetUp.GetUpPelvisBoneName.ToString(), ClipPelvis.Z, FMath::RadiansToDegrees(RootFromLocked.GetRotation().AngularDistance(FQuat::Identity)))
 				: TEXT("couldn't read the clip's first frame - taken as lying over an upright root, along the mesh's forward"));
 	}
 	return true;
@@ -272,10 +273,11 @@ bool URogueCharacterMoverComponent::BeginGetUp()
 
 FTransform URogueCharacterMoverComponent::GetGetUpMeshEase() const
 {
+	const auto& GetUpSettings = Profile().GetUp;
 	// The montage's own blend weight (its Blend In: a crossfade, so it rises over the blend time). Gone - or past its blend - none.
 	const USkeletalMeshComponent* Mesh = CacheOwnerCharacter ? CacheOwnerCharacter->GetMesh() : nullptr;
 	const UAnimInstance* AnimInstance = Mesh ? Mesh->GetAnimInstance() : nullptr;
-	const FAnimMontageInstance* Instance = (AnimInstance && GetUpMontage) ? AnimInstance->GetActiveInstanceForMontage(GetUpMontage) : nullptr;
+	const FAnimMontageInstance* Instance = (AnimInstance && GetUpSettings.GetUpMontage) ? AnimInstance->GetActiveInstanceForMontage(GetUpSettings.GetUpMontage) : nullptr;
 	const float Weight = Instance ? FMath::Clamp(Instance->GetWeight(), 0.0f, 1.0f) : 1.0f;
 	if (Weight >= 1.0f)
 	{
@@ -298,14 +300,15 @@ bool URogueCharacterMoverComponent::ConsumeGetUpStart(FTransform& OutStart)
 
 bool URogueCharacterMoverComponent::GetGetUpClipStart(FTransform& OutRootFromLocked, FVector& OutPelvis, FVector& OutHeadDir) const
 {
+	const auto& GetUpSettings = Profile().GetUp;
 	OutRootFromLocked = FTransform::Identity;
 	OutPelvis = FVector::ZeroVector;
 	OutHeadDir = FVector::ZeroVector;
-	if (!GetUpMontage || GetUpMontage->SlotAnimTracks.IsEmpty() || GetUpMontage->SlotAnimTracks[0].AnimTrack.AnimSegments.IsEmpty())
+	if (!GetUpSettings.GetUpMontage || GetUpSettings.GetUpMontage->SlotAnimTracks.IsEmpty() || GetUpSettings.GetUpMontage->SlotAnimTracks[0].AnimTrack.AnimSegments.IsEmpty())
 	{
 		return false;
 	}
-	const FAnimSegment& Segment = GetUpMontage->SlotAnimTracks[0].AnimTrack.AnimSegments[0];
+	const FAnimSegment& Segment = GetUpSettings.GetUpMontage->SlotAnimTracks[0].AnimTrack.AnimSegments[0];
 	const UAnimSequence* Sequence = Cast<UAnimSequence>(Segment.GetAnimReference());
 	const USkeleton* Skeleton = Sequence ? Sequence->GetSkeleton() : nullptr;
 	if (!Skeleton)
@@ -313,7 +316,7 @@ bool URogueCharacterMoverComponent::GetGetUpClipStart(FTransform& OutRootFromLoc
 		return false;
 	}
 	const FReferenceSkeleton& RefSkeleton = Skeleton->GetReferenceSkeleton();
-	const int32 PelvisBone = RefSkeleton.FindBoneIndex(GetUpPelvisBoneName);
+	const int32 PelvisBone = RefSkeleton.FindBoneIndex(GetUpSettings.GetUpPelvisBoneName);
 	if (PelvisBone == INDEX_NONE || RefSkeleton.GetNum() == 0)
 	{
 		return false;
@@ -351,7 +354,7 @@ bool URogueCharacterMoverComponent::GetGetUpClipStart(FTransform& OutRootFromLoc
 	OutRootFromLocked = Locked.Inverse() * Root;
 
 	OutPelvis = Authored(PelvisBone).GetLocation();
-	const int32 HeadBone = RefSkeleton.FindBoneIndex(GetUpHeadBoneName);
+	const int32 HeadBone = RefSkeleton.FindBoneIndex(GetUpSettings.GetUpHeadBoneName);
 	if (HeadBone != INDEX_NONE)
 	{
 		OutHeadDir = FVector::VectorPlaneProject(Authored(HeadBone).GetLocation() - OutPelvis, FVector::UpVector).GetSafeNormal();
@@ -361,8 +364,9 @@ bool URogueCharacterMoverComponent::GetGetUpClipStart(FTransform& OutRootFromLoc
 
 void URogueCharacterMoverComponent::StraightenGetUp(float DeltaSeconds)
 {
+	const auto& GetUpSettings = Profile().GetUp;
 	USceneComponent* Updated = GetUpdatedComponent();
-	if (!Updated || GetUpUprightBlendSpeed <= 0.0f || DeltaSeconds <= 0.0f || GetUpFloorNormal.IsZero())
+	if (!Updated || GetUpSettings.GetUpUprightBlendSpeed <= 0.0f || DeltaSeconds <= 0.0f || GetUpFloorNormal.IsZero())
 	{
 		return;
 	}
@@ -380,7 +384,7 @@ void URogueCharacterMoverComponent::StraightenGetUp(float DeltaSeconds)
 	}
 
 	// The slope eased out about the mesh's root - the feet on the floor - so they stay put.
-	const FQuat Step = FQuat::Slerp(FQuat::Identity, Remaining, FMath::Clamp(DeltaSeconds * GetUpUprightBlendSpeed, 0.0f, 1.0f));
+	const FQuat Step = FQuat::Slerp(FQuat::Identity, Remaining, FMath::Clamp(DeltaSeconds * GetUpSettings.GetUpUprightBlendSpeed, 0.0f, 1.0f));
 	const FTransform Capsule = Updated->GetComponentTransform();
 	const FVector Pivot = (GetBaseVisualComponentTransform() * Capsule).GetLocation();
 	Updated->SetWorldLocationAndRotation(Pivot + Step.RotateVector(Capsule.GetLocation() - Pivot), (Step * Capsule.GetRotation()).GetNormalized(),
@@ -398,6 +402,7 @@ bool URogueCharacterMoverComponent::IsGetUpStanding() const
 
 void URogueCharacterMoverComponent::FollowGetUpSurface(float DeltaSeconds)
 {
+	const auto& GetUpSettings = Profile().GetUp;
 	USceneComponent* Updated = GetUpdatedComponent();
 	const UWorld* World = GetWorld();
 	const FVector N = GetUpFloorNormal;
@@ -431,9 +436,9 @@ void URogueCharacterMoverComponent::FollowGetUpSurface(float DeltaSeconds)
 	// toward the surface's under the root, the capsule turned about the root - its first frame's floor came from the ground under the
 	// pelvis, a metre from the root, and a faceted surface's normals jump.
 	const FVector SurfaceNormal = Hit.ImpactNormal.GetSafeNormal();
-	if (!IsGetUpStanding() && GetUpSurfaceTurnSpeed > 0.0f && DeltaSeconds > 0.0f && !SurfaceNormal.IsZero())
+	if (!IsGetUpStanding() && GetUpSettings.GetUpSurfaceTurnSpeed > 0.0f && DeltaSeconds > 0.0f && !SurfaceNormal.IsZero())
 	{
-		const FQuat Step = FQuat::Slerp(FQuat::Identity, FQuat::FindBetweenNormals(N, SurfaceNormal), FMath::Clamp(DeltaSeconds * GetUpSurfaceTurnSpeed, 0.0f, 1.0f));
+		const FQuat Step = FQuat::Slerp(FQuat::Identity, FQuat::FindBetweenNormals(N, SurfaceNormal), FMath::Clamp(DeltaSeconds * GetUpSettings.GetUpSurfaceTurnSpeed, 0.0f, 1.0f));
 		Location = RootOnSurface + Step.RotateVector(Location - RootOnSurface);
 		Rotation = (Step * Rotation).GetNormalized();
 		GetUpFloorNormal = Step.RotateVector(N).GetSafeNormal();

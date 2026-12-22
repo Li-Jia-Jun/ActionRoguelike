@@ -4,6 +4,22 @@ Design decisions for the Mover-based climbing system, agreed before implementati
 Following Vitor Cantão's tutorial *in concept*, translated from CMC to Mover.
 The code lives in `Source/ActionRoguelike/Player/Movement/` (the climb, mantle and corner modes, `URogueCharacterMoverComponent`, the limb solver and its Control Rig node).
 
+## Tuning a character
+
+Open `/Game/ActionRougelike/Player/DA_Climb_Default` to tune the player. In `BP_PlayerCharacter`, select `MoverComp` and look under **Mover → Climbing → Climb Profile** to see the assigned asset. Duplicate the profile before tuning a separate character or style. Every character assigned the same asset shares its values.
+
+| Profile category | What to tune |
+| --- | --- |
+| Surface | **Detection** checks grab eligibility. **Surface Map** samples the nearby wall and possible holds. **Climb Frame** derives the local contact plane and smoothed normal that guide the body. **Capsule** and **Rolling Ball** handle clearance. |
+| Locomotion | **Entry**, **Braced Climbing**, **Ceiling** and **Turn In Place**. Braced Climbing includes the movement limits previously in `BP_ClimbMode`. See [hanging climb](hang.md#trying-it-in-testclimbangles) for ceiling strides and gaze. |
+| Procedural Animation | Limb setup, hand and foot probes, IK, reach, idle retreat, re-grips, weight shift, dead hang and body swing. |
+| Traversal | Mantle up and down, corner detection, corner turns and get-up. |
+| Moving Surface | **Anchoring** and **Orientation** apply across surfaces. **Rigid Mover** sets the delay before adopting a spinning platform's frame. **Animated Mesh** sets the drift and rotation limits that refresh the resting map when a planted hold moves relative to the body. |
+
+For a temporary style change, call **Set Climb Profile Override** on that character's mover. Pass **None** to return to its assigned asset. **Get Active Climb Profile** resolves the override first, then the assigned asset, then native defaults. The native defaults omit the player's animation references, so start a new style by duplicating the player profile.
+
+The mover keeps each character's live map, grips and movement state. A planned hand exchange keeps its reach, timing, gaze and swing settings through landing. Other settings are read as needed. Switch styles that change capsule dimensions, skeleton bindings or traversal assets between climbs.
+
 ## Docs
 
 | Doc | Covers |

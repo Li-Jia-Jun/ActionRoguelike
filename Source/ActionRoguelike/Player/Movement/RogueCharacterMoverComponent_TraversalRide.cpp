@@ -58,6 +58,7 @@ namespace RogueTraversalRide
 
 void URogueCharacterMoverComponent::AnchorCornerTurn()
 {
+	const auto& AnchoringSettings = Profile().Anchoring;
 	for (FClimbRideAnchor& Anchor : CornerTurnAnchors)
 	{
 		Anchor = FClimbRideAnchor();
@@ -77,12 +78,12 @@ void URogueCharacterMoverComponent::AnchorCornerTurn()
 	FClimbRideAnchor& Crease = CornerTurnAnchors[RogueCornerRide::Crease];
 	if (!Out.IsNearlyZero())
 	{
-		AnchorClimbPoint(LinePoint, Out.GetSafeNormal(), FMath::Max(Out.Size(), static_cast<double>(ClimbBodyAnchorReach)), Crease.Ride, Crease.bStatic);
+		AnchorClimbPoint(LinePoint, Out.GetSafeNormal(), FMath::Max(Out.Size(), static_cast<double>(AnchoringSettings.ClimbBodyAnchorReach)), Crease.Ride, Crease.bStatic);
 	}
 
 	// THE NEW FACE: where the probe's ball first rested on it - End's search starts there (FindCornerTurnEnd).
 	FClimbRideAnchor& NewFace = CornerTurnAnchors[RogueCornerRide::NewFace];
-	AnchorClimbPoint(State.NewWallLocation, State.NewWallNormal, ClimbBodyAnchorReach, NewFace.Ride, NewFace.bStatic);
+	AnchorClimbPoint(State.NewWallLocation, State.NewWallNormal, AnchoringSettings.ClimbBodyAnchorReach, NewFace.Ride, NewFace.bStatic);
 
 	for (const FClimbRideAnchor& Anchor : CornerTurnAnchors)
 	{
@@ -108,7 +109,7 @@ void URogueCharacterMoverComponent::AnchorCornerTurnEnd()
 	const FTransform& End = CornerTurn.StrikeTarget[1];
 	const FVector Normal = -End.GetRotation().GetForwardVector();
 	FClimbRideAnchor Fresh;
-	AnchorClimbPoint(End.GetLocation() - Normal * GetClimbStandoff(), Normal, ClimbBodyAnchorReach, Fresh.Ride, Fresh.bStatic);
+	AnchorClimbPoint(End.GetLocation() - Normal * GetClimbStandoff(), Normal, Profile().Anchoring.ClimbBodyAnchorReach, Fresh.Ride, Fresh.bStatic);
 	if (Fresh.Ride.IsSet() || Fresh.bStatic)
 	{
 		CornerTurnAnchors[RogueCornerRide::NewFace] = Fresh;

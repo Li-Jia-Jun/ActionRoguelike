@@ -85,13 +85,15 @@ Tune arm contraction (desired length), stiffness (resistance to extension) and a
 
 Use the flat part of **03 / Sharp 90** for a clean view. Let both hands settle before nudging, then hold D for several steps and reverse with A.
 
-In `BP_PlayerCharacter`, select `MoverComp` and expand **Mover → Climbing → Ceiling → Hang Climb**. A planned stride keeps its settings through landing. Edits apply to the next stride. Swing is always active during suspended travel.
+Open [the player profile](README.md#tuning-a-character) `DA_Climb_Default`. Use **Locomotion → Ceiling → Hang Climb** for reach, timing, palm lift and head look. Use **Procedural Animation → Body Swing** for damping, stiffness and contraction. Suspended travel requires **Procedural Animation → Dead Hang**. Swing is always active during suspended travel.
 
-| Blueprint setting | Default | Effect |
+A planned stride keeps its settings through landing. The next stride reads the profile again. The table lists the native defaults. The player's saved profile has its own tuning.
+
+| Profile setting | Native default | Effect |
 | --- | --- | --- |
-| Side Reach Distance | 33 cm | Step length for A/D. Keeps the value previously saved as Reach Distance. |
+| Side Reach Distance | 33 cm | Step length for A/D. |
 | Forward Reach Distance | 30 cm | Step length for W, including after a turn. Shorten it to reduce forward arm travel. |
-| Body Swing Damping | 0.30 | 0 to 1. Higher values slow horizontal swing relative to the grips. Saved Stabilization values carry over here. |
+| Body Swing Damping | 0.30 | 0 to 1. Higher values slow horizontal swing relative to the grips. |
 | Arm Contraction | 1.0× | 0 to 2×. Lower values reduce how far the loaded arm actively pulls the torso up. |
 | Arm Stiffness | 1.0× | 0.25 to 2×. Higher values make the loaded arm respond faster to changes in its target length. |
 | Torso Angular Stiffness | 0.30 | 0 to 1. Higher values keep the shoulders more level during one-handed support. |
@@ -175,7 +177,7 @@ Check a sudden inward jolt followed by a retreat. Watch for planted hand drift a
 - **The leash and the reach cap leave held hands alone:** the solve already keeps the arms within their limit, and re-checking against the lowered shoulder would creep the holds down the wall.
 - **The weight shift is off in a full hang:** shifting the body toward the hands would read as a pull-up.
 
-### Settings (`Mover|Climbing|DeadHang`)
+### Settings (`Procedural Animation → Dead Hang`)
 | Setting | Default | Meaning |
 |---|---|---|
 | `bDeadHang` | on | Off = no dead hang, and the idle retreat runs in a full hang |
@@ -184,7 +186,7 @@ Check a sudden inward jolt followed by a retreat. Watch for planted hand drift a
 | `DeadHangLeashMaxMidAngle` | 164° | The hands' leash while hanging (180° = straight) |
 | `DeadHangShoulderClearance` | 15 cm | Shoulders in front of the wall |
 
-Also in `Mover|Climbing|FootIK`: `FootHangBlendSpeed` (10 /s), the hanging foot's release, `HangAlpha` and `WarpWeight`.
+Also in `Procedural Animation → Foot IK`: `FootHangBlendSpeed` (10 /s), the hanging foot's release, `HangAlpha` and `WarpWeight`.
 
 ### Debug (`game.climbing.DebugClimbMove`)
 - **Orange** line + sphere from the capsule centre = the body offset (the weight shift's style; it's off in a full hang).

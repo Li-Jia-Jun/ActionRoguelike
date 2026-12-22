@@ -105,7 +105,7 @@ On 30–40° walls leaning away, world-up assumptions break: the probes started 
   - Leave Warp Rotation off on both windows: the landing faces the climb's heading anyway.
 - **Watch:** the landing capsule centre still assumes the upright blend has finished before the forward warp pins the feet. Tune `MantleUprightBlendSpeed` and the event timing if steep top-outs sit high or sink into the ground.
 
-### Knobs (`Mover|Climbing|Mantle`)
+### [Climb profile](README.md#tuning-a-character) → Traversal → Mantle Up
 | Setting | Default | What it does |
 |---|---|---|
 | `MantleMinLedgeHeightFromFeet` / `MantleMaxLedgeHeightFromFeet` | 170 / 220 cm | The band for the lip's rise along the wall. Min rejects a lip already passed; Max one still out of reach. Also the march's range |
@@ -173,7 +173,7 @@ the climb holds the lip  ⇐ that ≤ ClimbHandRowLipSearch              (or ≤
 - `IA_MantleDown` + an **F** binding → the player BP's `Input_MantleDown`.
 - The tilt-blend event notify → `MantleDownTiltBlendEventTag` (through the action system).
 - The montage → climb-hang seam (the end-pose recipe below, blending into the hang).
-- Verify real root motion (below), validate in-editor, and tune `Mover|Climbing|MantleDown`.
+- Verify real root motion (below), validate in-editor, and tune **Traversal → Mantle Down** in the climb profile.
 ## Root motion: the retarget fix
 - **Symptom:** while warping, the mesh drifts out of the capsule, even though `HasRootMotion()` is true and the capsule lands on target.
 - **Cause:** the pack is UE4 Manny retargeted to UE5 Manny, and a misconfigured root-motion op left the target root flat. The capsule only moved because **SkewWarp adds translation when the anim supplies none**.

@@ -76,10 +76,12 @@ bool FRogueClimbCeilingTest::RunTest(const FString& Parameters)
 	Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Capsule->RegisterComponent();
 	URogueCharacterMoverComponent* M = NewObject<URogueCharacterMoverComponent>(Body);
+	URogueClimbProfile* TestProfile = NewObject<URogueClimbProfile>(M);
+	M->ClimbProfile = TestProfile;
 	M->SetUpdatedComponent(Capsule);
 	M->SetUpDirectionOverride(true, FVector::UpVector);
 	M->AddGameplayTag(RogueSharedGameplayTags::Mover_Climb_Sustained);
-	M->ClimbIdleClip = NewObject<UAnimSequence>();
+	TestProfile->BracedClimbing.ClimbIdleClip = NewObject<UAnimSequence>();
 	M->bClimbFrameValid = M->bClimbUpValid = true;
 	M->ClimbFrameNormal = FVector::DownVector;
 	M->ClimbUp = FVector::ForwardVector;
@@ -108,7 +110,7 @@ bool FRogueClimbCeilingTest::RunTest(const FString& Parameters)
 	M->bClimbPinsArmed = true;
 	M->LeftHandPin.bPinned = true;
 	M->LeftHandPin.Weight = 1.f;
-	M->FootProbeReach = 120.f;
+	TestProfile->FootIK.FootProbeReach = 120.f;
 	Push(FVector::ZeroVector);
 	M->RefreshHangTraverse(Cmd);
 	M->RefreshFootProbes();

@@ -71,7 +71,7 @@ A mantle pulls the body up and over a lip. Where a slab leans back onto a gently
    - starts **face down** and ends standing, lying down either by its pose over an upright root or by its root (Y down, Z along the body); either way its floor is its XY plane;
    - has **real root motion** (Enable Root Motion; any Root Motion Root Lock: the get-up reads it);
    - **Blend In** is the crossfade from the climb pose, and must be one (Standard, try 0.2–0.3 s): the mesh's ease follows its weight. **Blend Out** = Inertialization, the [end-pose recipe](mantle.md#end-pose-montage--locomotion).
-2. **Assign it** as `GetUpMontage` on the player's mover component (`Mover|Climbing|GetUp`).
+2. **Assign it** as `GetUpMontage` in the [climb profile](README.md#tuning-a-character) under **Traversal → Get Up**.
 3. **The AnimBP:**
    - nothing get-up-specific: the get-up is a montage in `DefaultSlot` like the mantle;
    - keep the climb pose under `DefaultSlot` while getting up, as during a mantle: a climb state keyed on the climb family (`IsInClimbState`, true through the get-up), not on `IsClimbing`, which leaves it as the get-up starts;

@@ -69,7 +69,8 @@ bool URogueCharacterMoverComponent::PlanHangStep(const FVector2D& Heading)
 	// place before travelling so neither reach has to cover the entire gap plus a stride.
 	const double HalfGap = (RightUV.Y - LeftUV.Y) * 0.5;
 	FHangStep Plan;
-	Plan.Settings = HangClimb;
+	Plan.Settings = Profile().Ceiling.HangClimb;
+	Plan.BodySwing = Profile().BodySwing;
 	const double StepCm = Plan.Settings.StepDistance(Heading.Y);
 	Plan.bAligning = Heading.IsZero() || FMath::Abs(HalfGap) > StepCm * 0.25;
 	if (Plan.bAligning && FMath::Abs(HalfGap) * 2.0 <= RowToleranceCm)
@@ -205,7 +206,8 @@ bool URogueCharacterMoverComponent::PlanHangTurn()
 	}
 
 	HangStep = FHangStep();
-	HangStep.Settings = HangClimb;
+	HangStep.Settings = Profile().Ceiling.HangClimb;
+	HangStep.BodySwing = Profile().BodySwing;
 	HangStep.bTurning = true;
 	HangStep.bRightLeads = true;
 	HangStep.Left = { Across, Normal, RightHandPin.Normal };
@@ -221,8 +223,8 @@ void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdCont
 	// The ceiling owns the pose regardless of stick direction. On entry, a hand between
 	// braced strides can return to its last real grip before the first suspended step.
 	auto HasGrip = [](const FClimbLimbPin& Pin) { return Pin.bPinned || Pin.bHasLastPin; };
-	bHangControlsMove = IsClimbing() && bClimbOnCeiling && bCanClimb && bClimbPinsArmed && bClimbSuspendedIdle
-		&& bDeadHang && HasGrip(LeftHandPin) && HasGrip(RightHandPin);
+	bHangControlsMove = IsClimbing() && bClimbOnCeiling && bCanClimb && bClimbPinsArmed && Profile().Ceiling.bClimbSuspendedIdle
+		&& Profile().DeadHang.bDeadHang && HasGrip(LeftHandPin) && HasGrip(RightHandPin);
 	if (!bHangControlsMove)
 	{
 		if (bStepping)
@@ -449,7 +451,9 @@ void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdCont
 
 void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransform)
 {
-	const auto& Settings = HangStep.Phase == EHangPhase::Idle ? HangClimb : HangStep.Settings;
+	const auto& LimbIKSettings = Profile().LimbIK;
+	const auto& Settings = HangStep.Phase == EHangPhase::Idle ? Profile().Ceiling.HangClimb : HangStep.Settings;
+	const auto& Swing = HangStep.Phase == EHangPhase::Idle ? Profile().BodySwing : HangStep.BodySwing;
 	const FVector Up = GetUpDirection();
 	FVector Facing = (GetHangRight() ^ Up).GetSafeNormal();
 	float LookYaw = 0.f;
@@ -498,11 +502,11 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	Drive.LookYawDegrees = LookYaw;
 	Drive.HeadLook = Settings.HeadLook;
 	Drive.ReachDelta = FVector::ZeroVector;
-	Drive.BodySwingDamping = FMath::Clamp(Settings.BodySwingDamping, 0.f, 1.f);
-	Drive.TorsoAngularStiffness = FMath::Clamp(Settings.TorsoAngularStiffness, 0.f, 1.f);
-	Drive.SpineStiffness = FMath::Clamp(Settings.SpineStiffness, 0.f, 1.f);
-	Drive.ArmStiffness = FMath::Clamp(Settings.ArmStiffness, 0.25f, 2.f);
-	Drive.ArmContraction = FMath::Clamp(Settings.ArmContraction, 0.f, 2.f);
+	Drive.BodySwingDamping = FMath::Clamp(Swing.BodySwingDamping, 0.f, 1.f);
+	Drive.TorsoAngularStiffness = FMath::Clamp(Swing.TorsoAngularStiffness, 0.f, 1.f);
+	Drive.SpineStiffness = FMath::Clamp(Swing.SpineStiffness, 0.f, 1.f);
+	Drive.ArmStiffness = FMath::Clamp(Swing.ArmStiffness, 0.25f, 2.f);
+	Drive.ArmContraction = FMath::Clamp(Swing.ArmContraction, 0.f, 2.f);
 	Drive.Nudge = RogueHang::Nudge.GetValueOnGameThread();
 	if (HangStep.Phase == EHangPhase::Idle)
 	{
@@ -520,7 +524,7 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 			Pin->LocalHangOffset = MeshTransform.InverseTransformVector(Rest - Pin->DisplayedWorld);
 			if (Drive.IsReaching() && (Pin == &RightHandPin) == Drive.bRightLeads)
 			{
-				Drive.ReachDelta = Pin->Location + Pin->Normal * LimbPinSurfaceOffset - Rest;
+				Drive.ReachDelta = Pin->Location + Pin->Normal * LimbIKSettings.LimbPinSurfaceOffset - Rest;
 			}
 		}
 		return;
@@ -536,14 +540,14 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	for (FClimbLimbPin* Pin : { &LeftHandPin, &RightHandPin })
 	{
 		const FHangReach& Reach = Pin == &RightHandPin ? HangStep.Right : HangStep.Left;
-		const FVector Delta = Reach.Delta + (Reach.ToNormal - Reach.FromNormal) * LimbPinSurfaceOffset;
+		const FVector Delta = Reach.Delta + (Reach.ToNormal - Reach.FromNormal) * LimbIKSettings.LimbPinSurfaceOffset;
 		const bool bLead = (Pin == &RightHandPin) == HangStep.bRightLeads;
 		if (bLead && HangStep.Phase == EHangPhase::Reach)
 		{
 			Drive.ReachDelta = Delta;
 		}
 		const bool bAdvanced = bSettle || (bLead && (bPull || bFollow));
-		const FVector Rest = Pin->LastPinLocation + Pin->LastPinNormal * LimbPinSurfaceOffset
+		const FVector Rest = Pin->LastPinLocation + Pin->LastPinNormal * LimbIKSettings.LimbPinSurfaceOffset
 			+ Delta * (Travel - (bAdvanced ? 1.f : 0.f));
 		Pin->LocalHangOffset = MeshTransform.InverseTransformVector(Rest - Pin->DisplayedWorld);
 	}

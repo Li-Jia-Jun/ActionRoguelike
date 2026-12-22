@@ -37,6 +37,7 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 
 	const float DeltaSeconds = TimeStep.StepMs * 0.001f;
 	const FVector WallNormal = MoverComp->GetClimbDominantSurfaceNormal();
+	const auto& Braced = MoverComp->Profile().BracedClimbing;
 
 	// Directional move
 	FVector WallMoveDir = FVector::ZeroVector;
@@ -101,7 +102,7 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 	if (bEntryApproach)
 	{
 		// The grab: the jump's rise / fall / sideways speed is cut to the climb's own max - the brace brakes the rest.
-		PriorAlongWall = PriorAlongWall.GetClampedToMaxSize(ClimbMaxSpeed);
+		PriorAlongWall = PriorAlongWall.GetClampedToMaxSize(Braced.ClimbMaxSpeed);
 	}
 
 	// Compose final move (via free move solver)
@@ -113,9 +114,9 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 	MoveParams.PriorOrientation = StartingSyncState->GetOrientation_WorldSpace();
 	MoveParams.TurningRate = CommonLegacySettings->TurningRate;
 	MoveParams.TurningBoost = CommonLegacySettings->TurningBoost;
-	MoveParams.MaxSpeed = ClimbMaxSpeed;
-	MoveParams.Acceleration = ClimbAcceleration;
-	MoveParams.Deceleration = ClimbDeceleration;
+	MoveParams.MaxSpeed = Braced.ClimbMaxSpeed;
+	MoveParams.Acceleration = Braced.ClimbAcceleration;
+	MoveParams.Deceleration = Braced.ClimbDeceleration;
 	MoveParams.DeltaSeconds = DeltaSeconds;
 	MoveParams.WorldToGravityQuat = MoverComp->GetWorldToGravityTransform();
 	MoveParams.bUseAccelerationForVelocityMove = CommonLegacySettings->bUseAccelerationForVelocityMove;
@@ -136,7 +137,7 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 	}
 	else if (MoverComp->GetClimbAlongWallSpeed(DistanceSpeed))
 	{
-		OutProposedMove.LinearVelocity = OutProposedMove.LinearVelocity.GetSafeNormal() * FMath::Min(DistanceSpeed, ClimbMaxSpeed);
+		OutProposedMove.LinearVelocity = OutProposedMove.LinearVelocity.GetSafeNormal() * FMath::Min(DistanceSpeed, Braced.ClimbMaxSpeed);
 	}
 
 	// Keep wall contact by REGULATING the standoff, not bulldozing. Pull toward the wall when farther than the target
@@ -156,7 +157,7 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 		const float Gap = FVector::DotProduct(CapsuleLoc - PlaneLoc, WallNormal); // perpendicular standoff (>0 = in front of the wall)
 		const float StandoffError = Gap - Standoff;                              // >0 too far (pull in), <0 too close (push out)
 		float CorrectionSpeed = (DeltaSeconds > 0.0f)
-			? FMath::Clamp(StandoffError / DeltaSeconds, -ClimbIntoWallSpeed, ClimbIntoWallSpeed)
+			? FMath::Clamp(StandoffError / DeltaSeconds, -Braced.ClimbIntoWallSpeed, Braced.ClimbIntoWallSpeed)
 			: 0.0f;
 		if (bEntryApproach && StandoffError > 0.0f && DeltaSeconds > 0.0f)
 		{

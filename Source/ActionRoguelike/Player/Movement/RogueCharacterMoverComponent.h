@@ -10,92 +10,17 @@
 #include "RogueClimbRollingBall.h"
 #include "RogueRideAnchor.h"
 #include "RogueHangSwing.h"
+#include "RogueClimbProfile.h"
 #include "RogueCharacterMoverComponent.generated.h"
 
 class UAnimMontage;
 class UAnimSequence;
 class UMotionWarpingComponent;
-class UBlendSpace;
-class UCurveFloat;
 class URogueClimbSurfaceComponent;
 class USkeletalMeshComponent;
 class USkeletalMesh;
 struct FRogueClimbLimbContact;
 struct FRogueClimbLimbPlant;
-
-/** Hand-over-hand travel on a ceiling. A stride takes a copy when both grip targets are planned. */
-USTRUCT(BlueprintType)
-struct FClimbHangSettings
-{
-	GENERATED_BODY()
-
-	// Sideways travel per hand exchange (A/D). Diagonals blend the two distances.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (DisplayName = "Side Reach Distance", ForceUnits = "cm", ClampMin = "1.0"))
-	float ReachDistance = 33.f;
-
-	// Forward travel per hand exchange (W), including after a turn. Shorter steps keep the reach closer to the shoulders.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "cm", ClampMin = "1.0"))
-	float ForwardReachDistance = 30.f;
-
-	// Resistance to horizontal motion relative to the loaded grips. Leaves vertical damping unchanged.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ClampMin = "0", ClampMax = "1"))
-	float BodySwingDamping = 0.30f;
-
-	// Resistance to tilting the shoulder line. Lower values let one shoulder rise into a reach.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ClampMin = "0", ClampMax = "1"))
-	float TorsoAngularStiffness = 0.30f;
-
-	// Resistance to bending between the chest and pelvis. Higher values reduce hip lag.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ClampMin = "0", ClampMax = "1"))
-	float SpineStiffness = 0.30f;
-
-	// Multiplier on the grip-to-shoulder spring. Higher values make the shoulder follow the loaded hand more tightly.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ClampMin = "0.25", ClampMax = "2"))
-	float ArmStiffness = 1.f;
-
-	// Multiplier on active shortening of the arms. Zero removes the voluntary pull-up but still respects wrist reach.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ClampMin = "0", ClampMax = "2"))
-	float ArmContraction = 1.f;
-
-	// Transfer weight to the support hand before the other hand lets go.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "s", ClampMin = "0.01"))
-	float PrepareTime = 0.10f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "s", ClampMin = "0.01"))
-	float ReachTime = 0.30f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "s", ClampMin = "0.01"))
-	float PullTime = 0.20f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "s", ClampMin = "0.01"))
-	float FollowTime = 0.18f;
-
-	// Time to relax onto two hands before another step can start.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "s", ClampMin = "0.0"))
-	float SettleTime = 0.20f;
-
-	// Peak clearance of the leading palm from the ceiling during a reach.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float ReachLift = 7.f;
-
-	// Peak clearance during the trailing hand's shorter arc and in-place matching.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float FollowLift = 4.f;
-
-	// Time per hand when aligning staggered wall grips on entry.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb", meta = (ForceUnits = "s", ClampMin = "0.01"))
-	float MatchTime = 0.16f;
-
-	// Procedural gaze for suspended idle, hand-over-hand travel and turns in place.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hang Climb")
-	FClimbHangLookSettings HeadLook;
-
-	// Squared projection of the unit heading gives a 50/50 blend at 45 degrees in either facing.
-	double StepDistance(double ForwardComponent) const
-	{
-		return FMath::Lerp(FMath::Max(1.f, ReachDistance), FMath::Max(1.f, ForwardReachDistance), FMath::Square(ForwardComponent));
-	}
-};
 
 /**
  * Per-foot climb IK probe result. A sphere sweep follows the animated foot bone toward the dominant climb plane; this
@@ -464,6 +389,24 @@ class ACTIONROGUELIKE_API URogueCharacterMoverComponent : public UCharacterMover
 public:
 	URogueCharacterMoverComponent();
 
+	// Shared authored settings. Unassigned components use the native defaults.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mover|Climbing")
+	TObjectPtr<URogueClimbProfile> ClimbProfile;
+
+	// Override only this character's profile. Pass null to restore the authored profile.
+	UFUNCTION(BlueprintCallable, Category = "Mover|Climbing")
+	void SetClimbProfileOverride(URogueClimbProfile* Override);
+
+	// The settings in use, including the native defaults when no asset is assigned.
+	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
+	const URogueClimbProfile* GetActiveClimbProfile() const
+	{
+		const URogueClimbProfile* Active = ClimbProfileOverride ? ClimbProfileOverride.Get() : ClimbProfile.Get();
+		return Active ? Active : GetDefault<URogueClimbProfile>();
+	}
+
+	const URogueClimbProfile& Profile() const { return *GetActiveClimbProfile(); }
+
 	// Registers our custom modes/transitions before the base builds its state machine (see the .cpp for why this is
 	// done here rather than in the constructor).
 	virtual void InitializeComponent() override;
@@ -511,8 +454,8 @@ public:
 	bool IsClimbEntryApproaching() const { return IsClimbEntryActive() && !bClimbEntryArrived; }
 	void GetClimbEntryApproachSpeeds(float& OutMinSpeed, float& OutMaxSpeed) const
 	{
-		OutMinSpeed = ClimbEntryMinApproachSpeed;
-		OutMaxSpeed = ClimbEntryMaxApproachSpeed;
+		OutMinSpeed = Profile().Entry.ClimbEntryMinApproachSpeed;
+		OutMaxSpeed = Profile().Entry.ClimbEntryMaxApproachSpeed;
 	}
 
 	// THE GRAB'S GAP: how far the capsule is from touching the wall it would climb (cm) - from its nearest point to the climb
@@ -604,7 +547,7 @@ public:
 	FVector GetClimbDominantSurfaceNormal() const { return ClimbDominantSurfaceNormalCache; }
 
 	// True = the capsule tilts to lie against the climb surface (up follows the wall's up-slope) instead of staying world-vertical.
-	bool ShouldAlignToClimbSurface() const { return bAlignToClimbSurface; }
+	bool ShouldAlignToClimbSurface() const { return Profile().Detection.bAlignToClimbSurface; }
 
 	// THE CLIMBER'S OWN UP, on a face with this normal: "up the wall" for the climb (the body's orientation, the surface map's rows,
 	// the move basis, the stick's X, the weight shift's axes). Gravity's up flattened onto the face, until a moving skin rolls the
@@ -623,7 +566,7 @@ public:
 	// ClimbUpTraversalMaxRollDegrees from gravity's up. The mantle heads for gravity-upright poses, the corner turn for its corner
 	// line's; their first strike eases the rest.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Moving Surface")
-	bool IsClimbUpUpright() const { return !bClimbOnCeiling && !bClimbWaitingForTurn && FMath::Abs(GetClimbUpRollDegrees()) <= ClimbUpTraversalMaxRollDegrees; }
+	bool IsClimbUpUpright() const { return !bClimbOnCeiling && !bClimbWaitingForTurn && FMath::Abs(GetClimbUpRollDegrees()) <= Profile().Orientation.ClimbUpTraversalMaxRollDegrees; }
 
 	// The climber rides a fast-spinning rigid mover as its world: the settle and the turn in place work toward the mover's own up,
 	// not gravity's (RefreshClimbUp).
@@ -674,16 +617,16 @@ public:
 	// --- Contextual-entry queries (used by URogueClimbTransition) ---
 
 	// Minimum dot(moveIntentDir, -wallNormal) required to auto-grab. 1 = dead-on, 0 = any push toward the wall.
-	float GetClimbEnterIntoWallDot() const { return ClimbEnterIntoWallDot; }
+	float GetClimbEnterIntoWallDot() const { return Profile().Entry.ClimbEnterIntoWallDot; }
 
 	// If true, contextual grab is only allowed while airborne.
-	bool RequiresAirborneToGrab() const { return bRequireAirborneToGrab; }
+	bool RequiresAirborneToGrab() const { return Profile().Entry.bRequireAirborneToGrab; }
 
 	// True while contextual re-entry is blocked (just after leaving a climb) at the given sim time.
 	bool IsClimbReentryOnCooldown(double SimTimeMs) const { return SimTimeMs < ClimbReentryUnblockSimTimeMs; }
 
 	// Starts the contextual re-entry cooldown from the given sim time (called when leaving climb).
-	void BeginClimbReentryCooldown(double SimTimeMs) { ClimbReentryUnblockSimTimeMs = SimTimeMs + ClimbReentryCooldownSeconds * 1000.0; }
+	void BeginClimbReentryCooldown(double SimTimeMs) { ClimbReentryUnblockSimTimeMs = SimTimeMs + Profile().Entry.ClimbReentryCooldownSeconds * 1000.0; }
 
 	// --- Mantle (climb top-out) ---
 
@@ -700,16 +643,16 @@ public:
 	FTransform GetMantleLandingTransform() const { return MantleLandingTransformCache; }
 
 	// Minimum wall-up stick intent (X) required to start the mantle.
-	float GetMantleUpIntentThreshold() const { return MantleUpIntentThreshold; }
+	float GetMantleUpIntentThreshold() const { return Profile().MantleUp.MantleUpIntentThreshold; }
 
 	// Interp speed the mantle uses to ease its capsule from the climb's wall-tilted orientation back to world-vertical.
-	float GetMantleUprightBlendSpeed() const { return MantleUprightBlendSpeed; }
+	float GetMantleUprightBlendSpeed() const { return Profile().MantleUp.MantleUprightBlendSpeed; }
 
 	// True once the mantle should ease to vertical: immediately when no gate event tag is set, otherwise only after the
 	// montage has fired MantleUprightBlendEventTag (an anim "Send Gameplay Event" notify routed through the action system).
-	bool ShouldMantleBlendUpright() const { return !MantleUprightBlendEventTag.IsValid() || bMantleUprightBlendRequested; }
+	bool ShouldMantleBlendUpright() const { return !Profile().MantleUp.MantleUprightBlendEventTag.IsValid() || bMantleUprightBlendRequested; }
 
-	UAnimMontage* GetMantleMontage() const { return MantleMontage; }
+	UAnimMontage* GetMantleMontage() const { return Profile().MantleUp.MantleMontage; }
 
 	UMotionWarpingComponent* GetMotionWarping() const { return MotionWarpingComp; }
 
@@ -763,7 +706,7 @@ public:
 	// then, FollowGetUpSurface before).
 	bool IsGetUpStanding() const;
 
-	UAnimMontage* GetGetUpMontage() const { return GetUpMontage; }
+	UAnimMontage* GetGetUpMontage() const { return Profile().GetUp.GetUpMontage; }
 
 	// --- Mantle down (climb down from an edge) ---
 
@@ -785,12 +728,12 @@ public:
 	// True once the mantle-down should ease into the wall tilt: immediately when no gate event tag is set, otherwise only
 	// after the montage has fired MantleDownTiltBlendEventTag (an anim "Send Gameplay Event" notify routed through the
 	// action system). Mirror of ShouldMantleBlendUpright, inverted (upright -> wall lean).
-	bool ShouldMantleDownBlendTilt() const { return !MantleDownTiltBlendEventTag.IsValid() || bMantleDownTiltBlendRequested; }
+	bool ShouldMantleDownBlendTilt() const { return !Profile().MantleDown.MantleDownTiltBlendEventTag.IsValid() || bMantleDownTiltBlendRequested; }
 
 	// Interp speed the mantle-down uses to ease its capsule from upright into the climb's wall-tilted orientation.
-	float GetMantleDownTiltBlendSpeed() const { return MantleDownTiltBlendSpeed; }
+	float GetMantleDownTiltBlendSpeed() const { return Profile().MantleDown.MantleDownTiltBlendSpeed; }
 
-	UAnimMontage* GetMantleDownMontage() const { return MantleDownMontage; }
+	UAnimMontage* GetMantleDownMontage() const { return Profile().MantleDown.MantleDownMontage; }
 
 	// Plays the mantle-down montage on the mesh, queues the anim-root-motion layered move, and sets the two warp targets
 	// (edge/lip then hang) from the cached probe result. Called by URogueMantleDownTransition::Trigger on entry. Returns
@@ -831,7 +774,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Corner")
 	bool IsCornerTurnLowerBodyHanging() const { return IsCornerTurning() && bLowerBodyHanging; }
 
-	float GetCornerTurnIntentThreshold() const { return CornerTurnIntentThreshold; }
+	float GetCornerTurnIntentThreshold() const { return Profile().CornerTurn.CornerTurnIntentThreshold; }
 
 	// True when a corner turn toward this side can start now: the probe found an available corner and a clip is assigned.
 	bool CanBeginCornerTurn(bool bRight) const;
@@ -1489,11 +1432,11 @@ protected:
 	bool IsSurfaceClimbable(float SteepnessDotProduct) const;
 
 	// Grabs and new corner probes keep the wall limits. A sustained climb can also follow a continuous overhang.
-	bool CanClimbCeilings() const { return bClimbCeilings && bAlignToClimbSurface; }
+	bool CanClimbCeilings() const { return Profile().Ceiling.bClimbCeilings && Profile().Detection.bAlignToClimbSurface; }
 	bool IsClimbableLean(const FVector& Normal, bool bSustained = false) const;
 
 	// cos(MantleMaxWalkableSlopeDegrees): a surface whose dot(normal, up) is at least this is walkable.
-	float GetMantleWalkableDot() const { return FMath::Cos(FMath::DegreesToRadians(MantleMaxWalkableSlopeDegrees)); }
+	float GetMantleWalkableDot() const { return FMath::Cos(FMath::DegreesToRadians(Profile().MantleUp.MantleMaxWalkableSlopeDegrees)); }
 
 	// The grab's sample cutoff applies unless the sustained climb accepts all overhangs.
 	bool IsTouchableSurface(const FVector& Normal) const;
@@ -1502,1261 +1445,8 @@ protected:
 	// follows the wall's up-slope instead of world up (== world up on a vertical wall). Pass the climb frame's normal.
 	FVector GetClimbSampleUpBias(const FVector& PlaneNormal) const;
 
-	// --- CLIMB SURFACE: grab, stay, the lean limits (RefreshClimbSurface; the surface map decides, the hands first) ---
-
-	// ENTRY facing: the hand seed's wall must face the climber within this (horizontal, degrees) to grab.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "degrees"))
-	float MinHorizontalDegreesToStartClimbing = 25.0f;
-
-	// FRAMELESS climb probe reach: when a climb starts with no frame and no caches to build from (the rare hand-off without
-	// either), the hand row is looked for this far ahead of the capsule centre (cm). The grab from the air doesn't use it - it
-	// looks as far as GetClimbEntryProbeReach and grabs on the Mover|Climbing|Entry trigger (ClimbEntryContactGap, LeadTime, MaxGap).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm"))
-	float ClimbSampleReach = 70.0f;
-
-	// The MANTLE probes' lift up the wall while climbing (GetClimbSampleUpBias): hands reach high, legs curl.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm"))
-	float OnClimbAdditionalOffset = 20.0f;
-
-	// While climbing, tilt the capsule (and thus the mesh + detection) to lie against the surface: its up-axis
-	// follows the wall's up-slope, its forward faces into the wall. On a vertical wall this is a no-op; on a
-	// slanted wall it reads far better than standing bolt-upright. Toggle off to keep the old world-vertical pose.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection")
-	bool bAlignToClimbSurface = true;
-
-	// HAND PURCHASE: the hand row's cells within this of the body's column (cm along the surface) are the hands' holds.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float ClimbHandWindowHalfWidth = 35.0f;
-
-	// THE LIP: with no wall at the idle hands' height, the hand row looks lower - up to this far (cm) - for the highest wall
-	// below it, and the hands hold that edge: a hang at a ledge (the mantle down's hand-off), a grab at a wall's top, the top
-	// of a climb a moment longer (more time for the mantle up). 0 = the hands hold only at their idle height.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float ClimbHandRowLipSearch = 30.0f;
-
-	// Holds the hand row needs to GRAB ON and STAY ON (CanClimbNow). 1 = a single handhold is enough to cling.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ClampMin = "1"))
-	int32 ClimbHandRowMinCells = 1;
-
-	// Holds the hand row needs to MOVE (CanMoveWhileClimbing); below it a single handhold reads as an idle cling (the climb
-	// mode zeros the along-wall intent). Keep >= ClimbHandRowMinCells.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ClampMin = "1"))
-	int32 ClimbHandRowMinCellsToMove = 2;
-
-	// The corner probe's SAME FACE test: a hit within this of the climb frame's normal is the same face (degrees).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "degrees"))
-	float MaxClimbNormalDeviationDegrees = 35.0f;
-
-	// The grab and corner probe's overhang limit, and the mantle's strict face rule (both ways).
-	// Also limits the body and stride when ceiling climbing is disabled.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "89.0"))
-	float MaxWallTiltFromVerticalDegrees = 40.0f;
-
-	// Per-sample cutoff for grabs, corners and climbs without ceiling support.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "90.0"))
-	float ClimbSurfaceCeilingDegrees = 80.0f;
-
-	// An attached, surface-aligned climber may follow a continuous overhang all the way around.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Ceiling")
-	bool bClimbCeilings = true;
-
-	// Release the feet on ceiling entry. Once suspended, all travel uses short hand-over-hand steps.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|Ceiling", meta = (EditCondition = "bClimbCeilings && bDeadHang"))
-	bool bClimbSuspendedIdle = true;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mover|Climbing|Ceiling", meta = (EditCondition = "bClimbCeilings && bDeadHang && bClimbSuspendedIdle"))
-	FClimbHangSettings HangClimb;
-
-	// Within this angle of a flat underside the climber keeps its heading. Leave beyond slope + hysteresis.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Ceiling", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "89.0"))
-	float ClimbCeilingSlopeDegrees = 30.0f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Ceiling", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "30.0"))
-	float ClimbCeilingHysteresisDegrees = 5.0f;
-
-	// FIT TOLERANCE for the climb's capsule fits (the grab, the stride check, the mantle up's landing, the mantle down's
-	// corridor): the test capsule shrinks by this (cm), so a minor penetration the move resolves on its own still fits. The real
-	// capsule keeps its size. With a climb capsule thinner than the standoff (ClimbCapsuleRadius < ClimbWallStandoff) the body
-	// already sits clear of a flat wall, so this can be small. (The corner turn's poses test the real capsule instead.)
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float ClimbFitSkin = 3.0f;
-
-	// THE STANDOFF: how far the capsule centre is held off the wall while climbing (cm) - where the climb clips have the wall
-	// (their hands and feet land there). 0 = the walking capsule radius (the body just touching). Used everywhere the climb
-	// places the body against a wall (GetClimbStandoff). Keep it >= ClimbCapsuleRadius, or the collision capsule is held inside
-	// the wall.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float ClimbWallStandoff = 0.0f;
-
-	// THE CLIMB CAPSULE: the capsule's radius while in any climb mode (cm) - about the torso, not the walking body's swinging
-	// arms. Smaller than the standoff, it sits clear of a flat wall (no grinding, no snagging after a corner turn). It grows back
-	// to the walking radius once out of the climb, where that fits. Projectiles hit the mesh's physics asset, not the capsule,
-	// so this doesn't change what can hit the climber. 0 = keep the walking radius.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float ClimbCapsuleRadius = 25.0f;
-
-	// THE CLIMB CAPSULE's half height in any climb mode (cm; at least its radius, at most the walking half height). It shrinks
-	// round the capsule's centre - the body and the mesh stay put, both ends come in - and grows back to the walking half height
-	// once out of the climb, where that fits: where the mesh stands, or else moved out of what it overlaps (a floor the legs
-	// dipped into, a slab's foot) by the smallest push that frees it, eased (ClimbVisualEaseHalfLife). Every climb fit (the grab, the stride check, the corner turn's
-	// poses, the mantles) and the step clearance's footprint use it. 0 = keep the walking half height.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float ClimbCapsuleHalfHeight = 0.0f;
-
-	// THE CLIMB CAPSULE's vertical offset in any climb mode (cm, along the capsule's up; + = up). The walking capsule is centred
-	// at the pelvis; this moves the short climb capsule up onto the TORSO - the rigid part, the one the braced climb poses
-	// carry, the arms and legs folded round it and left to the IK. The capsule moves, the mesh doesn't (it hangs that much
-	// lower on the capsule), and it's undone on leaving the climb. Clamped to keep the climb capsule inside the walking
-	// capsule's height span (+-(walking half height - ClimbCapsuleHalfHeight)) - so it needs a ClimbCapsuleHalfHeight below
-	// the walking one to have any room. The climb's distances from the body (the surface map's rows, its seed-row fallbacks)
-	// stay measured from the walking body's centre, so they keep their tuning.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm"))
-	float ClimbCapsuleVerticalOffset = 0.0f;
-
-	// THE ROOT EASE: the half-life (s) over which the mesh and the camera catch up with a jump of the capsule they shouldn't
-	// show - the capsule's orientation snapping to the wall on the grab and back upright on letting go (the mesh turns from its
-	// old rotation round the capsule's centre), the walking capsule pushed out of a floor or a wall on growing back, and the
-	// camera's share of the climb's vertical offset. Collision is unaffected: only the mesh and the camera boom are offset. Like
-	// inertialization, for the root. 0 = off (they jump with the capsule).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "s", ClampMin = "0.0"))
-	float ClimbVisualEaseHalfLife = 0.08f;
-
-	// THE CAMERA while the climb capsule carries its vertical offset (ClimbCapsuleVerticalOffset): off = the camera boom rises
-	// with the capsule, eased (ClimbVisualEaseHalfLife); on = it stays at the walking body's centre, as if there were no offset.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection")
-	bool bClimbCameraKeepsWalkingHeight = false;
-
-	// STRIDE CHECK: the most the frame may turn between the body now and the stride's destination (degrees; 0 = off, the
-	// default). Off because the map already draws the line: a bend it marches across is climbed, one it stops at is a corner.
-	// A per-stride turn limit would also block a smooth cylinder - one ~90 cm strike round a 75 cm radius turns ~69 degrees.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
-	float ClimbStrideMaxTurnDegrees = 0.0f;
-
-	// STRIDE CHECK: how far the destination lies (cm along the surface) when the clip can't say - no baked holds or no
-	// ClimbDistance curve - and how far the body moves before a clip without strike-end markers is checked again.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Detection", meta = (ForceUnits = "cm", ClampMin = "1.0"))
-	float ClimbStrideFallbackDistance = 40.0f;
-
-	// --- Per-foot IK probe (foothold detection) ---
-	// Each foot sphere-sweeps from its animated bone toward the dominant plane to find a reachable foothold; the hit
-	// decides plant vs hang PER FOOT (independent of the coverage grid's leg rows).
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|FootIK")
-	FName LeftFootSocketName = FName("foot_l");
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|FootIK")
-	FName RightFootSocketName = FName("foot_r");
-
-	// Sphere radius of the foothold probe - the search tolerance around the foot.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|FootIK", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float FootProbeRadius = 12.0f;
-
-	// How far toward the wall (from the backed-off origin) a foot may reach and still count as planted - the IK
-	// reachability range. Beyond this the foot hangs/tucks.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|FootIK", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float FootProbeReach = 45.0f;
-
-	// How far to back the sweep origin OFF the wall (along the plane normal) so it starts in free space in front of the face.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|FootIK", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float FootProbeBackoff = 25.0f;
-
-	// Hysteresis (Schmitt trigger): while a foot is already PLANTED its foothold search widens by this - on both the
-	// sphere radius and the reach - so it takes a clearly-gone foothold to flip to hanging. Harder to release than to
-	// acquire, which stops the plant/hang flicker at ledge edges. 0 = no hysteresis.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|FootIK", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float FootProbeReleaseHysteresis = 15.0f;
-
-	// Idle latch: when the climb move push (GetClimbMoveSpeedFraction) is at or below this, movement counts as idle and a
-	// hanging foot is NOT allowed to re-plant - so a foot at an edge settles into a stationary dangle instead of
-	// flickering plant<->hang (that oscillation is only visible at idle). Above it (moving) feet re-plant normally.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|FootIK", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float FootPlantIdleInputDeadzone = 0.05f;
-
-	// Temporal debounce: once a foot's plant<->hang state flips, it must hold the new state for this long before it may
-	// flip again. Stops the plant/hang state switching too frequently at a ledge edge (a time rule, complementing the
-	// position-based idle latch and release hysteresis above). 0 = off.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|FootIK", meta = (ForceUnits = "s", ClampMin = "0.0"))
-	float FootHangCooldownSeconds = 0.12f;
-
-	// A HANGING foot (its probe found no foothold) lets go: its pin releases - no approach, no lock, no idle retreat, counted
-	// as swinging by the weight shift - and its IK weight fades out at this rate, with the pin's HangAlpha fading in and its
-	// WarpWeight out alongside (1/s, exponential: ~95% in 3/speed s). Match it to the AnimBP's per-leg hang blend, or drive
-	// that blend by HangAlpha. 0 = instant.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|FootIK", meta = (ClampMin = "0.0"))
-	float FootHangBlendSpeed = 10.0f;
-
-	// --- Per-hand grip probe (sweep params for a hand's contact trace) ---
-	// A hand's grip is found by sweeping toward the wall: from the baked landing's anchor (predictive climb) or the live hand
-	// bone (corner turn). These tune that sweep; it also backs the arm edge-search fallback.
-
-	// Sphere radius of the hand-grip probe (search tolerance around the anchor).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|HandIK", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float HandProbeRadius = 12.0f;
-
-	// How far toward the wall (from the backed-off origin) to search for the grip.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|HandIK", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float HandProbeReach = 40.0f;
-
-	// How far to back the sweep origin OFF the wall (along the plane normal) so it starts in free space in front of the face.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|HandIK", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float HandProbeBackoff = 25.0f;
-
-	// --- Per-limb stance pins (Control Rig plant/grip IK) ---
-	// Each limb is pinned to the wall during its authored STANCE (holding) curve window and released during swing, so the
-	// contact is world-locked (no slide) while the body climbs free. A per-clip float curve (0..1) per limb drives it; an
-	// ABSENT curve leaves that limb's pin dormant (weight 0, no change), so you can author + enable this one limb at a time.
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|Setup")
-	FName LeftFootStanceCurveName = FName("Stance_FootL");
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|Setup")
-	FName RightFootStanceCurveName = FName("Stance_FootR");
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|Setup")
-	FName LeftHandStanceCurveName = FName("Stance_HandL");
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|Setup")
-	FName RightHandStanceCurveName = FName("Stance_HandR");
-
-	// Live hand bones the corner-turn pins trace from, so a hand pins where the corner CLIP reached (the corner clips carry
-	// no baked contacts). The feet trace from LeftFootSocketName / RightFootSocketName the same way.
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mover|Climbing|LimbIK|Setup")
-	FName LeftHandSocketName = FName("hand_l");
-
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mover|Climbing|LimbIK|Setup")
-	FName RightHandSocketName = FName("hand_r");
-
-	// Stance-curve value above which a limb counts as "holding" (fires the commit that establishes the world pin).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|CornerTurn", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float LimbStanceThreshold = 0.5f;
-
-	// A limb whose NEW grip (the new clip's plant on a clip switch; its idle grip in the idle retreat) is within this of its
-	// current one keeps the current one - a hop that short just looks restless.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Placement", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float LimbRegripMinDistance = 8.0f;
-
-	// How far the pinned contact is held OFF the wall surface, along the surface normal (the "lip" standoff) - hand/foot
-	// thickness, or a grip that stands proud of the face. Applied to the Control Rig target (LocalLocation) each tick from
-	// the raw on-surface pin, so it never accumulates on a held pin. 0 = flush on the surface.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|Placement", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float LimbPinSurfaceOffset = 2.0f;
-
-	// IK FOLLOW - how fast the limb IK reaches what the climb asks for: ONE rate for both the IK target (where) and the IK
-	// weight (how much - it chases the destination clip's stance curve). Exponential: each tick closes FollowSpeed x dt of the
-	// remaining gap - ~63% after 1/speed s, ~95% after 3/speed s (15 -> 0.2 s). 0 = no smoothing (raw target and curve).
-	// The target is followed in the body's frame while APPROACHING a plant (it rides with the body, so the body's travel adds
-	// no lag) and in world while HELD (a held pin doesn't move, so a settled plant gets none): only real jumps are eased - an
-	// acquire, a relocation, a direction change. A limb that was invisible last tick (weight 0) starts AT its target, never from
-	// a stale point. Inside a blendspace clip-switch window both use that window's rate instead (bClipSwitchBlend). Lock and
-	// release use the RAW stance value, so pin timing is unaffected. A re-grip arc replaces the target follow while in flight.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Follow", meta = (ClampMin = "0.0"))
-	float LimbIKFollowSpeed = 15.0f;
-
-	// --- Predictive limb IK (the sustained climb; consumes the baked URogueClimbContactMetaData) ---
-
-	// The climb blendspace asset (the same one dragged into the AnimBP). The component queries it with the blend input it
-	// already drives (GetClimbMoveIntent) to find the dominant climb clip, so it can read that clip's baked limb-contact
-	// metadata - NO AnimBP plumbing needed. Required for limb IK while moving: null = no destination clip, so the moving
-	// limbs stay dormant (IK weight 0, the clip plays as authored).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|Setup")
-	TObjectPtr<UBlendSpace> ClimbBlendSpace;
-
-	// Optional idle cling clip (your "climb idle" state's pose), BAKED like the move clips (flat 1.0 stance -> the baker's
-	// always-planted fallback gives one landing per limb = the authored cling grips). When set, while IDLE the limbs settle
-	// to these authored grips (its flat stance drives W=1) instead of holding wherever they last gripped. Null -> idle HOLDS
-	// the last pins (the simpler behavior). Must be baked AND must carry the ClimbPhase curve (the baker stamps both).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|Setup")
-	TObjectPtr<UAnimSequence> ClimbIdleClip;
-
-	// STAGED idle retreat (needs ClimbIdleClip). On returning to idle, a limb caught mid-swing retreats to its idle grip
-	// immediately, but limbs that were GRIPPING HOLD their move grips - so a quick resume is seamless. Only after the body has
-	// been idle this long (no move input, else it wouldn't still be idle) do the gripping limbs ALSO retreat to the authored
-	// idle pose - SEQUENCED (the knobs below), never all at once. 0 = start the sequence as soon as idle begins.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|IdleRetreat", meta = (ForceUnits = "s", ClampMin = "0.0"))
-	float IdleRetreatDelaySeconds = 0.5f;
-
-	// --- Idle-retreat SEQUENCER (the committed-idle retreat above) ---
-	// The gripping limbs retreat to their idle grips in a sequence that never moves both hands or both feet together: a
-	// CONTRALATERAL pair (a hand + the opposite foot) when both of that diagonal need to move - the other diagonal stays
-	// planted as a stable support - otherwise one limb at a time. Most-displaced step first (a pair counts its sum); each
-	// step waits for its limbs to ARRIVE before the next starts. A limb within LimbRegripMinDistance of its idle grip stays put.
-
-	// Within a pair, the follower releases this long after the lead - overlapping, but never simultaneous.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|IdleRetreat", meta = (ForceUnits = "s", ClampMin = "0.0"))
-	float IdleRetreatPairStagger = 0.1f;
-
-	// Within a pair: true = the HAND leads; false = the more-displaced limb leads.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|IdleRetreat")
-	bool bIdleRetreatPairHandLeads = true;
-
-	// Pause between a step's limbs arriving and the next step starting. 0 = start the next step on arrival.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|IdleRetreat", meta = (ForceUnits = "s", ClampMin = "0.0"))
-	float IdleRetreatStepGap = 0.05f;
-
-	// Safety: a step that hasn't arrived this long after it started moves on anyway, so the sequence can't stall. Keep it
-	// above the longest swing (distance / RegripSwingSpeed), or the next step starts while a limb is still travelling.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|IdleRetreat", meta = (ForceUnits = "s", ClampMin = "0.0"))
-	float IdleRetreatStepTimeout = 2.0f;
-
-	// REACH LEASH (every climbing context: moving, idle, corner turn) - a limb is never left out of reach. A pinned target -
-	// or one still fading out on its frozen grip after a clip switch - farther from its root (shoulder / hip, live pose) than
-	// the limb's span at LimbLeashMaxMidAngle - or than its distance when first held, for a hold the
-	// clip placed farther (up to the full reach) - is dragged by exactly the excess: along the clip's line (the climb push on
-	// the wall) the shorter way, else to the nearest spot back in reach, on the surface map when it can (curves are followed),
-	// then re-traced onto the real surface. It reads as the body dragging a hand that won't let go, never pulling it
-	// straight. No speed: the pin moves only while, and as fast as, the body pulls it.
-	// AT IDLE the drag only bridges a wait: a dragged limb joins the idle retreat's re-grip queue (the next plan, built by
-	// the usual rule once the running one ends), and the leash holds it at the limit until its step - so a hold a moving
-	// skin keeps pulling away (a giant stretching) doesn't skate. While moving the drag lasts until the clip swings the limb.
-	// Only a pinned limb it can't keep on its face (the face has no reachable point left, or that point is off the surface -
-	// past an edge) lets go: the climb re-grips it on the arc onto the current plant; the corner turn holds it (the reach cap
-	// bends it) until the corner clip's stance ends, or - at the corner rest, where it never does - until its step in the
-	// re-grip queue. Replaces the over-extension release, the idle reach slide and the old
-	// body-travel break distance. Off = pins hold wherever they are (the reach cap still bends an out-of-reach limb).
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Reach")
-	bool bLimbReachLeash = true;
-
-	// REACH LIMITS ARE MID-JOINT ANGLES: the interior elbow / knee angle at the limit (180 = straight), like the solver's
-	// MinMidAngle on the folded side. Each converts to a distance per limb with the law of cosines on that limb's own upper /
-	// lower bone lengths (GetLimbReachRatioForMidAngle) - the span grows very slowly near straight (sin(theta/2) for equal
-	// bones: 128 deg is already 90% of the reach), so an angle is what reads on screen.
-	// The leash's limit: how far a held limb may open before the body drags its hold. At or below the reach cap's
-	// LimbReachSoftStartMidAngle, the cap never touches a pinned limb.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Reach", meta = (ForceUnits = "deg", ClampMin = "30.0", ClampMax = "180.0", EditCondition = "bLimbReachLeash"))
-	float LimbLeashMaxMidAngle = 128.0f;
-
-	// REACH CAP (visual; every IK target - climb, re-grip swing, corner turn). The target handed to the Control Rig never
-	// sits farther from the limb's root than the span at LimbReachLimitMidAngle: below the span at LimbReachSoftStartMidAngle
-	// it's untouched, beyond it the distance compresses smoothly (exponential ease - position and velocity stay continuous)
-	// toward the limit and never passes it. An out-of-reach target - the start of a release swing, a clip-switch ease, a
-	// stranded pin - then reads as "reaching toward it, still bent" instead of a locked-straight / stretched limb, and the cap
-	// lets go by itself as the target comes back in reach. Pins and the spring keep the REAL target. With the leash on, pinned
-	// targets stay below the cap, so it mostly catches targets still approaching a plant and a limb the leash couldn't keep on
-	// its face. Put SoftStart at/above the extension your clips author at a plant, so normal plants stay exact. The dead hang's
-	// held hands are exempt (their drop keeps them within their leash limit).
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Reach")
-	bool bCapLimbReach = true;
-
-	// Mid-joint angle where the cap starts easing (keep it >= LimbLeashMaxMidAngle).
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Reach", meta = (ForceUnits = "deg", ClampMin = "30.0", ClampMax = "180.0", EditCondition = "bCapLimbReach"))
-	float LimbReachSoftStartMidAngle = 128.0f;
-
-	// The hard ceiling, as a mid-joint angle. At/below SoftStart = a plain hard cap at this angle.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Reach", meta = (ForceUnits = "deg", ClampMin = "30.0", ClampMax = "180.0", EditCondition = "bCapLimbReach"))
-	float LimbReachLimitMidAngle = 144.0f;
-
-	// Limb roots for the reach measure (the chain's first joint). Hands measure to Left/RightHandSocketName (the palm
-	// contact); feet to the tips below (the ball - where the foot pins aim - not the ankle).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|Reach")
-	FName LeftHandRootBoneName = FName("upperarm_l");
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|Reach")
-	FName RightHandRootBoneName = FName("upperarm_r");
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|Reach")
-	FName LeftFootRootBoneName = FName("thigh_l");
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|Reach")
-	FName RightFootRootBoneName = FName("thigh_r");
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|Reach")
-	FName LeftFootReachTipName = FName("ball_l");
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|Reach")
-	FName RightFootReachTipName = FName("ball_r");
-
-	// --- LIMB IK COLLIDERS (for the Control Rig's Climb Limb IK node, FRigUnit_RogueClimbLimbIK) ---
-	// The climb wall as mesh-space half-spaces the knees/elbows keep clear of (ClimbLimbIKPlanes -> the node's Planes pin).
-	// Sustained climb: the dominant plane. Inner corner turn: both faces (the free space is in front of both). Outer corner
-	// turn / off the wall: none - around a convex edge the old face's plane runs through open air. A plane is the baseline
-	// for flat walls; bumps and holes need world probes (not yet).
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Colliders")
-	bool bPublishLimbIKWallPlanes = true;
-
-	// How far the knee/elbow joint's CENTRE must stay off the wall surface: the joint's own thickness plus a little air.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|Colliders", meta = (ForceUnits = "cm", ClampMin = "0.0", EditCondition = "bPublishLimbIKWallPlanes"))
-	float LimbIKWallMargin = 8.0f;
-
-	// --- CLIMB SURFACE MAP (ClimbSurfaceMap; Docs/climb/surface-warp.md) ---
-	// THE climb's description of the wall over the whole reach area, rebuilt every climbing tick (and as a hand-row probe off
-	// the wall) and MARCHED along the surface from two seed rows - the hands, then the feet - every other cell stepped to one
-	// spacing along the surface from a neighbour, so the grid wraps round a curve (a cylinder's sides) and cells stay one
-	// spacing apart ON the surface. Each cell records the surface point, normal and lean. The clips are authored on a flat wall,
-	// so this is what the pose gets warped onto - and what the frame, the gates, the stride check and the corner probe read.
-	// Columns run across, rows along the wall's up (gravity flattened onto it).
-
-	// Cells across (sideways). Cost = ~2 line traces per cell per climbing tick.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ClampMin = "2", ClampMax = "32"))
-	int32 ClimbSurfaceMapColumns = 7;
-
-	// Cells along the wall's up.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ClampMin = "2", ClampMax = "32"))
-	int32 ClimbSurfaceMapRows = 9;
-
-	// How far to each side of the capsule centre the map reaches (cm, along the surface) - cover a sideways reach.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm", ClampMin = "1.0"))
-	float ClimbSurfaceMapHalfWidth = 70.0f;
-
-	// Lowest and highest rows, along the wall's up from the walking body's centre (the capsule centre less ClimbCapsuleVerticalOffset;
-	// cm, along the surface) - below the feet to above the hands' reach.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm"))
-	float ClimbSurfaceMapBottom = -110.0f;
-
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm"))
-	float ClimbSurfaceMapTop = 90.0f;
-
-	// THE MOVE'S LEAD: how far past the limbs' holds the map reaches toward the stick (cm, along the surface) - past the hands'
-	// going up, the feet's going down, the outermost limb's sideways (MakeClimbMapShape). The next strike's holds and the body
-	// there are read within it: the stride check looks no farther ahead, and checks again as each hand lets go. The map is built
-	// round the body every tick, so it needn't see a whole stride ahead; the corner and mantle probes trace on their own.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float ClimbSurfaceMapMoveLead = 70.0f;
-
-	// The START trace (the one cell traced straight into the wall; the rest are marched) begins this far IN FRONT of the
-	// plane (cm) - past anything that bulges toward the climber (a hold), so it begins in free space.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float ClimbSurfaceMapFrontReach = 40.0f;
-
-	// ...and looks this far BEHIND the plane (cm). Deeper = no wall at that cell (the next one nearest the body is tried).
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "cm", ClampMin = "1.0"))
-	float ClimbSurfaceMapBackReach = 80.0f;
-
-	// A march step whose surface normal turns more than this from the cell it left (degrees) is an edge or a corner, not a
-	// curve: the march stops there. Round a cylinder of radius R one cell turns by spacing / R radians (a 23 cm spacing on a
-	// 75 cm radius: ~18 degrees). A sharp outer edge is never crossed anyway (its far side runs parallel to the step's down
-	// trace); this limit is for inner corners and tight bends.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ForceUnits = "deg", ClampMin = "1.0", ClampMax = "89.0"))
-	float ClimbSurfaceMapMaxTurnPerCell = 50.0f;
-
-	// SNAP RADIUS, in cells (one cell ~24 cm with the defaults): a warped point (the pose warp, a planned hold) past the wall's
-	// edge moves onto the surface it finds within this, and the warp fades out as that surface gets farther - full up to half
-	// of it, none at all of it. Beyond it (a foot dangling over a void) nothing is warped: the clip's pose stays.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ClampMin = "0.25", ClampMax = "4.0"))
-	float ClimbSurfaceMapSnapCells = 1.0f;
-
-	// PINS THROUGH THE MAP: each baked hold is warped onto the real surface (same (u, v) and clearance, measured from the
-	// surface there) and kept within the leash's reach of the limb's root before the confirming trace - which then runs along
-	// the local normal. So a pin lands where the warped swing arrives. Off = the flat-wall anchor traced along the plane normal.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap")
-	bool bPlacePinsThroughSurfaceMap = true;
-
-	// SURFACE WARP of the pose (the Control Rig's Climb Surface Warp node, before the Climb Limb IK): publishes
-	// ClimbSurfaceWarpWeight - eased to 1 while climbing with a map, back to 0 otherwise (the last map is kept meanwhile, so the
-	// warp fades out instead of dropping). Off = weight 0, the pose isn't warped.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap")
-	bool bClimbSurfaceWarp = true;
-
-	// How fast ClimbSurfaceWarpWeight eases in and out (1/s, exponential: ~95% in 3/speed s). 0 = instant.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap", meta = (ClampMin = "0.0", EditCondition = "bClimbSurfaceWarp"))
-	float ClimbSurfaceWarpBlendSpeed = 8.0f;
-
-	// --- SEED ROWS + CLIMB FRAME ---
-	// The map grows from two rows of the wall: the HAND row (where the idle hands hold) is traced first and marched over every
-	// cell it can reach; the FEET row (where the idle feet stand) only fills what the hands can't reach - past a ledge or a gap.
-	// Their heights come from ClimbIdleClip's baked holds (the average of the two hands / the two feet, from the capsule centre
-	// along the wall's up). These are the fallback without contact data, from the walking body's centre (the capsule centre less
-	// ClimbCapsuleVerticalOffset). Keep both inside ClimbSurfaceMapBottom..Top: a row
-	// outside the map is traced at the map's edge row instead (logged once).
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap|Frame", meta = (ForceUnits = "cm"))
-	float ClimbHandRowFallbackHeight = 80.0f;
-
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap|Frame", meta = (ForceUnits = "cm"))
-	float ClimbFeetRowFallbackHeight = -90.0f;
-
-	// Each seed row is traced at the body's column first, then this many columns to either side (nearest first) until one hits.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap|Frame", meta = (ClampMin = "0", ClampMax = "4"))
-	int32 ClimbSurfaceMapSeedSideCells = 1;
-
-	// The climb frame's NORMAL is the map's normals sampled down a strip from the feet row to the hand row (the whole body,
-	// so the capsule's tilt fits hands and feet), weighted by how much surface is under each sample. How far to either side of
-	// the body's column the strip reaches (cm along the surface): 0 = the body's column only; wider = calmer on faceted rock,
-	// but near an inner corner the side wall starts to tilt the frame.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap|Frame", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float ClimbFrameStripHalfWidth = 0.0f;
-
-	// Smoothing on the frame's normal (1/s, exponential; 0 = raw). The strip average already calms a smooth surface; this is
-	// for faceted meshes - and every bit of it is lag on a curve (the grid's plane ran at 10).
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap|Frame", meta = (ClampMin = "0.0"))
-	float ClimbFrameNormalSmoothingSpeed = 20.0f;
-
-	// NORMALS FROM THE SURFACE'S SHAPE (FClimbSurfaceMap::SampleShapeNormal) for the climb frame (the strip - and so the stride
-	// check's destination frame) and the move direction: the cross product of the map's neighbouring points, instead of the
-	// normal of the triangle each trace hit. On a faceted mesh (UE's cylinder has 32 sides: 11.25 deg each) the traced normal
-	// stays put across a facet and jumps at its edge - the frame stepped, flipped back and forth at each edge for a few ticks,
-	// and the body, the map and the limbs shook. Shape normals turn smoothly; on a flat wall they're the face's normal. Holds
-	// and pins keep the traced normal (the real contact). Off = the traced normals.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap|Frame")
-	bool bClimbFrameShapeNormals = true;
-
-	// MOVE DIRECTION along the surface: the body moves along the surface's tangent this far ahead of it in the stick's direction
-	// (cm along the surface). 0 = the tangent right at the body: follows a smooth curve exactly (the standoff fixes the tiny
-	// per-tick drift). More = turns into a bend early - useful at a crease, but on a convex curve of radius R it aims
-	// ~Lookahead / R radians into the wall (the collision and the standoff absorb it, at the cost of grinding on tight curves).
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|SurfaceMap|Frame", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float ClimbMoveLookahead = 5.0f;
-
-	// --- RE-GRIP SWING (how a limb travels from one grip to another - every lock-to-lock move: an idle-retreat step, a
-	// clip-switch re-grip, the reach leash's last resort) ---
-	// A re-gripping limb is carried along a cubic Bezier - straight up off its grip (along the surface normal), across, and
-	// straight down onto the new grip: the procedural "step" of spider/creature rigs - instead of sliding along the wall.
-
-	// Off = the limb-IK spring slides the target along the wall to the new grip instead (no lift, no peel).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|RegripSwing")
-	bool bRegripArc = true;
-
-	// Arc OFF only: a re-gripping limb has ARRIVED once its spring-eased IK target is within this of the new grip (the move
-	// is then the IK follow sliding the target across; LimbIKFollowSpeed sets how long it takes).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|RegripSwing", meta = (ForceUnits = "cm", ClampMin = "0.1", EditCondition = "!bRegripArc"))
-	float RegripArrivalTolerance = 2.0f;
-
-	// Travel speed: a swing lasts its distance / this, but at least RegripSwingMinDuration.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|RegripSwing", meta = (ForceUnits = "cm/s", ClampMin = "1.0", EditCondition = "bRegripArc"))
-	float RegripSwingSpeed = 100.0f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|RegripSwing", meta = (ForceUnits = "s", ClampMin = "0.01", EditCondition = "bRegripArc"))
-	float RegripSwingMinDuration = 0.3f;
-
-	// Peak lift off the wall, as a fraction of the swing distance (a short re-grip barely hops, a long one arcs), capped at
-	// RegripSwingMaxLift.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|RegripSwing", meta = (ClampMin = "0.0", EditCondition = "bRegripArc"))
-	float RegripSwingLiftRatio = 0.3f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|RegripSwing", meta = (ForceUnits = "cm", ClampMin = "0.0", EditCondition = "bRegripArc"))
-	float RegripSwingMaxLift = 15.0f;
-
-	// Optional timing profile along the arc (X = time 0..1, Y = progress 0..1, should start at 0 and end at 1). Empty = a
-	// smoothstep ease-in/out. Shape it for a quick lift and a soft set-down: steep at the start, flattening into the end.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|RegripSwing", meta = (EditCondition = "bRegripArc"))
-	TObjectPtr<UCurveFloat> RegripSwingProfile;
-
-	// Effector PEEL during a swing: the published normal (what the Control Rig orients the hand/foot from) leans toward the
-	// in-plane "away from the body" direction and back, tracking the lift (0 on both grips, peak mid-swing). With the palm/
-	// sole laid across the normal, the edge nearest the body comes off first and the far edge (fingertips/toes) leaves last
-	// and lands first. Negative flips it; 0 = no peel.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|RegripSwing", meta = (ForceUnits = "deg", ClampMin = "-90.0", ClampMax = "90.0", EditCondition = "bRegripArc"))
-	float RegripHandPeelAngle = 25.0f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|RegripSwing", meta = (ForceUnits = "deg", ClampMin = "-90.0", ClampMax = "90.0", EditCondition = "bRegripArc"))
-	float RegripFootPeelAngle = 15.0f;
-
-	// --- Idle-retreat WEIGHT SHIFT (the body moves onto the remaining holds; RefreshClimbWeightShift) ---
-	// While the sequencer has a limb UNLOADED (from its step's start until it lands), the pelvis shifts toward the centroid
-	// of the limbs still bearing weight, the hips press in when a hand lets go, and the chest tilts/leans with it. Published
-	// as ClimbBodyShift + ClimbChestRotation (mesh space) for the Control Rig: offset `pelvis`, then rotate the spine, BEFORE
-	// the limb IK - the planted limbs, world-locked, bend to absorb it. Zero at rest. EditAnywhere: tweakable live in PIE.
-
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|WeightShift")
-	bool bIdleWeightShift = true;
-
-	// The body shifts by (load-bearing centroid - all-four centroid) x these, split along the wall: sideways (horizontal) and
-	// up/down (gravity flattened onto the wall). A single limb lifting shifts toward the other three; a diagonal pair barely
-	// shifts (the support diagonal runs through the body's centre).
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|WeightShift", meta = (ClampMin = "0.0", EditCondition = "bIdleWeightShift"))
-	float WeightShiftLateralGain = 0.5f;
-
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|WeightShift", meta = (ClampMin = "0.0", EditCondition = "bIdleWeightShift"))
-	float WeightShiftVerticalGain = 0.3f;
-
-	// Cap on the along-wall shift. Keep it small: two-bone IK can't stretch, so a planted limb would pull off its hold.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|WeightShift", meta = (ForceUnits = "cm", ClampMin = "0.0", EditCondition = "bIdleWeightShift"))
-	float WeightShiftMaxDistance = 8.0f;
-
-	// Hips pressed toward the wall while a HAND is unloaded (keeps the weight on the feet). Separate from the cap above.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|WeightShift", meta = (ForceUnits = "cm", ClampMin = "0.0", EditCondition = "bIdleWeightShift"))
-	float WeightShiftHipInDepth = 3.0f;
-
-	// Hip-in fades out as the wall leans back into a slab (climbers stand OFF a slab): full on vertical/overhang, zero once
-	// the wall leans back this far.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|WeightShift", meta = (ForceUnits = "deg", ClampMin = "1.0", ClampMax = "90.0", EditCondition = "bIdleWeightShift"))
-	float WeightShiftHipInSlabFadeAngle = 30.0f;
-
-	// The step's limbs unload at its start; they LIFT this much later, so the body is already moving. 0 = lift at once (the
-	// body then shifts during the swing).
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|WeightShift", meta = (ForceUnits = "s", ClampMin = "0.0", EditCondition = "bIdleWeightShift"))
-	float WeightShiftLead = 0.12f;
-
-	// Critically damped smoothing of the shift (no overshoot): ~60% of the way after this long, ~90% after twice it.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|WeightShift", meta = (ForceUnits = "s", ClampMin = "0.0", EditCondition = "bIdleWeightShift"))
-	float WeightShiftSmoothingTime = 0.12f;
-
-	// Speed cap on the shift (incl. hip-in; the chest follows the shift, so its rotation rate is capped with it). The
-	// smoothing alone can move fast when the target jumps far - crossed limbs put the load centroid well across, and the
-	// next step can swing it to the other side. 0 = uncapped.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|WeightShift", meta = (ForceUnits = "cm/s", ClampMin = "0.0", EditCondition = "bIdleWeightShift"))
-	float WeightShiftMaxSpeed = 25.0f;
-
-	// Chest (a): sideways tilt toward the supporting side - the chest's top swings toward the sideways shift. 0 = off.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|WeightShift", meta = (EditCondition = "bIdleWeightShift"))
-	float WeightShiftChestTiltPerCm = 1.0f;
-
-	// Chest (b): lean back as the hips press in, sized to keep the shoulders where they were (atan(hip-in / shoulder
-	// height)) so the planted arms are unaffected. 1 = that exact counter, 0 = off.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|WeightShift", meta = (ClampMin = "0.0", EditCondition = "bIdleWeightShift"))
-	float WeightShiftChestLeanScale = 1.0f;
-
-	// Pelvis-to-shoulder distance, for sizing the lean-back.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|WeightShift", meta = (ForceUnits = "cm", ClampMin = "1.0", EditCondition = "bIdleWeightShift"))
-	float WeightShiftShoulderHeight = 50.0f;
-
-	// --- DEAD HANG (RefreshDeadHang) ---
-	// Both feet hanging and no input: the body hangs from the pinned hands - it moves to the LOWEST spot where both arms are
-	// within the hands' leash limit (at DeadHangLeashMaxMidAngle) and the shoulders stay clear of the wall, i.e. it swings in
-	// under the hands and sinks until the first arm straightens. Presentation only: the offset is added to ClimbBodyShift (the
-	// rig's pelvis offset) - the capsule and the coverage grid never move. While fully hanging there's no idle retreat, and a
-	// hand caught mid-swing goes back to its last grip. Publishes DeadHangAlpha.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|DeadHang")
-	bool bDeadHang = true;
-
-	// How long the full hang must sit with no input before the body starts to sink.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|DeadHang", meta = (ForceUnits = "s", ClampMin = "0.0", EditCondition = "bDeadHang"))
-	float DeadHangDelaySeconds = 0.3f;
-
-	// How fast DeadHangAlpha (and with it the drop) eases in and back out (1/s, exponential: ~95% in 3/speed s). Out is
-	// faster: input should pull the body back up promptly. 0 = instant.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|DeadHang", meta = (ClampMin = "0.0", EditCondition = "bDeadHang"))
-	float DeadHangBlendInSpeed = 4.0f;
-
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|DeadHang", meta = (ClampMin = "0.0", EditCondition = "bDeadHang"))
-	float DeadHangBlendOutSpeed = 10.0f;
-
-	// The HANDS' leash limit while the dead hang holds them, as a mid-joint angle (180 = straight): the leash limit eases from
-	// LimbLeashMaxMidAngle to this with DeadHangAlpha, and the body settles where both arms are within it. 164 = ~16 deg of
-	// elbow bend (~99% of the reach) - nearly straight arms.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|DeadHang", meta = (ForceUnits = "deg", ClampMin = "30.0", ClampMax = "180.0", EditCondition = "bDeadHang"))
-	float DeadHangLeashMaxMidAngle = 164.0f;
-
-	// As the body swings in under the hands, the shoulder joints stay at least this far in front of the wall the hands are on
-	// (cm) - roughly the shoulder joint to the front of the chest, so the torso rests against the face instead of entering it.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|DeadHang", meta = (ForceUnits = "cm", ClampMin = "0.0", EditCondition = "bDeadHang"))
-	float DeadHangShoulderClearance = 15.0f;
-
-	// Stance-curve value at/above which a predictive approach WORLD-LOCKS (the plant). Below it the destination re-resolves
-	// each frame against the live root (folding in the body's travel - no fall-short); at/above it the pin freezes in world.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|Placement", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float PredictiveLockStanceValue = 0.95f;
-
-	// --- CLIMB ENTRY (the grab from the air: approach + brace, then the limb IK arms; see BeginClimbEntry) ---
-
-	// APPROACH: the body keeps the jump's speed toward the wall into the climb - but at least this (cm/s): a slow or sideways
-	// grab is pushed in at this speed, a grab moving away from the wall too. It lands exactly on the standoff, never overshoots.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "cm/s", ClampMin = "1.0"))
-	float ClimbEntryMinApproachSpeed = 150.0f;
-
-	// APPROACH: the most of the jump's speed toward the wall that's kept (cm/s) - a sprint-jump slams in otherwise. 0 = no cap.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "cm/s", ClampMin = "0.0"))
-	float ClimbEntryMaxApproachSpeed = 0.0f;
-
-	// ARRIVED: the approach is over once the capsule is within this of its standoff from the wall (cm).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "cm", ClampMin = "0.1"))
-	float ClimbEntryArriveTolerance = 1.0f;
-
-	// THE GRAB'S TRIGGER - WHEN, not whether. The hand-row probe finds the wall far out (GetClimbEntryProbeReach), every gate
-	// judges it (facing, the stick, the frame's lean, the holds), but the grab waits for the BODY: until then the jump flies on
-	// its own arc, so the entry's driven approach only closes the last of the gap. The gap: ComputeClimbEntryGap (the capsule's
-	// nearest point to the climb frame's plane; 0 = touching, at any lean).
-	// TOUCHING: the grab fires once the gap is within this (cm), however slowly the body moves - a jump straight up against
-	// the wall, a drift into it.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float ClimbEntryContactGap = 10.0f;
-
-	// ARRIVING: ... or once the body will close the gap within this (s) at its speed toward the wall (along the frame's normal) -
-	// a fast jump starts the brace a moment before it lands. 0 = touching only.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "s", ClampMin = "0.0"))
-	float ClimbEntryLeadTime = 0.15f;
-
-	// ... but never from farther than this (cm): a sprint jump doesn't grab from across the room. It also sizes how far the
-	// probe looks (GetClimbEntryProbeReach).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float ClimbEntryMaxGap = 40.0f;
-
-	// THE POSE, from the AnimBP: a curve that is 1 on what the climb plays while it braces (the climb idle) and absent from
-	// everything else - its value in the final pose is then the climb branch's blend weight, whatever blends it in (a Blend
-	// Poses by Bool, a state machine). The limb IK arms once it reaches ClimbEntryIKPoseWeight. The idle's own stance curves
-	// (baked at a flat 1) qualify; a dedicated curve on every climb clip is sturdier. None, or not on the pose = ClimbEntryIKDelay.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry")
-	FName ClimbEntryPoseCurveName = FName("Stance_HandL");
-
-	// The pose curve's value at which the limb IK arms (0..1): 0.67 is 0.2 s into a linear 0.3 s blend. A gate, not a
-	// multiplier - the AnimBP's blend already scales what the IK shows.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float ClimbEntryIKPoseWeight = 0.67f;
-
-	// THE POSE, by time - the fallback: the limb IK waits this long after the grab (s) when the pose curve isn't on the pose (or
-	// none is named). Set it a little under the AnimBP's blend into the climb.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "s", ClampMin = "0.0"))
-	float ClimbEntryIKDelay = 0.2f;
-
-	// INPUT DEAD ZONE: the climb ignores the stick for this long after the grab (s) - the body braces even once the limb IK has
-	// armed - so a forward key held through the jump (it reads as "up" on the wall) doesn't climb the instant the body lands;
-	// the entry settles first. Keep it >= the IK's wait. 0 = the stick counts as soon as the IK arms.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "s", ClampMin = "0.0"))
-	float ClimbEntryInputDeadZone = 0.4f;
-
-	// SAFETY: the limb IK arms after this however far the entry got (s) (a bump that stops the approach short of the
-	// standoff, an anim state that never blends in); the input dead zone still runs its course.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "s", ClampMin = "0.05"))
-	float ClimbEntryMaxDuration = 1.0f;
-
-	// Name of the monotonic 0->1 phase curve the baker stamps on each climb clip. Read live (blended, via the anim instance)
-	// to pick which baked plant (strike) a limb is approaching by CLIP POSITION - robust to where in the cycle climb was
-	// entered, unlike a rising-edge counter. Must match the baker's PhaseCurveName.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|Setup")
-	FName ClimbPhaseCurveName = FName("ClimbPhase");
-
-	// BLENDSPACE CLIP SWITCH (e.g. W then D: Up -> Up-Right mid-strike): the dominant clip - and with it every limb's destination
-	// landing - changes at once. For as long as the POSE takes to crossfade (GetClimbClipSwitchBlendTime: read off
-	// ClimbBlendSpace's own smoothing, so there's nothing to keep in sync) the limbs blend instead of popping: the IK follow
-	// runs at a rate covering ~95% of that time for the target AND the weight, and the weight eases OUT instead of dropping
-	// to 0 when the new clip says the limb is mid-swing. Progress within ONE clip is unaffected (its plant-to-plant jumps
-	// happen at weight 0). Off = the old instant switch (the follow keeps LimbIKFollowSpeed).
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|ClipSwitch")
-	bool bClipSwitchBlend = true;
-
-	// CLIP-SWITCH RE-GRIP (case "locked + new clip in stance"): on a switch, a LOCKED limb the new clip also has in stance
-	// would otherwise keep its old hold - a pose that suits the old clip, not the new one. Instead it re-grips: it lets go
-	// and travels the re-grip arc (lift, travel, place + peel) onto the new clip's plant. All qualifying limbs go at once -
-	// while moving the policy follows the input instantly; scheduling is for idle only. Once per limb per plant (a flickering
-	// switch can't make it hop); a new plant within LimbRegripMinDistance keeps the hold. Off = keep the hold (the reach
-	// leash keeps it in reach until the clip swings it).
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|LimbIK|ClipSwitch")
-	bool bRegripOnClipSwitch = true;
-
-	// Arm void fallback: when a hand is in its stance but found no grip, sample along the segment from the intended (void)
-	// grip back to the last good grip and pin to the climbable hit NEAREST the void (most reach). These are the two sample
-	// positions (0 = at the void target, 1 = at the last grip); "near" is checked first. None hit -> grace-hold the last grip.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|CornerTurn", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float HandFallbackSampleNear = 0.25f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|LimbIK|CornerTurn", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float HandFallbackSampleFar = 0.75f;
-
-	// --- Contextual entry ---
-
-	// How directly the player must push into the wall to auto-grab: dot(moveIntentDir, -wallNormal) must reach this.
-	// 1 = must push dead-on, 0.5 ~= within 60 deg, 0 = any push toward the wall.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ClampMin = "-1.0", ClampMax = "1.0"))
-	float ClimbEnterIntoWallDot = 0.5f;
-
-	// If true, only auto-grab while airborne (i.e. you jumped/fell at the wall); prevents grabbing while walking on the ground.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry")
-	bool bRequireAirborneToGrab = true;
-
-	// After leaving a climb, block contextual re-entry for this long so a jump-off isn't instantly cancelled by a re-grab.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Entry", meta = (ForceUnits = "s", ClampMin = "0.0"))
-	float ClimbReentryCooldownSeconds = 0.3f;
-
-	// --- Climb speed (distance-driven, synced to the climb anim) ---
-
-	// Monotonic 0->stride float curve authored on every climb clip (cumulative along-wall travel in cm; flat = hold/reach,
-	// steep = pull - bake it from the root-motion sibling with URogueClimbDistanceBaker). The body advances by that curve's
-	// change each tick, so its slope IS the surge and there is NO reference speed (the input magnitude is already in the
-	// anim playrate). A clip missing it moves at plain solver speed (push x ClimbMaxSpeed).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Speed")
-	FName ClimbDistanceCurveName = FName("ClimbDistance");
-
-	// A constant 1 curve on every MOVE clip and on nothing else (URogueClimbDistanceBaker stamps it). Its blended value = how
-	// much of the pose is move clips (the centre idle sample and the idle state carry none), so the component can undo that
-	// dilution: the clean move phase = ClimbPhase / this, and the body speed blends each clip's own advance (speed blending).
-	// Requires the idle clip(s) NOT to carry ClimbPhase. Missing = the legacy blended-distance read.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Speed")
-	FName ClimbMoveWeightCurveName = FName("ClimbMoveWeight");
-
-	// --- Blendspace input (RefreshClimbBlendInput -> GetClimbBlendInput) ---
-
-	// DIRECTION blend: how fast the clips turn to a new direction (deg/s, the shorter way). The input walks the edge of the
-	// square, so a turn crossfades neighbouring direction clips, 45 degrees apart, one after another: one neighbour takes
-	// 45 / this (120 -> 0.375 s). Also sizes the limbs' clip-switch window. 0 = instant.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|BlendInput", meta = (ForceUnits = "deg/s", ClampMin = "0.0"))
-	float ClimbDirectionBlendSpeed = 120.0f;
-
-	// IDLE blend: how fast the pose eases between idle (the blendspace centre) and moving - start, stop, re-press, and the dip
-	// through the centre on a stop-and-go (1/s, exponential: ~95% in 3 / this, 6 -> 0.5 s). 0 = instant.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|BlendInput", meta = (ClampMin = "0.0"))
-	float ClimbIdleBlendSpeed = 6.0f;
-
-	// STOP AND GO: a direction change bigger than this (deg) doesn't turn through the side clips - the pose eases to idle
-	// first (the idle blend), then out in the new direction - so a reversal reads as a stop, then a go.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|BlendInput", meta = (ForceUnits = "deg", ClampMin = "0.0", ClampMax = "180.0"))
-	float ClimbStopAndGoAngle = 135.0f;
-
-	// DIRECTION SETTLE: a change to another of the 8 climb directions (45 degrees each) only counts once it has been held this
-	// long; until then the last settled input is fed on (ResolveClimbMoveInput). Releasing two keys rarely happens on the same
-	// frame - up-right briefly reads as up alone - and that blip would switch the limbs' destination clip and be replayed by
-	// the strike commit. A press from idle and a release are immediate; only a real turn waits (the pose takes 45 /
-	// ClimbDirectionBlendSpeed per neighbour anyway). 0 = off.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|BlendInput", meta = (ForceUnits = "s", ClampMin = "0.0"))
-	float ClimbDirectionSettleSeconds = 0.08f;
-
-	// --- Strike commit (finish the pull on release) ---
-	// The climb clips are two-strike: each strike is a reach, then a pull. Author two markers per strike on every climb clip:
-	// a commit marker (the point of no return - e.g. once the reaching limbs have planted) and an end marker (the end of the
-	// pull: four limbs planted, torso over them). Releasing the stick after a strike's commit marker keeps the climb going
-	// to that strike's end marker, so it stops in an authored four-point hold close to idle; releasing before it stops as
-	// before (blend to idle + retreat). A clip without the markers never commits. Either SYNC markers or plain NOTIFIES of
-	// these names work; sync markers additionally keep the blendspace's samples phase-aligned on diagonal blends.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Strike")
-	bool bCommitClimbStrikes = true;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Strike", meta = (EditCondition = "bCommitClimbStrikes"))
-	FName ClimbStrikeCommitMarkerName = FName("StrikeCommit");
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Strike", meta = (EditCondition = "bCommitClimbStrikes"))
-	FName ClimbStrikeEndMarkerName = FName("StrikeEnd");
-
-	// --- Mantle (climb top-out) ---
-	// The lip-height BAND below is the single authority for BOTH the gameplay gate and the probe's reach: the lip march
-	// (FindMantleLip) runs from just under its min to its max, so detection and the height policy can't drift apart.
-
-	// The LIP's height up the wall (along the climb frame's up) from the feet must be within [min, max] to mantle - "the
-	// hands have reached the lip", the same reading on a wall and a slab. The lip is a sharp edge, or where a rounded top
-	// turns walkable (MantleMaxWalkableSlopeDegrees). Min rejects a lip already passed; max one still out of reach.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "cm"))
-	float MantleMinLedgeHeightFromFeet = 170.0f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "cm"))
-	float MantleMaxLedgeHeightFromFeet = 220.0f;
-
-	// The lip march's step up the wall (FindMantleLip): (max - min) / step + 2 traces a tick while climbing, plus two
-	// bisections. Smaller finds a thin lip more surely; the bisections set the precision either way.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "cm", ClampMin = "2.0"))
-	float MantleLipMarchStep = 10.0f;
-
-	// How far inland of the lip (horizontally) the landing is searched. The lip probes reach this plus the walking capsule
-	// radius into the wall.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "cm"))
-	float MantleForwardReach = 55.0f;
-
-	// How far below the lip to search for the landing surface (a top that falls away inland).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "cm"))
-	float MantleDownReach = 100.0f;
-	
-	// Backward offset of the MantleUp warp target (cyan sphere)
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "cm"))
-	float MantleEdgeBackward = 10.0f;
-	
-	// Up offset of the Mantle warp target (cyan sphere)
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "cm"))
-	float MantleEdgeUp = 10.0f;
-
-	// --- Precise lip scan (runs ONCE when the mantle commits, not per-frame) ---
-	// Perf<->precision: bisections after each column's lip march. Each halves the remaining error (MantleLipMarchStep / 2^n),
-	// at one extra trace per lateral sample. Lower = cheaper/coarser.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ClampMin = "1", ClampMax = "12"))
-	int32 MantleLipScanIterations = 6;
-
-	// Perf<->precision: lateral columns across the grab width; the lip is averaged over them (smooths a ragged/slanted
-	// lip and rejects a single stray hit). 1 = one centre column (cheapest). Each column = a lip march + Iterations traces.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ClampMin = "1", ClampMax = "9"))
-	int32 MantleLipLateralSamples = 3;
-
-	// Half-width of the lateral spread for the lip samples (ignored when MantleLipLateralSamples == 1).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float MantleLipScanHalfWidth = 20.0f;
-
-	// The steepest slope (from horizontal) that counts as WALKABLE - one threshold, shared on purpose: the mantle's landing
-	// and resting contact, the lip (where a rounded top turns walkable), and the climb's body rule (a frame this flat hands
-	// off to walking, IsClimbableLean). Code compares against its cosine, GetMantleWalkableDot().
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "89.0"))
-	float MantleMaxWalkableSlopeDegrees = 30.0f;
-
-	// Fit test: how high above the landing the capsule starts before sweeping straight down to find its rest. Must clear
-	// the walk surface's uphill slope rise within the capsule footprint (~CapR*tan(maxSlope)) so the sweep starts in free
-	// space; the sweep also travels this far below, so a too-small value can miss a low rest. Bigger = safer, slightly costlier.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float MantleFitSweepClearance = 40.0f;
-
-	// Min wall-up stick intent (X) required to trigger the mantle.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float MantleUpIntentThreshold = 0.6f;
-
-	// With a get-up clip (GetUpMontage), a top that meets the climb's face at less than this bend - the angle between the face and
-	// the top where the mantle would land - isn't mantled: the climb crawls over the crest, lies on the top and the held stick gets
-	// up (the get-up rule). Only a slab leaning back onto a gently sloped top bends this little (a rounded top, a dome, a giant's
-	// shoulder): a wall to a flat top is 90 deg, a 45 deg slab to a flat top 45.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|Mantle", meta = (ForceUnits = "deg", ClampMin = "0.0", ClampMax = "90.0"))
-	float MantleGetUpMaxBendDegrees = 30.0f;
-
-	// How fast the mantle eases its capsule from the climb's wall-tilted orientation back to world-vertical (interp
-	// speed; higher = snappier). Removes the orientation pop at the climb->mantle handoff on tilted walls. 0 = snap.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle", meta = (ClampMin = "0.0"))
-	float MantleUprightBlendSpeed = 8.0f;
-
-	// Gameplay event tag the mantle montage fires to START the upright blend (routed through the action system's
-	// GameplayEventReceivedDelegate). Leave UNSET to blend immediately at mantle entry (the pre-notify behavior); set it
-	// to the montage's "Send Gameplay Event" notify tag to hold the wall tilt until that authored point in the animation.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle")
-	FGameplayTag MantleUprightBlendEventTag;
-
-	// Authored ROOT-MOTION mantle montage. Author TWO Motion Warping (SkewWarp) windows: the "pull up" section
-	// targeting MantleUpWarpTargetName, then the "step over" section targeting MantleForwardWarpTargetName.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle")
-	TObjectPtr<UAnimMontage> MantleMontage;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle")
-	float MantleMontagePlayRate = 1.0f;
-
-	// Warp-target names on the montage's two Motion Warping windows. "Up" targets the lip/edge (drives straight up the
-	// wall face), "Forward" targets the landing on top (steps over) - the two-phase path avoids clipping the wall corner.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle")
-	FName MantleUpWarpTargetName = FName("MantleUp");
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Mantle")
-	FName MantleForwardWarpTargetName = FName("MantleForward");
-
-	// --- Get up (lying on walkable ground -> standing) ---
-	// Authored ROOT-MOTION get-up montage (DefaultSlot): face down at its first frame, lying along the root's forward (the head
-	// that way), standing at its end. Its Blend In is the crossfade from the climb pose; the climb's IK and weight shift fade over
-	// it. Unset = no lying: a climb frame that turns walkable ends the climb (hands off to walking), as before.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|GetUp")
-	TObjectPtr<UAnimMontage> GetUpMontage;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|GetUp")
-	float GetUpMontagePlayRate = 1.0f;
-
-	// The body lies on the ground once the surface it lies against slopes no more than this (degrees from level), for
-	// GetUpLieSettleSeconds; it stops lying once the slope passes MantleMaxWalkableSlopeDegrees. The gap keeps a moving skin
-	// hovering near the walkable limit from starting a get-up while you climb along it.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|GetUp", meta = (ForceUnits = "deg", ClampMin = "0.0", ClampMax = "89.0"))
-	float GetUpLieSlopeDegrees = 25.0f;
-
-	// How long the slope must stay within GetUpLieSlopeDegrees before the body counts as lying.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|GetUp", meta = (ForceUnits = "s", ClampMin = "0.0"))
-	float GetUpLieSettleSeconds = 0.2f;
-
-	// How fast the get-up straightens a slope out once the clip has stood the body up on it (interp speed; 0 = it stands
-	// perpendicular to the ground and walking stands it upright at the end).
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|GetUp", meta = (ClampMin = "0.0"))
-	float GetUpUprightBlendSpeed = 8.0f;
-
-	// The bone the get-up's start pose is placed by: the montage's first frame puts it where the body's is.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|GetUp")
-	FName GetUpPelvisBoneName = FName("pelvis");
-
-	// With the pelvis, which way the clip's first frame lies along its floor (pelvis -> head): turned onto the way the body's head points.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|GetUp")
-	FName GetUpHeadBoneName = FName("head");
-
-	// How fast the clip's floor turns to the surface under its root while the body hasn't stood up yet (interp speed; 0 = it keeps
-	// the floor it started on and only its height follows the surface). It starts from the ground under the pelvis; the root can be
-	// a metre away, where a curved surface faces another way.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|GetUp", meta = (ClampMin = "0.0"))
-	float GetUpSurfaceTurnSpeed = 10.0f;
-
-	// --- Mantle down (climb down from an edge) ---
-	// Stage 1 arming gate: a capsule in the lower front of the character. When it is collision-free the ground has
-	// ended ahead (an edge / drop), which arms the (heavier) face validation below. Placed forward of the feet so you
-	// must actually be at the edge.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown", meta = (ForceUnits = "cm"))
-	float MantleDownGateRadius = 20.0f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown", meta = (ForceUnits = "cm"))
-	float MantleDownGateHalfHeight = 30.0f;
-
-	// Forward offset (from the feet) of the arming-gate capsule centre.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown", meta = (ForceUnits = "cm"))
-	float MantleDownGateForwardOffset = 45.0f;
-
-	// Downward offset (below the feet) of the arming-gate capsule centre, so it probes for a floor just ahead.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown", meta = (ForceUnits = "cm"))
-	float MantleDownGateDownOffset = 10.0f;
-
-	// Stage 2: how far forward of the feet (plus capsule radius) to place the BACKWARD-ray origins - out over the drop,
-	// beyond the lip, so a ray fired back toward the wall strikes the near face.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown", meta = (ForceUnits = "cm"))
-	float MantleDownFaceSearchForward = 40.0f;
-
-	// Number of vertical backward-ray samples down the face (topmost hit ~= the lip; needs >= 2 to span a real face).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown", meta = (ClampMin = "2"))
-	int32 MantleDownFaceProbeCount = 6;
-
-	// Depth below the feet at which the FIRST (topmost) backward ray sits - just under the top surface so it reads the
-	// face, not the top lip.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown", meta = (ForceUnits = "cm"))
-	float MantleDownFaceProbeTopInset = 15.0f;
-
-	// How far below the feet the backward-ray band extends (the deepest sample). Also bounds the face-height search.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown", meta = (ForceUnits = "cm"))
-	float MantleDownMaxDepth = 140.0f;
-
-	// Minimum near-vertical face below the lip (measured along the wall's up-slope) for there to be something to hang on;
-	// rejects a mere step-down. No maximum: any tall wall is fine to climb down onto.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown", meta = (ForceUnits = "cm"))
-	float MantleDownMinFaceHeight = 60.0f;
-
-	// How far below the lip (along the wall) the hang capsule centre rests - roughly where the hands grab the lip and
-	// the body dangles. Sets the "down" warp target.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown", meta = (ForceUnits = "cm"))
-	float MantleDownHangDrop = 60.0f;
-
-	// How far above the lip (ALONG THE WALL) the clearance corridor's TOP extends. The corridor is one capsule lying
-	// parallel to the wall from the hang feet up past the lip to here - it tests the whole swing-over-and-hang volume at
-	// once. Keep this modest: on a steep back-tilt the top leans back over the standing area with the wall.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown", meta = (ForceUnits = "cm"))
-	float MantleDownSwingClearanceUp = 30.0f;
-
-	// Max HORIZONTAL angle between the character's facing and the face outward normal to allow the drop (both flattened
-	// before the compare, so the window is the same at any wall tilt). Motion warping snaps the remainder; ~25deg lets
-	// you approach the edge loosely without lining up dead-on.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown", meta = (ForceUnits = "degrees"))
-	float MantleDownFacingToleranceDegrees = 25.0f;
-
-	// Backward nudge (toward the top, away from the drop) of the lip/edge warp target so the feet land just inside the
-	// edge for the "forward" phase rather than out over it.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown", meta = (ForceUnits = "cm"))
-	float MantleDownEdgeBackward = 10.0f;
-
-	// Authored ROOT-MOTION mantle-down montage (stand at the edge -> grab lip -> swing down to a hang facing the wall).
-	// Author TWO Motion Warping (SkewWarp) windows: the "forward" section targeting MantleDownForwardWarpTargetName
-	// (over the lip), then the "down" section targeting MantleDownDownWarpTargetName (onto the face). Enable rotation
-	// warp on the down window so the ~180deg turn + the approach-angle snap resolve onto the wall.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown")
-	TObjectPtr<UAnimMontage> MantleDownMontage;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown")
-	float MantleDownMontagePlayRate = 1.0f;
-
-	// Warp-target names on the montage's two Motion Warping windows. "Forward" targets the lip pivot (over the edge),
-	// "Down" targets the hang on the face (the climb hand-off pose) - the two-phase path traces the corner.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown")
-	FName MantleDownForwardWarpTargetName = FName("MantleDownForward");
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown")
-	FName MantleDownDownWarpTargetName = FName("MantleDownDown");
-
-	// How fast the mantle-down eases its capsule from upright into the climb's wall lean (interp speed; higher = snappier;
-	// 0 = snap). The event (below) gates WHEN this starts.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown", meta = (ClampMin = "0.0"))
-	float MantleDownTiltBlendSpeed = 8.0f;
-
-	// Gameplay event tag the mantle-down montage fires to START the tilt blend into the wall lean (routed through the
-	// action system). Leave UNSET to blend immediately at entry; set it to hold upright until that authored frame.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|MantleDown")
-	FGameplayTag MantleDownTiltBlendEventTag;
-
-	// --- The rolling ball (RogueClimbRollingBall.h) ---
-	// A ball the size of the climb capsule (its radius = GetClimbCapsuleSize's) rolled along the hand row's height to each side
-	// with sphere sweeps: it follows the outer surface of whatever is there, bridges what it can't fit into and nestles in
-	// creases - the body's view of the wall. The corner probe reads it (ReadCornerFromBall). ADAPTIVE STEPS: the long step on a
-	// smooth stretch (cm of the ball centre's path; capped at 0.9 x the radius so the ball pivots round an edge instead of losing
-	// it), the short step right after one that turned ClimbBallSmoothDegrees or more, doubling back up while smooth.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|RollingBall", meta = (ForceUnits = "cm", ClampMin = "1.0"))
-	float ClimbBallStep = 20.0f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|RollingBall", meta = (ForceUnits = "cm", ClampMin = "1.0"))
-	float ClimbBallMinStep = 8.0f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|RollingBall", meta = (ForceUnits = "degrees", ClampMin = "0.1", ClampMax = "90.0"))
-	float ClimbBallSmoothDegrees = 8.0f;
-
-	// --- Corner turns (probe) ---
-	// The ROLLING BALL draws the line between a climb and a corner (ReadCornerFromBall): each side's ball is read from the body
-	// outward, and the first stretch that turns at least the min turn within CornerBodyWindow is the event. It's a STEP (no turn -
-	// climbing over it is the stride's job) if the surface turns back before it's CornerLandingDepth off your face, or if the new face is
-	// back within half the bend of the face the body is on (a step whose first half is behind the ball, or under the min turn);
-	// otherwise a corner - inner
-	// where the ball turned concave (it ran into the new face), outer where it pivoted round an edge. The faces are where the
-	// ball rests just before and just past the bend, so the turn and the corner line are measured at the crease (on a curved
-	// face the body's frame has turned away from it), and clutter in a crease narrower than the ball is bridged. A gentle curve
-	// (turning less than the min within the window) is climbed.
-
-	// (No height knob: the ball rolls at the surface map's HAND row - the same single authority as the climb itself. A valid
-	// climb only needs the hand row, so the turn does too; lower probes would wrongly reject a corner while hanging, where the
-	// faces only exist up at the hands.)
-
-	// INNER arming: the inner corner must lie within (capsule radius + this) of the body, along the surface.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float CornerInnerArmDistance = 20.0f;
-
-	// BLOCKED -> TURN: when the stride check blocks a stride toward this side (the next hold lies past an edge, the capsule
-	// would hit a side wall), the corner probe on that side reads the ball for a corner up to this far (cm along the surface),
-	// past the arms - however far the stride check stopped the climb from it. The climb stops a stride short of a corner, beyond
-	// the arm distances, so without it a turnable corner was never offered. A side with nothing to turn onto (a thin wall, a
-	// narrow gap) still finds no valid corner and stays blocked. The farther, the more the corner clip's warp stretches its
-	// path. 0 = off.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float CornerBlockedMaxReach = 120.0f;
-
-	// OUTER arming: the outer edge must lie within this of the body, along the surface.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float CornerOuterArmDistance = 30.0f;
-
-	// Accepted turn angle (between the two face normals); the clips are authored for ~90 and the warp absorbs the rest of this
-	// window. The effective min is the lower of this and (ClimbSurfaceMapMaxTurnPerCell - CornerTurnMapMargin): any crease the
-	// map won't march across (the climb can't stride over it) must be a turn the corner can take - no dead band
-	// (GetCornerMinTurnDegrees).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
-	float CornerMinTurnDegrees = 60.0f;
-
-	// THE MARGIN under the map's turn limit: the corner accepts turns down to (ClimbSurfaceMapMaxTurnPerCell - this). The map
-	// and the ball read a crease in different places - the map's step from a cell just before it to a hit right at it, the ball
-	// from its last rest before it to its first past it - and on convex faces the normals turn away from the crease, so the ball
-	// reads a few degrees lower. Without a margin a crease just over the map's limit stopped the map and read just under it as a
-	// corner: neither climbed nor turned (two overlapping 3 m cylinders).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "45.0"))
-	float CornerTurnMapMargin = 10.0f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
-	float CornerMaxTurnDegrees = 120.0f;
-
-	// A BODY WIDTH along the ball's path (cm): a corner turns at least the min turn within this - a gentler curve is climbed.
-	// Wider = rounder corners count as corners.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "10.0"))
-	float CornerBodyWindow = 50.0f;
-
-	// THE ROOM A TURN NEEDS TO LAND (cm off the face you're on): the corner clips land the End pose about this far out along
-	// the new face (an inner 90 deg turn needs ~75 cm: CornerInnerEndOffset + the capsule radius + a margin). Past a bend the
-	// ball follows the new face until its contacts are this far off your face's plane - rolling past the corner if it must -
-	// and if the surface turns back by more than half the bend before that (a pivot round the far edge counts in full: the
-	// contacts stay on that edge while the ball turns), it's a STEP, not a corner: a block or a ledge sticking out less than
-	// this, or a recess shallower than this - nothing a turn could land on, so no turn is offered (it would stop at Mid with
-	// nowhere to go). Up to ClimbStepOverMaxDepth the stride climbs over it; deeper is the known dead band - blocked (verdict
-	// 14). A ball that stops short of this offers no turn (it can't tell a corner from a step: 13). Measured straight off
-	// your face, not along the surface, so a bevel counts by how far it sticks out.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float CornerLandingDepth = 75.0f;
-
-	// THE DEEPEST STEP CLIMBED OVER (cm off the face you're on): a block, ledge or recess no deeper than this is climbed over
-	// in stride. Between this and CornerLandingDepth a step is too deep to climb over and too shallow to turn round: blocked
-	// (the dead band, verdict 14). The stride's (Option 2) limit; the corner probe only reports which side of it a step is.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Steps", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float ClimbStepOverMaxDepth = 25.0f;
-
-	// HOW EARLY THE BODY MOVES OUT FOR A STEP (cm along the surface): a step sticking out of the wall pushes the body out by as
-	// much as it rises past the standoff's gap (GetClimbBodyStandoff) once under the capsule, and already as it nears - a
-	// ClimbStepOverMaxDepth step starts counting this far from the capsule's outline, less with distance (a shallower one,
-	// closer). Longer = an earlier, gentler move out; the move itself is capped at ClimbIntoWallSpeed. 0 = only once it's under
-	// the capsule.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Steps", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float ClimbStepClearanceLead = 30.0f;
-
-
-	// How far along the NEW face, away from the corner line, the End pose sits (capsule centre). Tune per type until the
-	// clip's own root travel lands close to it (the warp should correct, not create, the motion). Inner must exceed the
-	// capsule radius or the End capsule overlaps the old face.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float CornerInnerEndOffset = 50.0f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Corner", meta = (ForceUnits = "cm", ClampMin = "0.0"))
-	float CornerOuterEndOffset = 50.0f;
-
-	// --- Corner turns (the input-driven traversal) ---
-	// The stick drives the clip's playhead; the capsule follows the clip's root path warped onto the probe's Mid/End.
-	// Clip requirements: a ROOT-MOTION sequence (verify the retargeter's dotted root line AND that the root yaws ~90deg),
-	// "Force Root Lock" ON (the AnimBP plays it in a Sequence Evaluator, where only that flag keeps the mesh on the capsule),
-	// and a named notify (CornerTurnRestNotifyName) on the 4-limb corner rest frame.
-
-	// Clip per corner type x side. "Left/Right" = the side the corner is on, i.e. the stick direction that enters it.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CornerTurn")
-	TObjectPtr<UAnimSequence> CornerInnerLeftAnimation;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CornerTurn")
-	TObjectPtr<UAnimSequence> CornerInnerRightAnimation;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CornerTurn")
-	TObjectPtr<UAnimSequence> CornerOuterLeftAnimation;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CornerTurn")
-	TObjectPtr<UAnimSequence> CornerOuterRightAnimation;
-
-	// Name of the notify marking the corner rest frame (between the two strikes) on each corner clip. Its time is the
-	// hold pose AND the boundary between the two warps (strike 1 ends on the probe's Mid). Missing -> mid-clip + warning.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CornerTurn")
-	FName CornerTurnRestNotifyName = FName("CornerRest");
-
-	// Sideways stick (raw Y) needed to commit a turn; it must also dominate the up/down axis.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CornerTurn", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float CornerTurnIntentThreshold = 0.5f;
-
-	// Below this sideways push the stick counts as released and the playhead settles.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CornerTurn", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float CornerTurnInputDeadzone = 0.15f;
-
-	// Playhead rate at full push (1 = the clip's authored speed). Partial push scales it, like the climb playrate.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CornerTurn", meta = (ClampMin = "0.0"))
-	float CornerTurnPlayRate = 1.0f;
-
-	// Playhead rate while settling to a rest after release.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CornerTurn", meta = (ClampMin = "0.0"))
-	float CornerTurnSettlePlayRate = 1.0f;
-
-	// Per strike, the fraction of the strike after which a release settles FORWARD (finishes the strike); before it, the
-	// playhead settles back to the strike's start. Put it just after the hand grabs. 0 = always finish once started.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CornerTurn", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float CornerTurnStrike1CommitFraction = 0.4f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CornerTurn", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float CornerTurnStrike2CommitFraction = 0.4f;
-
-	// Pushing the stick the other way scrubs the clip backward (back toward the start / the corner rest). Off = an
-	// opposite push just counts as a release (settle), for clips that look wrong reversed.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|CornerTurn")
-	bool bCornerTurnAllowReverse = true;
-
-	// Letting go of a moving skin into the air (a drop, a jump off) keeps the skin's velocity at the body, so a climber flung off
-	// a swinging arm flies with it. Off = the air starts from the climb's own velocity only, as off a static wall.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface")
-	bool bClimbLetGoKeepsSkinVelocity = true;
-
-	// How far each way along its normal a point is looked for on the skin to anchor it (cm): the climb frame's point (a blend of
-	// the surface round the body: off the skin by a little on a curve), and a limb's hold (on the skin, the contact sweep's point).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface", meta = (ClampMin = "1.0", ForceUnits = "cm"))
-	float ClimbBodyAnchorReach = 40.0f;
-
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface", meta = (ClampMin = "1.0", ForceUnits = "cm"))
-	float ClimbLimbAnchorReach = 15.0f;
-
-	// How fast the climber's up turns back toward gravity's while the stick moves the body (deg/s). The strides re-grip as it turns.
-	// 0 = it never settles: the climber keeps whatever roll the skin gave it.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface", meta = (ForceUnits = "deg/s", ClampMin = "0.0"))
-	float ClimbUpSettleSpeed = 60.0f;
-
-	// The corner turn and the mantle up start only with the climber rolled no more than this from gravity's up (IsClimbUpUpright).
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
-	float ClimbUpTraversalMaxRollDegrees = 20.0f;
-
-	// THE MOVER'S FRAME: on a rigid mover spinning about the climb frame's normal faster than ClimbUpSettleSpeed (the settle couldn't
-	// turn the climber back) for this long, the climber rides the spin as its world - the settle and the turn in place work toward the
-	// mover's own up, carried with it - and back below that speed for as long, toward gravity's again (eased in at the settle speed).
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|Moving Surface", meta = (ForceUnits = "s", ClampMin = "0.0"))
-	float ClimbUpMoverFrameTime = 0.5f;
-
-	// THE TELEPORT GUARD (AdvanceRideAnchor): a ridden point that moves faster than this, or turns faster than RideMaxTurnSpeed, over
-	// a tick has jumped (teleported, snapped), not moved: its anchor is dropped. Above any real ride - a 5 m fan blade at 180 deg/s
-	// moves its tip about 16 m/s.
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|Moving Surface", meta = (ForceUnits = "cm/s", ClampMin = "0.0"))
-	float RideMaxSpeed = 3000.0f;
-
-	UPROPERTY(EditAnywhere, Category = "Mover|Climbing|Moving Surface", meta = (ForceUnits = "deg/s", ClampMin = "0.0"))
-	float RideMaxTurnSpeed = 720.0f;
-
-	// On move input, turn in place until the remaining roll can settle during movement.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place")
-	bool bClimbTurnInPlace = true;
-
-	// Maximum roll from the current reference up that can start a climb move.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
-	float ClimbMoveMaxRollDegrees = 45.0f;
-
-	// The largest hand-then-foot step. Re-measure after each step in case the surface is rolling.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "degrees", ClampMin = "1.0", ClampMax = "90.0"))
-	float ClimbTurnInPlaceMaxStepDegrees = 60.0f;
-
-	// How much of a step the spine takes as a bend while the hands re-grip (published with ClimbChestRotation). The capsule turns
-	// whatever is past it with the hands; the rest with the feet, while the spine unbends.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "90.0"))
-	float ClimbTurnInPlaceMaxBendDegrees = 25.0f;
-
-	// The fastest the body turns, chest and capsule alike (deg/s): its turn follows the limbs' swings, but no faster than this.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ForceUnits = "deg/s", ClampMin = "1.0"))
-	float ClimbTurnInPlaceMaxTurnSpeed = 240.0f;
-
-	// Scales arcs, weight-shift leads and gaps in a turn. Ordinary idle retreats keep their timing.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place", meta = (ClampMin = "0.1"))
-	float ClimbTurnInPlacePlayRate = 4.0f;
-
-	// The bone the body turns about (the hips). Missing: the capsule's centre.
-	UPROPERTY(EditDefaultsOnly, Category = "Mover|Climbing|Moving Surface|Turn In Place")
-	FName ClimbTurnInPlacePivotBone = TEXT("pelvis");
+	UPROPERTY(Transient)
+	TObjectPtr<URogueClimbProfile> ClimbProfileOverride;
 
 	FCollisionQueryParams ClimbQueryParams;
 
@@ -2840,6 +1530,7 @@ protected:
 	struct FHangStep
 	{
 		FClimbHangSettings Settings;
+		FClimbBodySwingSettings BodySwing;
 		EHangPhase Phase = EHangPhase::Idle;
 		double StartedMs = 0.0;
 		float Progress = 0.f;

@@ -73,7 +73,7 @@ flowchart LR
 ```
 
 ### IK follow
-- `LimbIKFollowSpeed` (1/s, default 15, `Mover|Climbing|LimbIK|Follow`) drives **both** the target given to the rig and the weight.
+- `LimbIKFollowSpeed` (1/s, default 15, `Procedural Animation → Limb IK`) drives **both** the target given to the rig and the weight.
 - **Exponential** (`VInterpTo` / `FInterpTo`): each tick closes speed × dt of the gap. That's ~63% after 1/speed and ~95% after 3/speed (0.2 s at 15). 0 = raw.
 - **Frames:** a held pin is followed **in world** (it doesn't move). An approaching one is followed **in the body's frame**, so the body's own travel adds no lag.
 - A limb **not shown last tick** (weight 0) starts **at** its target. A [re-grip swing](idle-retreat.md) on such a limb starts from its **animated contact** (the socket), not from its last shown target, which is a frozen grip from an earlier climb (or nothing).

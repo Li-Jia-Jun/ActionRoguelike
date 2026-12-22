@@ -1,0 +1,74 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "RogueClimbMovingSurfaceSettings.generated.h"
+
+USTRUCT(BlueprintType)
+struct ACTIONROGUELIKE_API FClimbAnchoringSettings
+{
+	GENERATED_BODY()
+
+	// Letting go of a moving skin into the air (a drop, a jump off) keeps the skin's velocity at the body, so a climber flung off
+	// a swinging arm flies with it. Off = the air starts from the climb's own velocity only, as off a static wall.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anchoring")
+	bool bClimbLetGoKeepsSkinVelocity = true;
+
+	// How far each way along its normal a point is looked for on the skin to anchor it (cm): the climb frame's point (a blend of
+	// the surface round the body: off the skin by a little on a curve), and a limb's hold (on the skin, the contact sweep's point).
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anchoring", meta = (ClampMin = "1.0", ForceUnits = "cm"))
+	float ClimbBodyAnchorReach = 40.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anchoring", meta = (ClampMin = "1.0", ForceUnits = "cm"))
+	float ClimbLimbAnchorReach = 15.0f;
+
+	// THE TELEPORT GUARD (AdvanceRideAnchor): a ridden point that moves faster than this, or turns faster than RideMaxTurnSpeed, over
+	// a tick has jumped (teleported, snapped), not moved: its anchor is dropped. Above any real ride - a 5 m fan blade at 180 deg/s
+	// moves its tip about 16 m/s.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anchoring", meta = (ForceUnits = "cm/s", ClampMin = "0.0"))
+	float RideMaxSpeed = 3000.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anchoring", meta = (ForceUnits = "deg/s", ClampMin = "0.0"))
+	float RideMaxTurnSpeed = 720.0f;
+};
+
+USTRUCT(BlueprintType)
+struct ACTIONROGUELIKE_API FClimbOrientationSettings
+{
+	GENERATED_BODY()
+
+	// How fast the climber's up turns back toward gravity's while the stick moves the body (deg/s). The strides re-grip as it turns.
+	// 0 = it never settles: the climber keeps whatever roll the skin gave it.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Orientation", meta = (ForceUnits = "deg/s", ClampMin = "0.0"))
+	float ClimbUpSettleSpeed = 60.0f;
+
+	// The corner turn and the mantle up start only with the climber rolled no more than this from gravity's up (IsClimbUpUpright).
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Orientation", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "180.0"))
+	float ClimbUpTraversalMaxRollDegrees = 20.0f;
+};
+
+USTRUCT(BlueprintType)
+struct ACTIONROGUELIKE_API FClimbRigidMoverSettings
+{
+	GENERATED_BODY()
+
+	// THE MOVER'S FRAME: on a rigid mover spinning about the climb frame's normal faster than ClimbUpSettleSpeed (the settle couldn't
+	// turn the climber back) for this long, the climber rides the spin as its world - the settle and the turn in place work toward the
+	// mover's own up, carried with it - and back below that speed for as long, toward gravity's again (eased in at the settle speed).
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Rigid Mover", meta = (ForceUnits = "s", ClampMin = "0.0"))
+	float ClimbUpMoverFrameTime = 0.5f;
+};
+
+USTRUCT(BlueprintType)
+struct ACTIONROGUELIKE_API FClimbAnimatedMeshSettings
+{
+	GENERATED_BODY()
+
+	// Rebuild the resting surface map when the skin at a planted hand or foot has
+	// moved this far relative to the body anchor.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animated Mesh", meta = (ForceUnits = "cm", ClampMin = "0"))
+	float MaxHoldDrift = 2.f;
+
+	// Rebuild when a planted contact on the animated mesh rotates this far relative to the body.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animated Mesh", meta = (ForceUnits = "deg", ClampMin = "0", ClampMax = "180"))
+	float MaxHoldTurnDegrees = 3.f;
+};

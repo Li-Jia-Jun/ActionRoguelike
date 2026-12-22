@@ -36,27 +36,5 @@ protected:
 	// Writes the post-move location/orientation/velocity back into the output sync state.
 	void CaptureFinalState(USceneComponent* UpdatedComponent, const FMovementRecord& Record, const FMoverDefaultSyncState& StartSyncState, const FVector& AngularVelocityDegrees, FMoverDefaultSyncState& OutputSyncState) const;
 
-	// --- Climb tuning ---
-
-	// Safety CAP on the along-wall speed. The climb speed itself comes from the anim (the ClimbDistance curve advanced by the
-	// playrate - the body follows the anim), so this only catches a spiking blended curve. Keep it above (peak pull speed x max
-	// playrate), or it clips real pulls and the planted limbs skate. Also the solver's max speed (only its direction is used
-	// while the curve drives) and the plain speed of any clip missing ClimbDistance.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Climb", meta = (ForceUnits = "cm/s"))
-	float ClimbMaxSpeed = 150.0f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Climb", meta = (ForceUnits = "cm/s^2"))
-	float ClimbAcceleration = 512.0f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Climb", meta = (ForceUnits = "cm/s^2"))
-	float ClimbDeceleration = 1024.0f;
-
-	// Max speed of the wall-contact correction (the clamp on the standoff controller). The capsule is pulled toward the
-	// wall when farther than the climb's standoff (the mover component's ClimbWallStandoff, GetClimbStandoff) and eased to a
-	// stop as it arrives (and nudged back out if it has sunk past it) - NOT a constant press, so it can't bulldoze the body
-	// into the wall on a hang.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Climb", meta = (ForceUnits = "cm/s"))
-	float ClimbIntoWallSpeed = 40.0f;
-
 	TObjectPtr<const UCommonLegacyMovementSettings> CommonLegacySettings;
 };

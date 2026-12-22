@@ -64,6 +64,7 @@ namespace RogueClimbTurnInPlace
 
 void URogueCharacterMoverComponent::RefreshClimbLimbSequencer(const FTransform& MeshXform, const FVector& WallNormal, const FVector& PlanePoint)
 {
+	const auto& BracedClimbingSettings = Profile().BracedClimbing;
 	// Staged idle retreat: the move->idle edge releases nothing - gripping limbs HOLD their move grips (a quick resume is
 	// seamless), while a limb caught mid-swing is already unpinned, so it approaches its idle grip at once. Once idle is
 	// COMMITTED (IdleRetreatDelaySeconds with no move input), the still-gripping limbs retreat to the authored idle pose
@@ -71,12 +72,12 @@ void URogueCharacterMoverComponent::RefreshClimbLimbSequencer(const FTransform& 
 	// this tick re-locks at its idle grip in the same tick. Needs the idle clip (it holds the grips).
 	// Not in a FULL HANG (with the dead hang on): there the hands hold where they are and the body sinks from them - the
 	// dead hang is that stance's own "retreat". Any plan in progress is dropped (limbs it already released keep landing).
-	if (bDeadHang && IsLowerBodyHanging())
+	if (Profile().DeadHang.bDeadHang && IsLowerBodyHanging())
 	{
 		ResetIdleRetreat();
 		return;
 	}
-	if (!ClimbIdleClip)
+	if (!BracedClimbingSettings.ClimbIdleClip)
 	{
 		return;
 	}
@@ -112,14 +113,14 @@ void URogueCharacterMoverComponent::RefreshClimbLimbSequencer(const FTransform& 
 		return;
 	}
 
-	const bool bCommitted = LastPreSimTimeMs - IdleRetreatArmSimTimeMs >= IdleRetreatDelaySeconds * 1000.0;
+	const bool bCommitted = LastPreSimTimeMs - IdleRetreatArmSimTimeMs >= Profile().IdleRetreat.IdleRetreatDelaySeconds * 1000.0;
 	if (bCommitted && !RetreatPlan.IsValidIndex(RetreatStepIndex))
 	{
 		const uint8 Dragged = GetLimbsLeashedAtRest();
 		if (!bIdleRetreatPlanned || Dragged != 0)
 		{
 			RogueClimbTurnInPlace::LogDraggedJoinQueue(Dragged, TEXT("at rest"));
-			BuildIdleRetreatPlan(ClimbIdleClip.Get(), MeshXform, WallNormal, PlanePoint, Dragged);
+			BuildIdleRetreatPlan(BracedClimbingSettings.ClimbIdleClip.Get(), MeshXform, WallNormal, PlanePoint, Dragged);
 			bIdleRetreatPlanned = true;
 			ClearLimbLeashDragged();
 		}
@@ -135,13 +136,13 @@ void URogueCharacterMoverComponent::RefreshCornerRestSequencer()
 	// that can't take the turn yet) the clip can't swing a limb, so the sequencer owns them by the climb's own rule: once the rest
 	// is committed, a plan for every held limb off its rest hold, then again once it ends if the leash dragged one meanwhile. Not
 	// in a full hang (with the dead hang on), as at idle.
-	if (!IsCornerTurnHolding() || (bDeadHang && IsLowerBodyHanging()))
+	if (!IsCornerTurnHolding() || (Profile().DeadHang.bDeadHang && IsLowerBodyHanging()))
 	{
 		ResetIdleRetreat();
 		return;
 	}
 
-	const bool bCommitted = LastPreSimTimeMs - IdleRetreatArmSimTimeMs >= IdleRetreatDelaySeconds * 1000.0;
+	const bool bCommitted = LastPreSimTimeMs - IdleRetreatArmSimTimeMs >= Profile().IdleRetreat.IdleRetreatDelaySeconds * 1000.0;
 	if (bCommitted && !RetreatPlan.IsValidIndex(RetreatStepIndex))
 	{
 		const uint8 Dragged = GetLimbsLeashedAtRest();
@@ -206,6 +207,8 @@ void URogueCharacterMoverComponent::ResetIdleRetreat()
 void URogueCharacterMoverComponent::BuildIdleRetreatPlan(const UAnimSequence* IdleClip, const FTransform& MeshXform,
 	const FVector& WallNormal, const FVector& PlanePoint, uint8 DraggedLimbs)
 {
+	const auto& FootIKSettings = Profile().FootIK;
+	const auto& HandIKSettings = Profile().HandIK;
 	RetreatPlan.Reset();
 	RetreatStepIndex = INDEX_NONE;
 	bRetreatLeadReleased = false;
@@ -241,11 +244,11 @@ void URogueCharacterMoverComponent::BuildIdleRetreatPlan(const UAnimSequence* Id
 
 		const bool bFoot = Limb == RogueClimbLimb::LeftFoot || Limb == RogueClimbLimb::RightFoot;
 		const FClimbHandGrip IdleGrip = ResolvePlantTarget(*Plant, Limb, MeshXform, WallNormal, PlanePoint,
-			bFoot ? FootProbeRadius : HandProbeRadius, bFoot ? FootProbeReach : HandProbeReach, bFoot ? FootProbeBackoff : HandProbeBackoff);
+			bFoot ? FootIKSettings.FootProbeRadius : HandIKSettings.HandProbeRadius, bFoot ? FootIKSettings.FootProbeReach : HandIKSettings.HandProbeReach, bFoot ? FootIKSettings.FootProbeBackoff : HandIKSettings.HandProbeBackoff);
 		IdleGripLocation[Limb] = IdleGrip.Location;
 
 		const float Distance = FVector::Dist(Pin.Location, IdleGrip.Location);
-		if (Distance > LimbRegripMinDistance || (DraggedLimbs & (1 << Limb)))
+		if (Distance > Profile().LimbIK.LimbRegripMinDistance || (DraggedLimbs & (1 << Limb)))
 		{
 			Displacement[Limb] = FMath::Max(Distance, KINDA_SMALL_NUMBER);
 		}
@@ -283,7 +286,7 @@ void URogueCharacterMoverComponent::BuildCornerRestRetreatPlan(uint8 DraggedLimb
 			}
 			Home[Limb] = Hold.Location;
 			const float Distance = FVector::Dist(Pin.Location, Hold.Location);
-			if (Distance > LimbRegripMinDistance || (DraggedLimbs & (1 << Limb)))
+			if (Distance > Profile().LimbIK.LimbRegripMinDistance || (DraggedLimbs & (1 << Limb)))
 			{
 				Displacement[Limb] = FMath::Max(Distance, KINDA_SMALL_NUMBER);
 			}
@@ -314,7 +317,7 @@ void URogueCharacterMoverComponent::BuildRetreatPlanSteps(const float (&Displace
 		if (Displacement[Hand] > 0.0f && Displacement[Foot] > 0.0f)
 		{
 			// Lead = the hand (default) or the more-displaced limb; either way the follower trails by only IdleRetreatPairStagger.
-			const bool bHandLeads = bIdleRetreatPairHandLeads || Displacement[Hand] >= Displacement[Foot];
+			const bool bHandLeads = Profile().IdleRetreat.bIdleRetreatPairHandLeads || Displacement[Hand] >= Displacement[Foot];
 			FClimbRetreatStep& Step = RetreatPlan.AddDefaulted_GetRef();
 			Step.Lead = bHandLeads ? Hand : Foot;
 			Step.Follow = bHandLeads ? Foot : Hand;
@@ -373,6 +376,8 @@ void URogueCharacterMoverComponent::BuildRetreatPlanSteps(const float (&Displace
 
 void URogueCharacterMoverComponent::AdvanceIdleRetreat()
 {
+	const auto& WeightShiftSettings = Profile().WeightShift;
+	const auto& IdleRetreatSettings = Profile().IdleRetreat;
 	if (!RetreatPlan.IsValidIndex(RetreatStepIndex))
 	{
 		return;
@@ -390,8 +395,8 @@ void URogueCharacterMoverComponent::AdvanceIdleRetreat()
 	// others) and only lift WeightShiftLead later. 0, or the shift off, = lift at once - as at a corner turn's rest, where the
 	// shift doesn't run (the body straddles two faces: no one wall to shift along).
 	// A foot that started hanging after the plan was built has nothing to swing to: it counts as released and arrived.
-	const float Rate = ClimbTurnInPlace.bActive ? ClimbTurnInPlacePlayRate : 1.0f;
-	const double LiftDelay = (bIdleWeightShift && IsClimbing()) ? WeightShiftLead / Rate : 0.0;
+	const float Rate = ClimbTurnInPlace.bActive ? Profile().TurnInPlace.ClimbTurnInPlacePlayRate : 1.0f;
+	const double LiftDelay = (WeightShiftSettings.bIdleWeightShift && IsClimbing()) ? WeightShiftSettings.WeightShiftLead / Rate : 0.0;
 	if (!bRetreatLeadReleased && Elapsed >= LiftDelay)
 	{
 		if (!IsFootHanging(Step.Lead))
@@ -401,7 +406,7 @@ void URogueCharacterMoverComponent::AdvanceIdleRetreat()
 		bRetreatLeadReleased = true;
 	}
 	const bool bPair = Step.Follow != INDEX_NONE;
-	if (bPair && !bRetreatFollowReleased && Elapsed >= LiftDelay + IdleRetreatPairStagger)
+	if (bPair && !bRetreatFollowReleased && Elapsed >= LiftDelay + IdleRetreatSettings.IdleRetreatPairStagger)
 	{
 		if (!IsFootHanging(Step.Follow))
 		{
@@ -413,10 +418,10 @@ void URogueCharacterMoverComponent::AdvanceIdleRetreat()
 	// The step is done once all its limbs are released AND have arrived (or it timed out); the next starts after the gap.
 	const bool bAllReleased = bRetreatLeadReleased && (!bPair || bRetreatFollowReleased);
 	const bool bArrived = !GetLimbPin(Step.Lead).bRegripSwing && (!bPair || !GetLimbPin(Step.Follow).bRegripSwing);
-	if (bAllReleased && (bArrived || Elapsed >= LiftDelay + IdleRetreatStepTimeout))
+	if (bAllReleased && (bArrived || Elapsed >= LiftDelay + IdleRetreatSettings.IdleRetreatStepTimeout))
 	{
 		++RetreatStepIndex;
-		RetreatStepStartMs = LastPreSimTimeMs + (IdleRetreatStepGap / Rate) * 1000.0;
+		RetreatStepStartMs = LastPreSimTimeMs + (IdleRetreatSettings.IdleRetreatStepGap / Rate) * 1000.0;
 		bRetreatLeadReleased = false;
 		bRetreatFollowReleased = false;
 	}
@@ -468,7 +473,7 @@ void URogueCharacterMoverComponent::RefreshClimbTurnInPlace(const FMoverInputCmd
 	if (ClimbTurnInPlace.bActive)
 	{
 		const bool bOnCeiling = CanClimbCeilings() && RogueClimbOrientation::IsCeiling(FVector::DotProduct(N, GetUpDirection()),
-			bClimbOnCeiling, ClimbCeilingSlopeDegrees, ClimbCeilingHysteresisDegrees);
+			bClimbOnCeiling, Profile().Ceiling.ClimbCeilingSlopeDegrees, Profile().Ceiling.ClimbCeilingHysteresisDegrees);
 		const bool bReleased = GetClimbStickHeading(InputCmd).IsZero() || bClimbStrikeCommitting;
 		const bool bInFlight = RetreatPlan.IsValidIndex(RetreatStepIndex) && bRetreatLeadReleased
 			&& GetLimbPin(RetreatPlan[RetreatStepIndex].Lead).bRegripSwing;
@@ -479,7 +484,7 @@ void URogueCharacterMoverComponent::RefreshClimbTurnInPlace(const FMoverInputCmd
 		}
 	}
 
-	const float MaxTurnSpeed = FMath::DegreesToRadians(ClimbTurnInPlaceMaxTurnSpeed);
+	const float MaxTurnSpeed = FMath::DegreesToRadians(Profile().TurnInPlace.ClimbTurnInPlaceMaxTurnSpeed);
 	if (!ClimbTurnInPlace.bActive)
 	{
 		ClimbTurnInPlaceBend = (Dt > 0.0f) ? FMath::FInterpConstantTo(ClimbTurnInPlaceBend, 0.0f, Dt, MaxTurnSpeed) : 0.0f;
@@ -538,13 +543,15 @@ void URogueCharacterMoverComponent::RefreshClimbTurnInPlace(const FMoverInputCmd
 
 bool URogueCharacterMoverComponent::ShouldBeginClimbTurnInPlace(float RollDegrees) const
 {
-	return bClimbTurnInPlace && CVarClimbTurnInPlace.GetValueOnGameThread() && bAlignToClimbSurface
-		&& !bClimbOnCeiling && ClimbIdleClip && !(bDeadHang && IsLowerBodyHanging())
-		&& FMath::Abs(RollDegrees) > ClimbMoveMaxRollDegrees;
+	const auto& TurnInPlaceSettings = Profile().TurnInPlace;
+	return TurnInPlaceSettings.bClimbTurnInPlace && CVarClimbTurnInPlace.GetValueOnGameThread() && Profile().Detection.bAlignToClimbSurface
+		&& !bClimbOnCeiling && Profile().BracedClimbing.ClimbIdleClip && !(Profile().DeadHang.bDeadHang && IsLowerBodyHanging())
+		&& FMath::Abs(RollDegrees) > TurnInPlaceSettings.ClimbMoveMaxRollDegrees;
 }
 
 void URogueCharacterMoverComponent::BeginClimbTurnInPlaceStep()
 {
+	const auto& TurnInPlaceSettings = Profile().TurnInPlace;
 	const USceneComponent* Updated = GetUpdatedComponent();
 	if (!Updated)
 	{
@@ -552,15 +559,15 @@ void URogueCharacterMoverComponent::BeginClimbTurnInPlaceStep()
 	}
 
 	const float Roll = ClimbUpRollDegrees;
-	const float StepAngle = FMath::DegreesToRadians(RogueClimbOrientation::TurnStepDegrees(Roll, ClimbMoveMaxRollDegrees,
-		ClimbTurnInPlaceMaxStepDegrees));
+	const float StepAngle = FMath::DegreesToRadians(RogueClimbOrientation::TurnStepDegrees(Roll, TurnInPlaceSettings.ClimbMoveMaxRollDegrees,
+		TurnInPlaceSettings.ClimbTurnInPlaceMaxStepDegrees));
 
 	if (!ClimbTurnInPlace.bActive)
 	{
 		// The pivot: the hips as the turn starts, kept in the capsule's frame - the capsule turns about them, so they stay put.
 		const USkeletalMeshComponent* Mesh = CacheOwnerCharacter ? CacheOwnerCharacter->GetMesh() : nullptr;
-		const FVector Hips = (Mesh && Mesh->GetBoneIndex(ClimbTurnInPlacePivotBone) != INDEX_NONE)
-			? Mesh->GetBoneLocation(ClimbTurnInPlacePivotBone)
+		const FVector Hips = (Mesh && Mesh->GetBoneIndex(TurnInPlaceSettings.ClimbTurnInPlacePivotBone) != INDEX_NONE)
+			? Mesh->GetBoneLocation(TurnInPlaceSettings.ClimbTurnInPlacePivotBone)
 			: Updated->GetComponentLocation();
 		ClimbTurnInPlace = FClimbTurnInPlaceState();
 		ClimbTurnInPlace.bActive = true;
@@ -569,7 +576,7 @@ void URogueCharacterMoverComponent::BeginClimbTurnInPlaceStep()
 	FClimbTurnInPlaceState& R = ClimbTurnInPlace;
 	++R.Step;
 	R.StepAngle = StepAngle;
-	R.BendShare = FMath::Sign(StepAngle) * FMath::Min(FMath::Abs(StepAngle), FMath::DegreesToRadians(ClimbTurnInPlaceMaxBendDegrees));
+	R.BendShare = FMath::Sign(StepAngle) * FMath::Min(FMath::Abs(StepAngle), FMath::DegreesToRadians(TurnInPlaceSettings.ClimbTurnInPlaceMaxBendDegrees));
 	R.Applied = 0.0f;
 	R.HandProgress = 0.0f;
 	R.FootProgress = 0.0f;
@@ -692,6 +699,7 @@ float URogueCharacterMoverComponent::GetClimbTurnInPlacePhaseProgress(bool bHand
 
 void URogueCharacterMoverComponent::BeginRegripSwing(FClimbLimbPin& Pin) const
 {
+	const auto& LimbSetupSettings = Profile().LimbSetup;
 	// Release = unpin. The predictive resolver (run right after this) re-locks the limb in this same tick - at its idle grip
 	// at idle (the idle clip's flat stance gives W = 1), on the current clip's plant while moving; bRegripSwing marks it in
 	// flight until it lands.
@@ -707,8 +715,8 @@ void URogueCharacterMoverComponent::BeginRegripSwing(FClimbLimbPin& Pin) const
 	if (!Pin.bFollowValid)
 	{
 		const USkeletalMeshComponent* Mesh = CacheOwnerCharacter ? CacheOwnerCharacter->GetMesh() : nullptr;
-		const FName Socket = (&Pin == &LeftHandPin) ? LeftHandSocketName : (&Pin == &RightHandPin) ? RightHandSocketName
-			: (&Pin == &LeftFootPin) ? LeftFootSocketName : RightFootSocketName;
+		const FName Socket = (&Pin == &LeftHandPin) ? LimbSetupSettings.LeftHandSocketName : (&Pin == &RightHandPin) ? LimbSetupSettings.RightHandSocketName
+			: (&Pin == &LeftFootPin) ? LimbSetupSettings.LeftFootSocketName : LimbSetupSettings.RightFootSocketName;
 		if (Mesh && Mesh->DoesSocketExist(Socket))
 		{
 			Pin.RegripSwingFrom = Mesh->GetSocketLocation(Socket);
@@ -721,6 +729,7 @@ void URogueCharacterMoverComponent::BeginRegripSwing(FClimbLimbPin& Pin) const
 
 FVector URogueCharacterMoverComponent::EvaluateRegripSwing(FClimbLimbPin& Pin, const FVector& To, FVector& OutNormal) const
 {
+	const auto& RegripSettings = Profile().Regrip;
 	const FVector From = Pin.RegripSwingFrom;
 
 	// First tick of the swing (the resolver re-locked the target this tick, so the end is known): size it from the distance -
@@ -728,9 +737,9 @@ FVector URogueCharacterMoverComponent::EvaluateRegripSwing(FClimbLimbPin& Pin, c
 	if (Pin.RegripSwingDuration <= 0.0f)
 	{
 		const float Distance = FVector::Dist(From, To);
-		const float Rate = ClimbTurnInPlace.bActive ? ClimbTurnInPlacePlayRate : 1.0f;
-		Pin.RegripSwingDuration = FMath::Max(RegripSwingMinDuration, Distance / RegripSwingSpeed) / Rate;
-		Pin.RegripSwingLift = FMath::Min(Distance * RegripSwingLiftRatio, RegripSwingMaxLift);
+		const float Rate = ClimbTurnInPlace.bActive ? Profile().TurnInPlace.ClimbTurnInPlacePlayRate : 1.0f;
+		Pin.RegripSwingDuration = FMath::Max(RegripSettings.RegripSwingMinDuration, Distance / RegripSettings.RegripSwingSpeed) / Rate;
+		Pin.RegripSwingLift = FMath::Min(Distance * RegripSettings.RegripSwingLiftRatio, RegripSettings.RegripSwingMaxLift);
 
 		// Peel direction: from the body out to the swing, flattened onto the wall - fixed for the swing (the body holds still
 		// at idle), so a limb peels the same way whichever way it travels.
@@ -741,8 +750,8 @@ FVector URogueCharacterMoverComponent::EvaluateRegripSwing(FClimbLimbPin& Pin, c
 
 	// Progress: time through the swing, shaped by the authored profile (or a smoothstep ease-in/out).
 	const float Time01 = FMath::Clamp(static_cast<float>((LastPreSimTimeMs - Pin.RegripSwingStartMs) * 0.001 / Pin.RegripSwingDuration), 0.0f, 1.0f);
-	const float U = RegripSwingProfile
-		? FMath::Clamp(RegripSwingProfile->GetFloatValue(Time01), 0.0f, 1.0f)
+	const float U = RegripSettings.RegripSwingProfile
+		? FMath::Clamp(RegripSettings.RegripSwingProfile->GetFloatValue(Time01), 0.0f, 1.0f)
 		: FMath::SmoothStep(0.0f, 1.0f, Time01);
 
 	// Cubic Bezier with both handles straight out along the surface normals: the limb peels straight OFF the start grip,
@@ -766,7 +775,7 @@ FVector URogueCharacterMoverComponent::EvaluateRegripSwing(FClimbLimbPin& Pin, c
 	// Peel: lean the normal toward the peel direction by an angle that follows the lift (the arc's height is 3UV of the
 	// handle, so 4UV is the lift normalised to 1 at its peak) - flush on both grips, most tilted at the top of the arc.
 	const bool bIsHand = &Pin == &LeftHandPin || &Pin == &RightHandPin;
-	const float PeelRad = FMath::DegreesToRadians(bIsHand ? RegripHandPeelAngle : RegripFootPeelAngle) * 4.0f * U * V;
+	const float PeelRad = FMath::DegreesToRadians(bIsHand ? RegripSettings.RegripHandPeelAngle : RegripSettings.RegripFootPeelAngle) * 4.0f * U * V;
 	const FVector PeelDir = FVector::VectorPlaneProject(Pin.RegripSwingPeelDir, OutNormal).GetSafeNormal();
 	if (!PeelDir.IsZero() && !FMath::IsNearlyZero(PeelRad))
 	{
@@ -812,6 +821,8 @@ bool URogueCharacterMoverComponent::IsLimbUnloaded(int32 Limb) const
 
 void URogueCharacterMoverComponent::RefreshClimbWeightShift(const USkeletalMeshComponent* Mesh)
 {
+	const auto& WeightShiftSettings = Profile().WeightShift;
+	const auto& LimbSetupSettings = Profile().LimbSetup;
 	// Off the wall (falling, mantles): no shift. Into a mantle up the PUBLISHED shift and chest rotation (the dead hang's drop
 	// included) fade with the montage's blend-in like the limb IK; any other exit drops them at once.
 	if (!IsClimbing() && !IsCornerTurning())
@@ -849,9 +860,9 @@ void URogueCharacterMoverComponent::RefreshClimbWeightShift(const USkeletalMeshC
 	FVector LoadCentroid = FVector::ZeroVector;
 	FVector FullCentroid = FVector::ZeroVector;
 	bool bAnyUnloaded = false;
-	if (bIdleWeightShift && IsClimbing() && !WallUp.IsZero() && !IsLowerBodyHanging())
+	if (WeightShiftSettings.bIdleWeightShift && IsClimbing() && !WallUp.IsZero() && !IsLowerBodyHanging())
 	{
-		const bool bIdle = GetClimbMoveSpeedFraction() <= FootPlantIdleInputDeadzone;
+		const bool bIdle = GetClimbMoveSpeedFraction() <= Profile().FootIK.FootPlantIdleInputDeadzone;
 		FVector LoadSum = FVector::ZeroVector;
 		int32 LoadCount = 0;
 		bool bHandUnloaded = false;
@@ -867,7 +878,7 @@ void URogueCharacterMoverComponent::RefreshClimbWeightShift(const USkeletalMeshC
 			FVector Grip = (bUnloaded && Pin.bRegripSwing) ? Pin.RegripSwingFrom : Pin.Location;
 			if (bHangingFoot && !Pin.bHasLastPin && Mesh)
 			{
-				Grip = Mesh->GetSocketLocation(Limb == RogueClimbLimb::LeftFoot ? LeftFootSocketName : RightFootSocketName);
+				Grip = Mesh->GetSocketLocation(Limb == RogueClimbLimb::LeftFoot ? LimbSetupSettings.LeftFootSocketName : LimbSetupSettings.RightFootSocketName);
 			}
 			FullCentroid += Grip;
 			if (bUnloaded)
@@ -889,16 +900,16 @@ void URogueCharacterMoverComponent::RefreshClimbWeightShift(const USkeletalMeshC
 			// along the wall (sideways / up-down get their own gains), capped so a planted limb stays within reach.
 			LoadCentroid = LoadSum / LoadCount;
 			const FVector Delta = LoadCentroid - FullCentroid;
-			const FVector AlongWall = WallRight * (FVector::DotProduct(Delta, WallRight) * WeightShiftLateralGain)
-				+ WallUp * (FVector::DotProduct(Delta, WallUp) * WeightShiftVerticalGain);
-			Target = AlongWall.GetClampedToMaxSize(WeightShiftMaxDistance);
+			const FVector AlongWall = WallRight * (FVector::DotProduct(Delta, WallRight) * WeightShiftSettings.WeightShiftLateralGain)
+				+ WallUp * (FVector::DotProduct(Delta, WallUp) * WeightShiftSettings.WeightShiftVerticalGain);
+			Target = AlongWall.GetClampedToMaxSize(WeightShiftSettings.WeightShiftMaxDistance);
 
 			// Hip-in while a hand is off: hips toward the wall, faded out as the wall leans back into a slab (N . Up > 0).
 			if (bHandUnloaded)
 			{
 				const float SlabFade = 1.0f - FMath::SmoothStep(0.0f,
-					FMath::Sin(FMath::DegreesToRadians(WeightShiftHipInSlabFadeAngle)), static_cast<float>(FVector::DotProduct(N, Up)));
-				Target -= N * (WeightShiftHipInDepth * SlabFade);
+					FMath::Sin(FMath::DegreesToRadians(WeightShiftSettings.WeightShiftHipInSlabFadeAngle)), static_cast<float>(FVector::DotProduct(N, Up)));
+				Target -= N * (WeightShiftSettings.WeightShiftHipInDepth * SlabFade);
 			}
 		}
 	}
@@ -908,11 +919,11 @@ void URogueCharacterMoverComponent::RefreshClimbWeightShift(const USkeletalMeshC
 	// to use (a big target jump then plays out as an even glide that still eases into the end).
 	const FVector PrevShift = BodyShiftWorld;
 	FMath::CriticallyDampedSmoothing(BodyShiftWorld, BodyShiftRate, Target, FVector::ZeroVector,
-		LastPreSimDeltaSeconds, WeightShiftSmoothingTime);
-	if (WeightShiftMaxSpeed > 0.0f && LastPreSimDeltaSeconds > 0.0f)
+		LastPreSimDeltaSeconds, WeightShiftSettings.WeightShiftSmoothingTime);
+	if (WeightShiftSettings.WeightShiftMaxSpeed > 0.0f && LastPreSimDeltaSeconds > 0.0f)
 	{
-		BodyShiftWorld = PrevShift + (BodyShiftWorld - PrevShift).GetClampedToMaxSize(WeightShiftMaxSpeed * LastPreSimDeltaSeconds);
-		BodyShiftRate = BodyShiftRate.GetClampedToMaxSize(WeightShiftMaxSpeed);
+		BodyShiftWorld = PrevShift + (BodyShiftWorld - PrevShift).GetClampedToMaxSize(WeightShiftSettings.WeightShiftMaxSpeed * LastPreSimDeltaSeconds);
+		BodyShiftRate = BodyShiftRate.GetClampedToMaxSize(WeightShiftSettings.WeightShiftMaxSpeed);
 	}
 
 	// Chest, read back off the SMOOTHED shift so it moves exactly with the body. Rotating WallUp about (WallUp x Dir) by a
@@ -924,8 +935,8 @@ void URogueCharacterMoverComponent::RefreshClimbWeightShift(const USkeletalMeshC
 	{
 		const float Sideways = static_cast<float>(FVector::DotProduct(BodyShiftWorld, WallRight));
 		const float HipIn = FMath::Max(0.0f, -static_cast<float>(FVector::DotProduct(BodyShiftWorld, N)));
-		const FQuat Tilt(FVector::CrossProduct(WallUp, WallRight), FMath::DegreesToRadians(WeightShiftChestTiltPerCm * Sideways));
-		const FQuat Lean(FVector::CrossProduct(WallUp, N), WeightShiftChestLeanScale * FMath::Atan2(HipIn, WeightShiftShoulderHeight));
+		const FQuat Tilt(FVector::CrossProduct(WallUp, WallRight), FMath::DegreesToRadians(WeightShiftSettings.WeightShiftChestTiltPerCm * Sideways));
+		const FQuat Lean(FVector::CrossProduct(WallUp, N), WeightShiftSettings.WeightShiftChestLeanScale * FMath::Atan2(HipIn, WeightShiftSettings.WeightShiftShoulderHeight));
 		ChestWorld = Lean * Tilt;
 
 		// (c) the turn in place's bend (RefreshClimbTurnInPlace): the chest turned about the wall's normal after the re-gripping hands -
