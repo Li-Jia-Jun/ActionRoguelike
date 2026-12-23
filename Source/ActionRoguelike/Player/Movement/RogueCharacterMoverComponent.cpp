@@ -1123,7 +1123,15 @@ namespace RogueClimbRide
 	const TCHAR* const MapRebuildMoving = TEXT("moving");
 }
 
-void URogueCharacterMoverComponent::CarryClimbWithSkin()
+void URogueCharacterMoverComponent::TeleportWithClimbBase(const USceneComponent* Base)
+{
+	if (Base && IsClimbing() && ClimbBodyAnchor.Ride.Component.Get() == Base)
+	{
+		CarryClimbWithSkin(/*bTeleport*/ true);
+	}
+}
+
+void URogueCharacterMoverComponent::CarryClimbWithSkin(bool bTeleport)
 {
 	SCOPE_CYCLE_COUNTER(STAT_ClimbRideSkin);
 	using namespace RogueClimbRide;
@@ -1151,12 +1159,13 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin()
 	// moved since. A rigid mover it rides is ignored by the capsule's sweeps first (only that piece: the next blade still collides).
 	UpdateClimbRideIgnore(Cast<UPrimitiveComponent>(ClimbBodyAnchor.Ride.Component.Get()));
 	FRogueRideMotion Body;
-	const bool bBodyRides = AdvanceRideAnchor(ClimbBodyAnchor.Ride, Body, TEXT("the body"));
+	const bool bBodyRides = bTeleport ? ClimbBodyAnchor.Ride.Advance(Body)
+		: AdvanceRideAnchor(ClimbBodyAnchor.Ride, Body, TEXT("the body"));
 	ClimbCarryVelocity = FVector::ZeroVector;
 
 	// A rigid mover's spin about the climb frame's normal (deg/s), for the climber's up (RefreshClimbUp: the mover's frame on a
 	// fast spin). The normal is last tick's - the frame is carried below.
-	if (bBodyRides && ClimbBodyAnchor.Ride.IsMover() && LastPreSimDeltaSeconds > 0.0f)
+	if (!bTeleport && bBodyRides && ClimbBodyAnchor.Ride.IsMover() && LastPreSimDeltaSeconds > 0.0f)
 	{
 		const FVector SpinAxis = ClimbFrameNormal.GetSafeNormal();
 		if (!SpinAxis.IsZero())
@@ -1165,8 +1174,9 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin()
 		}
 	}
 
-	SampleClimbRide(bBodyRides ? &Body : nullptr);
-	CarryClimbLimbsWithSkin(bBodyRides ? &Body : nullptr);
+	// A coordinated teleport resets the swing history and contributes no spin or launch velocity.
+	SampleClimbRide(bBodyRides && !bTeleport ? &Body : nullptr);
+	CarryClimbLimbsWithSkin(bBodyRides ? &Body : nullptr, bTeleport);
 
 	if (!bBodyRides || Body.IsIdentity())
 	{
@@ -1179,11 +1189,11 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin()
 	const FVector Delta = Body.MovePoint(OldLocation) - OldLocation;
 	const FQuat NewRotation = Body.MoveRotation(Updated->GetComponentQuat());
 	FHitResult Hit(1.0f);
-	UMovementUtils::TrySafeMoveUpdatedComponentNoMovementRecord(FMovingComponentSet(this), Delta, NewRotation, /*bSweep*/ true, Hit,
-		ETeleportType::None);
+	UMovementUtils::TrySafeMoveUpdatedComponentNoMovementRecord(FMovingComponentSet(this), Delta, NewRotation, /*bSweep*/ !bTeleport, Hit,
+		bTeleport ? ETeleportType::TeleportPhysics : ETeleportType::None);
 	bClimbCarriedThisTick = true;
 	ClimbCarryRotation = Body.Rotation;
-	if (LastPreSimDeltaSeconds > 0.0f)
+	if (!bTeleport && LastPreSimDeltaSeconds > 0.0f)
 	{
 		ClimbCarryVelocity = (Updated->GetComponentLocation() - OldLocation) / LastPreSimDeltaSeconds;
 	}
@@ -1244,7 +1254,7 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin()
 	}
 }
 
-void URogueCharacterMoverComponent::CarryClimbLimbsWithSkin(const FRogueRideMotion* Body)
+void URogueCharacterMoverComponent::CarryClimbLimbsWithSkin(const FRogueRideMotion* Body, bool bTeleport)
 {
 	using namespace RogueClimbRide;
 
@@ -1258,7 +1268,8 @@ void URogueCharacterMoverComponent::CarryClimbLimbsWithSkin(const FRogueRideMoti
 		if (Anchor.Ride.IsSet())
 		{
 			static const TCHAR* LimbNames[RogueClimbLimb::Count] = { TEXT("LF's hold"), TEXT("RF's hold"), TEXT("LH's hold"), TEXT("RH's hold") };
-			bMoves = AdvanceRideAnchor(Anchor.Ride, Motion, LimbNames[Limb]);
+			bMoves = bTeleport && Anchor.Ride.Component == ClimbBodyAnchor.Ride.Component
+				? Anchor.Ride.Advance(Motion) : AdvanceRideAnchor(Anchor.Ride, Motion, LimbNames[Limb]);
 		}
 		else if (!Anchor.bStatic && Body)
 		{
@@ -2823,7 +2834,13 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 
 			FVector SmoothWorld;
 			FVector SmoothNormal = Pin->Normal;
-			if (Pin->bRegripSwing && (Profile().Regrip.bRegripArc || HangStep.Phase != EHangPhase::Idle) && Pin->Weight > KINDA_SMALL_NUMBER)
+			if (IsForcedHanging() && (Limb == RogueClimbLimb::LeftHand || Limb == RogueClimbLimb::RightHand))
+			{
+				// The support is already locked. Only the visible palm travels from the interrupted pose.
+				const float Alpha = FMath::SmoothStep(0.f, 1.f, ForcedHang.RestGripProgress);
+				SmoothWorld = FMath::Lerp(Pin->RegripSwingFrom, RawWorld, Alpha);
+			}
+			else if (Pin->bRegripSwing && (Profile().Regrip.bRegripArc || HangStep.Phase != EHangPhase::Idle) && Pin->Weight > KINDA_SMALL_NUMBER)
 			{
 				// A re-grip SWING: the lift-travel-place arc IS the motion (smooth by construction), so it replaces the follow,
 				// which would lag behind it and flatten it. The follow is parked on the arc point below, so it takes over
@@ -5308,8 +5325,10 @@ void URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalM
 		// weight out). Not one approaching a plant (the resolver re-resolves it from the live body every tick) or travelling a
 		// re-grip arc (it lands on a fresh grip), not a hanging foot fading out (it holds nothing), and not a hand the dead hang
 		// is holding (its drop already keeps the arm within this limit; re-checking against the sunk shoulder would creep the
-		// hold down the wall).
-		if (!IsLimbHeldForLeash(Pin) || IsFootHanging(Limb) || IsDeadHangHoldingHand(Limb))
+		// hold down the wall). Once the feet take weight again, an interrupted stride can leave a grip
+		// beyond the returning shoulder's reach. Let the leash slide it just far enough to stay on the wall.
+		const bool bHangHand = IsDeadHangHoldingHand(Limb);
+		if (!IsLimbHeldForLeash(Pin) || IsFootHanging(Limb) || (bHangHand && !ForcedHang.bRecovering))
 		{
 			continue;
 		}
@@ -5485,9 +5504,9 @@ void URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalM
 				}
 			}
 		}
-		if (bDragged || !Pin.bPinned)
+		if (bDragged || !Pin.bPinned || bHangHand)
 		{
-			continue; // dragged; or a fading target that can't be - it just finishes fading (the reach cap bends it meanwhile)
+			continue; // A recovering hand must keep its support even if the leash finds no closer surface.
 		}
 
 		// A PINNED limb the leash can't keep on its face within reach (the face has no reachable point left - the body turned

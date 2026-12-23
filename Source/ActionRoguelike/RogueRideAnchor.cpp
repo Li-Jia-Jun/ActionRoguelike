@@ -141,6 +141,9 @@ bool FRogueRideAnchor::Advance(FRogueRideMotion& OutMotion)
 	OutMotion.From = Frame.GetLocation();
 	OutMotion.To = NewFrame.GetLocation();
 	OutMotion.Rotation = (NewFrame.GetRotation() * Frame.GetRotation().Inverse()).GetNormalized();
+	// Crossing 180 degrees can flip the quaternion sign. Measure the short per-frame turn
+	// so the teleport guard cannot mistake a tiny yaw for a full revolution.
+	OutMotion.Rotation.EnforceShortestArcWith(FQuat::Identity);
 	Frame = NewFrame;
 	return true;
 }

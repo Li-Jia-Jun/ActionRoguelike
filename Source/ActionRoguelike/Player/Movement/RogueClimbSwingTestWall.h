@@ -15,11 +15,13 @@ public:
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 
-	// Displacement relative to the station's origin. The return trip stays below both thresholds.
-	static FVector OffsetAt(int32 Case, double Time);
-
 private:
-	FVector Origin = FVector::ZeroVector;
+	// Local rigid motion from the starting pose, in centimeters and seconds.
+	FTransform MotionAt(double Time, double& OutDuration) const;
+	void ResetStation();
+
+	FTransform Origin = FTransform::Identity;
+	FVector HalfSize = FVector::ZeroVector;
 	double Elapsed = 0.0;
 	int32 ActiveCase = 0;
 };

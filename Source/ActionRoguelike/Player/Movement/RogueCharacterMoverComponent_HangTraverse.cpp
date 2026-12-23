@@ -510,6 +510,15 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	Drive.ArmStiffness = FMath::Clamp(Swing.ArmStiffness, 0.25f, 2.f);
 	Drive.ArmContraction = FMath::Clamp(Swing.ArmContraction, 0.f, 2.f);
 	Drive.Nudge = RogueHang::Nudge.GetValueOnGameThread();
+	if (IsForcedHanging() && ForcedHang.RestGripProgress < 1.f)
+	{
+		// Send the rig the difference between the visual palm and its load-bearing grip.
+		for (FClimbLimbPin* Pin : { &LeftHandPin, &RightHandPin })
+		{
+			const FVector Rest = Pin->Location + Pin->Normal * LimbIKSettings.LimbPinSurfaceOffset;
+			Pin->LocalHangOffset = MeshTransform.InverseTransformVector(Rest - Pin->DisplayedWorld);
+		}
+	}
 	if (HangStep.Phase == EHangPhase::Idle)
 	{
 		return;

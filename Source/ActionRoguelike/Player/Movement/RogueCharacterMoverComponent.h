@@ -491,6 +491,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool IsClimbing() const;
 
+	// After an intentional rigid-base teleport, move a sustained climber and its holds with that base.
+	// Unannounced jumps still drop the ride through the normal teleport guard.
+	void TeleportWithClimbBase(const USceneComponent* Base);
+
 	// True in ANY climb-family mode: climb, mantle up, mantle down, corner turn. Each of those modes carries one child of
 	// the Mover.Climb gameplay tag (Mover.Climb.Sustained/MantleUp/MantleDown/CornerTurn) - the same mechanism as Mover's own
 	// IsOnGround()/IsAirborne() - and this matches the parent, so a future climb mode joins by adding its own child tag in
@@ -843,7 +847,7 @@ protected:
 	// (its own spots: CarryCornerTurnWithSkin); not the mantles yet.
 	// CarryClimbWithSkin: the carry, first thing in the pre-sim tick. The capsule's move is handed to the sim's starting state by
 	// CheckForExternalMovement.
-	void CarryClimbWithSkin();
+	void CarryClimbWithSkin(bool bTeleport = false);
 
 	// The points ridden next tick, last thing in the pre-sim tick (the same pose the climb just read): the body's under the climb
 	// frame's point, every tick; a limb's at its hold, whenever it takes a new one.
@@ -864,7 +868,7 @@ protected:
 
 	// The limbs' part of each, shared by the climb and the corner turn: every limb carried by its own hold's motion (one with no
 	// skin found under its hold by Body; null: it stays) / anchored at its hold whenever it takes a new one.
-	void CarryClimbLimbsWithSkin(const FRogueRideMotion* Body);
+	void CarryClimbLimbsWithSkin(const FRogueRideMotion* Body, bool bTeleport = false);
 	void RefreshClimbLimbAnchors();
 
 	// THE CORNER TURN RIDING A MOVING SKIN (RogueCharacterMoverComponent_TraversalRide.cpp). The turn's body is a pure function of
@@ -1162,6 +1166,8 @@ protected:
 	void RefreshHangTraverse(const FMoverInputCmdContext& InputCmd);
 	void SampleClimbRide(const FRogueRideMotion* Motion);
 	void RefreshForcedHang();
+	bool TryCatchForcedHang();
+	bool FindForcedHangGrip(int32 Limb, FClimbHandGrip& OutGrip) const;
 	void UpdateForcedHangContacts();
 	void UpdateForcedHangRecovery(bool bLeftWasHanging, bool bRightWasHanging);
 	FVector GetHangRight() const;
@@ -1526,6 +1532,7 @@ protected:
 		FVector Acceleration = FVector::ZeroVector;
 		double PreviousDt = 0.0;
 		double QuietTime = 0.0;
+		float RestGripProgress = 1.f; // Shared by both palms. Physics always uses the final holds.
 		bool bRecovering = false;
 		double RecoveryTime = 0.0; // Normalized time, independent of the curve's output.
 		float RecoveryStartAlpha = 0.f;

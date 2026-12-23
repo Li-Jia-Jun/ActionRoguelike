@@ -88,7 +88,7 @@ struct ACTIONROGUELIKE_API FClimbForcedHangSettings
 		});
 	}
 
-	// Requires Dead Hang and two planted hands. Applies to rigid movers and animated surfaces.
+	// Requires Dead Hang. A jolt can interrupt a stride if both hands can secure holds on the surface.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang")
 	bool bEnableForcedHang = true;
 
@@ -104,6 +104,11 @@ struct ACTIONROGUELIKE_API FClimbForcedHangSettings
 	// Time constant for suppressing per-frame noise on animated surfaces.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "s", ClampMin = "0"))
 	float AccelerationSmoothingTime = 0.055f;
+
+	// Seconds for both visible palms to move from the interrupted stride to the idle holds.
+	// The swing loads the holds immediately. Zero snaps the hands into place.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "s", ClampMin = "0"))
+	float RestGripBlendTime = 0.12f;
 
 	// Both loads must fall below this fraction of their release thresholds before replanting.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ClampMin = "0", ClampMax = "1"))

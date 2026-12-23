@@ -157,7 +157,9 @@ On subsequent evaluations, [`Advance` accumulates elapsed time](../../Source/Act
 
 ### Moving wall entry
 
-[Forced hang](hang.md#forced-hang-on-a-moving-wall) begins with the last braced pose. [Mover](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_ForcedHang.cpp) samples the chest and pelvis in world space before carrying the capsule. Two successive samples give each mass its own incoming velocity. The trigger uses a separate measurement of the ride at the capsule center, so an ordinary climbing stride on a stationary wall cannot shake the feet loose.
+[Forced hang](hang.md#forced-hang-on-a-moving-wall) begins with the last displayed pose, even halfway through a stride. [Mover](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_ForcedHang.cpp) samples the chest and pelvis in world space before carrying the capsule. Two successive samples give each mass its own incoming velocity, including motion from climbing. The trigger uses a separate measurement of the ride at the capsule center, so an ordinary climbing stride on a stationary wall cannot shake the feet loose.
+
+The mover resolves the rest grips from the braced idle clip and estimates each new hold's first frame of travel from the translation and rotation of the ride. The hold then follows its own surface anchor. During **Rest Grip Blend Time**, the visible palms ease from the interrupted stride to those holds. The rig adds the remaining palm-to-grip offset back to each simulated wrist, so drawing the hands together cannot inject extra momentum into the swing.
 
 On release, [the solver](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L290) initializes from those positions and velocities. It subtracts each hold's travel from the current wrist target to reconstruct where the grip started this step. Both hands stay loaded. The first 1/240 s step can already apply tension at the shoulders while the rendered pose is only beginning to blend. The moving wrists supply force and torque once. Adding the anchor acceleration again as a force would double-count the ride.
 

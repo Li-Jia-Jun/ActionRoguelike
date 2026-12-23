@@ -1,9 +1,19 @@
 #include "RogueCharacterMoverComponent.h"
 
 #include "RogueClimbDebug.h"
+#include "RogueClimbContactMetaData.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "DrawDebugHelpers.h"
 #include "GameFramework/Character.h"
+
+namespace
+{
+	// Both supports stay loaded while the visible hands move to the rest grips.
+	bool HasForcedHangGrip(const FClimbLimbPin& Pin)
+	{
+		return Pin.bPinned && !Pin.bApproaching && !Pin.bRegripSwing;
+	}
+}
 
 // Each tick, SampleClimbRide records motion before the capsule moves. RefreshForcedHang then decides
 // whether to release the feet and updates wall contacts. RefreshFootProbes drives recovery from actual holds.
@@ -155,10 +165,122 @@ void URogueCharacterMoverComponent::UpdateForcedHangRecovery(bool bLeftWasHangin
 }
 
 /**
+ * Choose the same grip as a release from idle, even halfway through a wide stride.
+ * 1. Project the idle clip's baked plant onto the live wall at the current capsule position.
+ * 2. If the plant is over a gap or missing, keep a nearby grip or finish a nearby approach.
+ * 3. Otherwise search around the palm, then try the last reachable hold.
+ */
+bool URogueCharacterMoverComponent::FindForcedHangGrip(int32 Limb, FClimbHandGrip& OutGrip) const
+{
+	const USkeletalMeshComponent* Mesh = CacheOwnerCharacter->GetMesh();
+	const auto& Hands = Profile().HandIK;
+	const FVector WallNormal = ClimbDominantSurfaceNormalCache.GetSafeNormal();
+	const auto* Contact = GetLimbContact(Profile().BracedClimbing.ClimbIdleClip, GetLimbStanceCurveName(Limb));
+	if (Contact && !Contact->Plants.IsEmpty())
+	{
+		// The idle clip holds one plant per hand for the whole loop. The shoulder is still
+		// in the stride pose here, so let the idle plant define where the arm will settle.
+		OutGrip = ResolvePlantTarget(Contact->Plants[0], Limb, Mesh->GetComponentTransform(), WallNormal,
+			ClimbDominantSurfaceLocationCache, Hands.HandProbeRadius, Hands.HandProbeReach, Hands.HandProbeBackoff);
+		if (OutGrip.bFound)
+		{
+			return true;
+		}
+	}
+
+	const float Offset = Profile().LimbIK.LimbPinSurfaceOffset;
+	const auto& Pin = GetLimbPin(Limb);
+	const FVector Palm = Mesh->GetSocketLocation(GetLimbReachTipName(Limb));
+	// A stance marker can lock the next target while the visible hand is still far from it.
+	// Leave a planted hand alone. An empty OutGrip means there is no replacement to apply.
+	const bool bNear = FVector::DistSquared(Palm, Pin.Location + Pin.Normal * Offset) <= FMath::Square(Hands.HandProbeRadius);
+	if (bNear && HasForcedHangGrip(Pin))
+	{
+		OutGrip = {};
+		return true;
+	}
+
+	const FVector Shoulder = Mesh->GetBoneLocation(GetLimbRootBoneName(Limb));
+	const float Reach = GetLimbReachLength(Mesh, Limb);
+	auto TryGrip = [&](const FVector& Point, const FVector& Normal)
+	{
+		const FClimbHandGrip Grip = ProbeContactToward(Point, Normal, Point,
+			Hands.HandProbeRadius, Hands.HandProbeReach, Hands.HandProbeBackoff);
+		if (!Grip.bFound || FVector::DistSquared(Shoulder, Grip.Location + Grip.Normal * Offset) > FMath::Square(Reach))
+		{
+			return false;
+		}
+		OutGrip = Grip;
+		return true;
+	};
+
+	if (bNear && (Pin.bApproaching || Pin.bRegripSwing) && TryGrip(Pin.Location, Pin.Normal))
+	{
+		return true;
+	}
+
+	FVector2D PalmUV, GripUV;
+	FVector Point, Normal;
+	if (ClimbSurfaceMap.Locate(Palm, PalmUV)
+		&& ClimbSurfaceMap.FindNearestInReach(PalmUV, Offset, Shoulder, GetLimbLeashRatioLimit(Mesh, Limb), Reach, GripUV)
+		&& ClimbSurfaceMap.Sample(GripUV, Point, Normal) && TryGrip(Point, Normal))
+	{
+		return true;
+	}
+	return TryGrip(Palm, WallNormal)
+		|| (Pin.bHasLastPin && TryGrip(Pin.LastPinLocation, Pin.LastPinNormal));
+}
+
+/**
+ * Interrupt a stride on the release frame without moving the capsule to the next plant.
+ * 1. Resolve both rest grips before changing either pin.
+ * 2. Capture the visible palms as blend origins and lock the physics targets immediately.
+ * 3. Reconstruct the new holds' travel from the ride so the solver sees only the wall's jolt.
+ */
+bool URogueCharacterMoverComponent::TryCatchForcedHang()
+{
+	FClimbHandGrip Grips[RogueClimbLimb::Count];
+	if (!FindForcedHangGrip(RogueClimbLimb::LeftHand, Grips[RogueClimbLimb::LeftHand])
+		|| !FindForcedHangGrip(RogueClimbLimb::RightHand, Grips[RogueClimbLimb::RightHand]))
+	{
+		return false;
+	}
+
+	const USkeletalMeshComponent* Mesh = CacheOwnerCharacter->GetMesh();
+	ForcedHang.RestGripProgress = 0.f;
+	for (int32 Limb : { RogueClimbLimb::LeftHand, RogueClimbLimb::RightHand })
+	{
+		// CarryClimbLimbsWithSkin moves this start point with the new grip, even on a rotating wall.
+		auto& Pin = GetLimbPin(Limb);
+		Pin.RegripSwingFrom = Mesh->GetSocketLocation(GetLimbReachTipName(Limb));
+		Pin.Weight = 1.f;
+		const auto& Grip = Grips[Limb];
+		if (!Grip.bFound || (HasForcedHangGrip(Pin) && Pin.Location.Equals(Grip.Location, 0.5)))
+		{
+			continue; // Keep the existing surface anchor and its measured motion.
+		}
+		Pin.Location = Pin.LastPinLocation = Grip.Location;
+		Pin.Normal = Pin.LastPinNormal = Grip.Normal;
+		Pin.bPinned = Pin.bHasLastPin = true;
+		Pin.bApproaching = Pin.bRegripSwing = Pin.bClipSwitchRegripped = false;
+		Pin.LeashPlantDistance = -1.f;
+
+		// The old pin can be on a different part of a moving mesh. Use the body ride for
+		// this first frame until RefreshClimbLimbAnchors binds the new surface point.
+		auto& Wall = ForcedHang.Wall;
+		FVector& Travel = Limb == RogueClimbLimb::LeftHand ? Wall.LeftTravel : Wall.RightTravel;
+		const FVector Target = Grip.Location + Grip.Normal * Profile().LimbIK.LimbPinSurfaceOffset;
+		const FVector Radius = Target - GetUpdatedComponent()->GetComponentLocation();
+		Travel = ClimbCarryVelocity * LastPreSimDeltaSeconds + Radius - ClimbCarryRotation.UnrotateVector(Radius);
+	}
+	return true;
+}
+
+/**
  * Decide whether the climber stays braced, hangs from both hands or regains control before processing climb input.
  * 1. Clear the forced hang if the climb is no longer eligible, either grip is lost or the recovery timer finishes.
  * 2. Compare speed and acceleration against their release thresholds, ignoring acceleration that presses the
- *    climber into the wall. Either threshold can trigger a release from a brace or interrupt recovery.
+ *    climber into the wall. Either threshold can interrupt a stride, a brace or a recovery.
  * 3. While hanging, track how long the ride stays below the recovery thresholds and update wall contacts.
  *    The foot probes decide whether a foothold actually exists.
  */
@@ -186,25 +308,27 @@ void URogueCharacterMoverComponent::RefreshForcedHang()
 	const double Acceleration = Load.Size();
 	const double Ratio = FMath::Max(Settings.ReleaseSpeed > 0.f ? Speed / Settings.ReleaseSpeed : 0.0,
 		Settings.ReleaseAcceleration > 0.f ? Acceleration / Settings.ReleaseAcceleration : 0.0);
-	auto Holding = [](const FClimbLimbPin& Pin)
-	{
-		return Pin.bPinned && !Pin.bApproaching && !Pin.bRegripSwing && Pin.Weight >= 0.9f;
-	};
-	const bool bGripped = Holding(LeftHandPin) && Holding(RightHandPin);
 	const bool bWasForced = Wall.bForced;
 	// A curve can reach the braced pose early. Keep input locked for the authored duration.
-	if (!bGripped || (State.bRecovering && State.RecoveryTime >= 1.0))
+	if (Wall.bForced && (!HasForcedHangGrip(LeftHandPin) || !HasForcedHangGrip(RightHandPin)
+		|| (State.bRecovering && State.RecoveryTime >= 1.0)))
 	{
 		Wall.bForced = false;
 		State.bRecovering = State.bTryFootholds = false;
 		State.QuietTime = 0.0;
 	}
-	if (Ratio >= 1.0 && bGripped && (Wall.bForced || (!IsLowerBodyHanging() && !bDeadHangSuspended)))
+	if (Ratio >= 1.0)
 	{
-		if (!Wall.bForced)
+		// A moving climber can briefly miss both foot probes between plants.
+		const bool bStriding = !ClimbLastMoveInput.IsNearlyZero()
+			|| GetClimbMoveSpeedFraction() > Profile().FootIK.FootPlantIdleInputDeadzone;
+		if (!Wall.bForced && !bDeadHangSuspended && (!IsLowerBodyHanging() || bStriding) && TryCatchForcedHang())
 		{
 			Wall.bStarting = true;
 			Wall.bForced = true;
+			ClimbLastMoveInput = FVector::ZeroVector;
+			bClimbStrikeCommitting = false;
+			ClimbPendingDirection = INDEX_NONE;
 			ResetIdleRetreat();
 			bClimbWaitingForTurn = false;
 		}
@@ -212,6 +336,8 @@ void URogueCharacterMoverComponent::RefreshForcedHang()
 	}
 	if (Wall.bForced)
 	{
+		State.RestGripProgress = Settings.RestGripBlendTime > 0.f
+			? FMath::Min(1.f, State.RestGripProgress + LastPreSimDeltaSeconds / Settings.RestGripBlendTime) : 1.f;
 		State.QuietTime = Ratio <= Settings.RecoveryFraction ? State.QuietTime + LastPreSimDeltaSeconds : 0.0;
 		UpdateForcedHangContacts();
 	}

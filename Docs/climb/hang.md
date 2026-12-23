@@ -135,25 +135,31 @@ The hanging idle clip also bends the knees toward the wall. After the pelvis and
 
 ## Forced hang on a moving wall
 
-In `TestClimbAngles`, go right past the sharp ceiling to **04 / SWING**. Climb the broad front face toward the middle of the wall, release the stick and wait for both hands to plant. Press one number key at a time. The wall automatically returns home before accepting another key.
+In `TestClimbAngles`, turn around at Player Start to face **04 / SWING** on its own row. Climb near the middle of the broad face. Try **1** at rest, then repeat while climbing up, down and sideways. Trigger it partway through a reach. Travel along the wall should stop on the jolt even if you hold the stick.
 
 | Key | Wall motion | Expected response with native thresholds |
 | --- | --- | --- |
-| **1** | 170 cm sideways in 0.55 s | The sideways acceleration releases both feet. The hips trail the wall and swing past the hands as it stops. |
-| **2** | 170 cm away in 0.55 s | The hands follow the receding wall. The torso swings outward, then eases against the wall. |
-| **3** | Accelerate gradually to 900 cm/s, cruise, then brake | Speed alone triggers a release. This models loss of footing in wind. There is no continuous wind force. |
-| **4** | The same sideways travel as 1 in 1.6 s | The player stays braced throughout. |
+| **1** | Sideways 12 m in 2.28 s | The hips trail the wall during acceleration. Watch for a second swing as it brakes. |
+| **2** | Away 12 m in 2.28 s | The hands follow the receding wall. The torso swings outward, then eases against the wall. |
+| **3** | Away 36 m in 5.6 s, cruising at 9 m/s | Speed alone triggers a release. This models loss of footing in wind. There is no continuous wind force. |
+| **4** | Yaw 90° in 1.1 s around the right edge | The wall swings away like a door. Try the center, then climb closer to the hinge to reduce the acceleration. |
+| **5** | Roll 45° in 0.7 s around the bottom left corner | The holds tilt and lift. The body swings under gravity. Try a higher grip for a wider arc. |
+
+Each run pauses for 2.5 s at its destination, then teleports home. A climber still attached to the wall returns with it. The reset clears ride velocity and acceleration so it cannot trigger a second release. A player who let go stays where they landed.
 
 Use **Moving Surface → Forced Hang** in the climb profile. `game.climbing.DebugClimbRide 1` shows measured speed and acceleration beside their thresholds, a state label and the apparent gravity vector. `game.climbing.DebugDraw` must be enabled. The arrow includes the full acceleration. The release threshold ignores the part that presses the climber into the wall.
 
-- **Entry.** Release when the ride reaches 800 cm/s or 1450 cm/s² after acceleration smoothing. Set either threshold to zero to disable that trigger. Both hands must already be holding, at least one foot must be braced and **Dead Hang** must be enabled. A new anchor source, a hitch or a rejected teleport clears the motion history.
-- **Suspension.** The capsule and camera follow the surface. Climb input, turns and traversal pause. The pins stay on their original holds while the [world-space solver](swing-body-physics.md#moving-wall-entry) starts on the release frame. **Dead Hang Blend In Speed** controls how quickly the body drops. The ceiling hand sequencer stays idle.
+- **Entry** requires **Dead Hang** and a climber braced or moving on the wall. Native thresholds are 800 cm/s or 1450 cm/s² after acceleration smoothing. Set either threshold to zero to disable that trigger. A new anchor source, a hitch or a rejected teleport clears the motion history.
+- **Mid-stride catch** uses the same pair of holds as a release from rest. The mover projects both hand contacts from the braced idle clip onto the wall at the current capsule position. If one falls over a gap, that hand tries a nearby hold or its last reachable grip. Once both targets are valid, the mover stops the stride, releases the feet and loads the two grips immediately. If either hand has no hold, both pins keep their previous state.
+- **Rest Grip Blend Time** controls how long the visible palms take to reach those grips. Both start at their actual positions in the interrupted pose and ease in and out together. The default is 0.12 s. Zero snaps the palms onto the grips. This setting leaves swing timing and incoming momentum unchanged.
+- **Suspension** starts the [world-space solver](swing-body-physics.md#moving-wall-entry) on the release frame. The capsule and camera follow the surface. Climb input, turns and traversal pause. **Dead Hang Blend In Speed** controls how quickly the body drops. The ceiling hand sequencer stays idle.
 - **Recovery Delay** sets the quiet time before the feet look for purchase. By default, speed and acceleration must both stay at or below 55% of their release thresholds for 0.55 s. The pelvis must be within 30 cm of the surface after subtracting its radius.
 - **Recovery Duration** sets the time from the first valid foothold to full control. The default is 1.0 s. Zero snaps to the brace. Losing both footholds or another jolt interrupts the blend. The next recovery starts from the current hang weight.
 - **Recovery Curve** shapes the body's return. Edit it inline or assign a float curve. X runs from 0 to 1 over the duration. Y runs from 0 at the current hanging pose to 1 at the braced pose. The default eases in and out. Keep both endpoints and move the middle of the curve lower to hold the hang longer. An empty curve uses the default easing. Regular dead hangs and ceiling exits still use **Dead Hang Blend Out Speed**.
 - **Foot placement** follows that same curve. The probe can reserve a target immediately. At curve progress `p`, the leg pose and surface warp have covered `p` of their return, while foot IK has covered `p²` of the change to its stance weight. At 50% the leg is halfway back and IK has covered 25%. A foot without a hold keeps dangling. If it finds one later, it starts from its own pose and uses the remaining curve.
+- **Hand placement** follows the secured holds throughout the swing. During recovery the reach leash can slide an outlying grip along the surface if the returning shoulder would otherwise overstretch the arm.
 
-The same detector accepts rigid and animated anchors. This first pass covers two-hand release on upright walls. One-hand catches and inverted recovery are separate work.
+The same detector accepts rigid and animated anchors. This first pass covers two-hand catches on upright walls. One-hand catches and inverted recovery are separate work.
 
 ## Hang states
 - **Per foot:** `ProbeFoot` sphere-sweeps toward the climb frame's plane, within `FootProbeReach`. A touchable same-face hit (not a ceiling, facing the frame) = a foothold; none = that foot hangs (`LeftFootProbe` / `RightFootProbe.bHanging`, `IsLeftFootHanging()` / `IsRightFootHanging()`).
@@ -178,6 +184,8 @@ The same detector accepts rigid and animated anchors. This first pass covers two
 ![Dead hang: side view, the shoulder swings in toward the wall and sinks to the bottom of the arm's limit, stopping at the shoulder clearance; front view, the body moves to the lowest spot inside both arms' limits](images/dead-hang.svg)
 
 ### When
+These rules cover an ordinary hang when the feet lose purchase. A [forced hang on a moving wall](#forced-hang-on-a-moving-wall) skips the delay and blends both hands to the rest grips.
+
 - Both feet hanging, no input for `DeadHangDelaySeconds`, and **both hands holding** (pinned, landed, at full weight).
 - `DeadHangAlpha` eases in at `DeadHangBlendInSpeed` and out at `DeadHangBlendOutSpeed` (faster, so input pulls the body back up promptly). It's published for the AnimBP / rig.
 - **The hands, from the moment the full hang goes idle:**

@@ -141,6 +141,11 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			Arm.ShoulderOffset = World.TransformVector(RaisedShoulders[Side] - Chest);
 			Arm.Wrist = World.TransformPosition(RaisedShoulders[Side] + ShoulderToWristGoal[Side]);
 			Arm.RestWrist = Arm.Wrist + World.TransformVector(Offsets[Side]);
+			if (bWallHang)
+			{
+				// The catch blends both palms visually. Only motion of the secured holds drives the swing.
+				Arm.Wrist = Arm.RestWrist;
+			}
 			Arm.Span = Spans[Side] * World.GetScale3D().GetAbsMax();
 		}
 		Swing.Advance(Frame, ExecuteContext.GetDeltaTime<float>());
