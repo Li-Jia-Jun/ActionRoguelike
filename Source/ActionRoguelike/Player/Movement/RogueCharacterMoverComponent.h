@@ -118,11 +118,11 @@ struct FClimbLimbPin
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
 	FVector LocalHangOffset = FVector::ZeroVector;
 
-	// Shared ceiling stride state, read once from the left grip by the suspended pose node.
+	// Suspension inputs for ceiling travel and forced hangs, read from the left grip.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
 	FRogueHangPhysicsModelDrive HangDrive;
 
-	// Feet fade out of plant IK with this alpha. Hands stay pinned and use it for the suspended ceiling pose.
+	// Feet fade out of plant IK with this alpha. Hands stay pinned and use it for the suspended pose.
 	// Ordinary wall hangs keep the hand alpha at zero and use ClimbBodyShift.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
 	float HangAlpha = 0.0f;
@@ -485,6 +485,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool IsRightFootHanging() const { return RightFootProbe.bHanging; }
 
+	// Keep the AnimBP's normal per-leg blend outside forced hangs. While suspended the
+	// same foot alpha drives the leg layer and surface warp, including interrupted recoveries.
+	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
+	double GetClimbLegHangAlpha(bool bRightFoot, double AnimationAlpha) const
+	{
+		return IsForcedHanging() ? (bRightFoot ? RightFootPin : LeftFootPin).HangAlpha : AnimationAlpha;
+	}
+
 	// By RogueClimbLimb id: that foot's probe found no foothold (false for the hands).
 	bool IsFootHanging(int32 Limb) const;
 
@@ -566,7 +574,7 @@ public:
 	// ClimbUpTraversalMaxRollDegrees from gravity's up. The mantle heads for gravity-upright poses, the corner turn for its corner
 	// line's; their first strike eases the rest.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Moving Surface")
-	bool IsClimbUpUpright() const { return !bClimbOnCeiling && !bClimbWaitingForTurn && FMath::Abs(GetClimbUpRollDegrees()) <= Profile().Orientation.ClimbUpTraversalMaxRollDegrees; }
+	bool IsClimbUpUpright() const { return !IsForcedHanging() && !bClimbOnCeiling && !bClimbWaitingForTurn && FMath::Abs(GetClimbUpRollDegrees()) <= Profile().Orientation.ClimbUpTraversalMaxRollDegrees; }
 
 	// The climber rides a fast-spinning rigid mover as its world: the settle and the turn in place work toward the mover's own up,
 	// not gravity's (RefreshClimbUp).
@@ -577,8 +585,11 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool IsClimbingCeiling() const { return bClimbOnCeiling; }
 
-	// During a hanging stride only the pull moves the capsule along the surface.
-	bool IsHangControllingMove() const { return bHangControlsMove; }
+	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Moving Surface")
+	bool IsForcedHanging() const { return ForcedHang.Wall.bForced; }
+
+	// A ceiling stride may pull the capsule. A forced hang just rides the wall.
+	bool IsHangControllingMove() const { return bHangControlsMove || IsForcedHanging(); }
 	FVector GetHangMoveDelta() const { return HangMoveDelta; }
 
 	// Includes the tick before the limb sequencer lifts a hand.
@@ -1158,6 +1169,10 @@ protected:
 	void RefreshClimbStrideCheck(const FMoverInputCmdContext& InputCmd);
 
 	void RefreshHangTraverse(const FMoverInputCmdContext& InputCmd);
+	void SampleClimbRide(const FRogueRideMotion* Motion);
+	void RefreshForcedHang();
+	void UpdateForcedHangContacts();
+	void UpdateForcedHangRecovery(bool bLeftWasHanging, bool bRightWasHanging);
 	FVector GetHangRight() const;
 	bool PlanHangStep(const FVector2D& Heading);
 	bool PlanHangTurn();
@@ -1513,6 +1528,29 @@ protected:
 	// The spine's bend, published with the chest rotation (eased out after a cancel).
 	float ClimbTurnInPlaceBend = 0.0f;
 	bool bClimbOnCeiling = false;
+	struct FForcedHangState
+	{
+		TWeakObjectPtr<USceneComponent> Source;
+		FVector Velocity = FVector::ZeroVector;
+		FVector Acceleration = FVector::ZeroVector;
+		double PreviousDt = 0.0;
+		double QuietTime = 0.0;
+		bool bRecovering = false;
+		double RecoveryTime = 0.0; // Normalized time, independent of the curve's output.
+		float RecoveryStartAlpha = 0.f;
+		float RecoveryProgress = 0.f;
+		struct FFootRecovery
+		{
+			float StartHangAlpha = 0.f;
+			float StartWeight = 0.f;
+			float JoinedAt = 0.f;
+			float Progress = 0.f;
+		};
+		FFootRecovery Feet[2];
+		bool bTryFootholds = false;
+		FRogueHangWallDrive Wall;
+	};
+	FForcedHangState ForcedHang;
 	bool bDeadHangSuspended = false; // two landed hands, retained through the release blend
 	bool bHangControlsMove = false;
 	bool bHangFacingReversed = false; // relative to the transported surface frame

@@ -14,7 +14,7 @@ Open `/Game/ActionRougelike/Player/DA_Climb_Default` to tune the player. In `BP_
 | Locomotion | **Entry**, **Braced Climbing**, **Ceiling** and **Turn In Place**. Braced Climbing includes the movement limits previously in `BP_ClimbMode`. See [hanging climb](hang.md#trying-it-in-testclimbangles) for ceiling strides and gaze. |
 | Procedural Animation | Limb setup, hand and foot probes, IK, reach, idle retreat, re-grips, weight shift, dead hang and body swing. |
 | Traversal | Mantle up and down, corner detection, corner turns and get-up. |
-| Moving Surface | **Anchoring** and **Orientation** apply across surfaces. **Rigid Mover** sets the delay before adopting a spinning platform's frame. **Animated Mesh** sets the drift and rotation limits that refresh the resting map when a planted hold moves relative to the body. |
+| Moving Surface | **Anchoring** and **Orientation** apply across surfaces. **Rigid Mover** sets the delay before adopting a spinning platform's frame. **Animated Mesh** controls when movement under a planted hold refreshes the resting map. [**Forced Hang**](hang.md#forced-hang-on-a-moving-wall) controls release thresholds, recovery and body clearance. |
 
 For a temporary style change, call **Set Climb Profile Override** on that character's mover. Pass **None** to return to its assigned asset. **Get Active Climb Profile** resolves the override first, then the assigned asset, then native defaults. The native defaults omit the player's animation references, so start a new style by duplicating the player profile.
 

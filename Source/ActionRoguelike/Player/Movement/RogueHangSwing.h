@@ -33,6 +33,48 @@ struct FClimbHangLookSettings
 	float SmoothingTime = 0.14f;
 };
 
+/** World-space tangent plane sampled from the carried surface map on the game thread. */
+USTRUCT(BlueprintType)
+struct FRogueHangContact
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	FVector Point = FVector::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	FVector Normal = FVector::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	float Radius = 0.f;
+};
+
+/** The rig receives a copy. Only the first evaluation consumes the pre-release kinematics. */
+USTRUCT(BlueprintType)
+struct FRogueHangWallDrive
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	bool bForced = false;
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	bool bStarting = false;
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	FVector Chest = FVector::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	FVector Hip = FVector::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	FVector ChestVelocity = FVector::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	FVector HipVelocity = FVector::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	FVector LeftTravel = FVector::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	FVector RightTravel = FVector::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	FRogueHangContact ChestContact;
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	FRogueHangContact HipContact;
+};
+
 /** Mover's commands for one animation update. Supports() selects the load-bearing arms.
  *  A traveling hand keeps full IK weight while its spring is unloaded. */
 USTRUCT(BlueprintType)
@@ -42,6 +84,9 @@ struct FRogueHangPhysicsModelDrive
 
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	bool bEnabled = false;
+
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	FRogueHangWallDrive Wall;
 
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	ERogueHangPhase Phase = ERogueHangPhase::Idle;
@@ -182,6 +227,14 @@ struct FRogueHangPhysicsState
 	double CatchLength = 0;
 	UPROPERTY()
 	double Remainder = 0;
+
+	// Visual correction is never integrated into chest or pelvis momentum.
+	UPROPERTY()
+	FVector2D ChestClearance = FVector2D::ZeroVector;
+	UPROPERTY()
+	FVector2D HipClearance = FVector2D::ZeroVector;
+
+	void ApplyWallClearance(const FRogueHangPhysicsModelFrame& Frame, double DeltaTime, FVector& PoseChest, FVector& PoseHip);
 
 	void Advance(const FRogueHangPhysicsModelFrame& Frame, double DeltaTime);
 	void GetReachPose(const FRogueHangPhysicsModelFrame& Frame, int32 Lead, const FVector& LandingWrist, double Progress,

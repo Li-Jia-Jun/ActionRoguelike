@@ -259,14 +259,56 @@ double FRogueHangPhysicsState::LiftForWrist(const FRogueHangPhysicsModelFrame::F
 	return Remaining > 0.0 ? FMath::Max(0.0, (Delta | Up) - FMath::Sqrt(Remaining)) : 0.0;
 }
 
+void FRogueHangPhysicsState::ApplyWallClearance(const FRogueHangPhysicsModelFrame& Frame, double DeltaTime,
+	FVector& PoseChest, FVector& PoseHip)
+{
+	// Each pair stores normal displacement and its rate. Keep the small compliance
+	// spring separate from the penetration limit so a fast retreat cannot launch the body.
+	auto Correct = [DeltaTime](const FRogueHangContact& Plane, FVector2D& Spring, FVector& Position)
+	{
+		const double Gap = ((Position - Plane.Point) | Plane.Normal) - Plane.Radius;
+		const double Target = FMath::Max(0.0, 2.5 - Gap);
+		const double Minimum = FMath::Max(0.0, -1.0 - Gap);
+		if (DeltaTime > 0.0)
+		{
+			FMath::CriticallyDampedSmoothing(Spring.X, Spring.Y, Target, 0.0, DeltaTime, 0.075);
+		}
+		// Limit a leftover offset as the wall recedes. It must never become an outward kick.
+		Spring.X = FMath::Clamp(Spring.X, 0.0, Target + 2.5);
+		if (Spring.X >= Target && Spring.Y > 0.0)
+		{
+			Spring.Y = 0.0;
+		}
+		Position += Plane.Normal * FMath::Max(Spring.X, Minimum);
+	};
+	Correct(Frame.Drive.Wall.ChestContact, ChestClearance, PoseChest);
+	Correct(Frame.Drive.Wall.HipContact, HipClearance, PoseHip);
+}
+
 // Advance the persistent swing state by one rig evaluation. Handle new grips once,
 // then sample the moving supports for each fixed step that Integrate runs.
 void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, double DeltaTime)
 {
 	using namespace RogueHangSwing;
 	const FRogueHangPhysicsModelDrive& Drive = Frame.Drive;
-	const FVector Old[] = { PreviousLeft, PreviousRight };
 	const FVector Current[] = { Frame.Arms[0].Wrist, Frame.Arms[1].Wrist };
+	const auto& Wall = Drive.Wall;
+	if (Wall.bForced && Wall.bStarting && (!bActive || !PreviousDrive.Wall.bForced)
+		&& DeltaTime > UE_SMALL_NUMBER && DeltaTime <= 0.1)
+	{
+		// The braced pose is from before the carry. Rewind just the wrist targets
+		// by their respective anchor motions so the very first substep sees the jolt.
+		*this = FRogueHangPhysicsState();
+		bActive = true;
+		Chest = Wall.Chest;
+		Hip = Wall.Hip;
+		ChestVelocity = Wall.ChestVelocity;
+		HipVelocity = Wall.HipVelocity;
+		PreviousLeft = Current[0] - Wall.LeftTravel;
+		PreviousRight = Current[1] - Wall.RightTravel;
+		PreviousDrive = Drive;
+	}
+	const FVector Old[] = { PreviousLeft, PreviousRight };
 
 	// Start at rest on entry or after a discontinuity that would produce a false grip velocity.
 	if (!bActive || DeltaTime > 0.1 || FVector::Dist(Old[0], Current[0]) > 55.0 || FVector::Dist(Old[1], Current[1]) > 55.0)

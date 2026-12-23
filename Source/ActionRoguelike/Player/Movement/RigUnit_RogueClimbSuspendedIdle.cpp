@@ -11,7 +11,9 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	URigHierarchy* Rig = ExecuteContext.Hierarchy;
 	const double Alpha = FMath::Clamp<double>(Weight, 0.0, 1.0);
 	const FVector Up = GravityUp.GetSafeNormal();
-	if (!HangDrive.bEnabled || Alpha < 0.95 || HangForward.IsNearlyZero())
+	const bool bWallHang = HangDrive.bEnabled && HangDrive.Wall.bForced;
+	const bool bSimulate = HangDrive.bEnabled && (bWallHang || Alpha >= 0.95);
+	if (!bSimulate || HangForward.IsNearlyZero())
 	{
 		Swing.bActive = false;
 	}
@@ -72,7 +74,8 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	FQuat Shrug[2];
 	FQuat WristRotation[2];
 	// Tip the grip toward the underside. A wall-facing palm left vertical would drive the fingers through the roof.
-	const FQuat HandTilt = FQuat(Tilt.RotateVector(Right), -FMath::DegreesToRadians(FMath::Clamp<double>(WristTilt, 0.0, 90.0)) * Alpha) * Tilt;
+	const FQuat HandTilt = bWallHang ? FQuat::Identity
+		: FQuat(Tilt.RotateVector(Right), -FMath::DegreesToRadians(FMath::Clamp<double>(WristTilt, 0.0, 90.0)) * Alpha) * Tilt;
 	const double CosElbow = FMath::Cos(FMath::DegreesToRadians(FMath::Clamp<double>(ElbowAngle, 90.0, 179.0)));
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
@@ -114,7 +117,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		return;
 	}
 	const int32 Spine = Bone(TEXT("spine_05"));
-	const bool bSwing = HangDrive.bEnabled && Alpha >= 0.95 && !Heading.IsZero() && Spine != INDEX_NONE;
+	const bool bSwing = bSimulate && !Heading.IsZero() && Spine != INDEX_NONE;
 	const bool bBetweenSteps = Swing.bActive && Swing.PreviousDrive.Phase == ERogueHangPhase::Settle
 		&& HangDrive.Phase == ERogueHangPhase::Idle;
 	FQuat SpineTilt = FQuat::Identity;
@@ -144,7 +147,11 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		ChestTilt = FQuat::MakeFromRotationVector(World.InverseTransformVectorNoScale(Swing.ChestAngle));
 		LegTilt = FQuat::MakeFromRotationVector(World.InverseTransformVectorNoScale(Swing.LegLean));
 		FVector PoseChest = Swing.Chest, PoseHip = Swing.Hip;
-		if (HangDrive.IsReaching())
+		if (bWallHang)
+		{
+			Swing.ApplyWallClearance(Frame, ExecuteContext.GetDeltaTime<float>(), PoseChest, PoseHip);
+		}
+		else if (HangDrive.IsReaching())
 		{
 			// Plan against the final grip. The traveling wrist contributes no support or force.
 			const int32 Lead = HangDrive.bRightLeads ? 1 : 0;
@@ -203,6 +210,13 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		}
 	}
 
+	if (bWallHang)
+	{
+		// Simulate at full weight immediately. Only the displayed pose blends in and out.
+		SpineTilt = FQuat::Slerp(FQuat::Identity, SpineTilt, Alpha);
+		ChestTilt = FQuat::Slerp(FQuat::Identity, ChestTilt, Alpha);
+		LegTilt = FQuat::Slerp(FQuat::Identity, LegTilt, Alpha);
+	}
 	Body.SetRotation((SpineTilt * Tilt * Body.GetRotation()).GetNormalized());
 	Body.AddToTranslation(Shift * Alpha);
 	Rig->SetGlobalTransform(Pelvis, Body, true);
@@ -220,6 +234,37 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		CounterRotate(Spine, ChestTilt);
 		CounterRotate(Bone(TEXT("thigh_l")), LegTilt);
 		CounterRotate(Bone(TEXT("thigh_r")), LegTilt);
+		if (bWallHang)
+		{
+			// The hanging clip bends the knees forward. Rotate a thigh away from the
+			// pelvis plane only as far as necessary, keeping the authored knee bend.
+			const FTransform& World = ExecuteContext.GetToWorldSpaceTransform();
+			const auto& Plane = HangDrive.Wall.HipContact;
+			auto ClearKnee = [&](int32 Thigh, int32 Calf)
+			{
+				if (Thigh == INDEX_NONE || Calf == INDEX_NONE || Plane.Normal.IsZero())
+				{
+					return;
+				}
+				FTransform Leg = Rig->GetGlobalTransform(Thigh);
+				const FVector Origin = World.TransformPosition(Leg.GetLocation());
+				const FVector Segment = World.TransformPosition(Location(Calf)) - Origin;
+				constexpr double KneeRadius = 8.0;
+				const double Minimum = KneeRadius - ((Origin - Plane.Point) | Plane.Normal);
+				if ((Segment | Plane.Normal) >= Minimum)
+				{
+					return;
+				}
+				const FVector Tangent = FVector::VectorPlaneProject(Segment, Plane.Normal).GetSafeNormal();
+				const double Across = FMath::Sqrt(FMath::Max(0.0, Segment.SizeSquared() - Minimum * Minimum));
+				const FVector Target = Plane.Normal * Minimum + Tangent * Across;
+				const FQuat Correction = FQuat::FindBetweenVectors(World.InverseTransformVector(Segment), World.InverseTransformVector(Target));
+				Leg.SetRotation((FQuat::Slerp(FQuat::Identity, Correction, FMath::Min(1.0, Alpha * 3.0)) * Leg.GetRotation()).GetNormalized());
+				Rig->SetGlobalTransform(Thigh, Leg, true);
+			};
+			ClearKnee(Bone(TEXT("thigh_l")), Bone(TEXT("calf_l")));
+			ClearKnee(Bone(TEXT("thigh_r")), Bone(TEXT("calf_r")));
+		}
 	}
 	// Ease in the body's frame so reversing a stride never sends the gaze around
 	// the back of the head. Keep looking through the idle tick between two steps.

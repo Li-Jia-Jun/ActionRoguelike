@@ -123,13 +123,37 @@ See [the original Shadow of the Colossus developer interview](https://game.watch
 
 Open the [wall contact demo](wall-contact.html) in a browser to compare free swing, spring correction and the spring with a penetration limit.
 
-**Planned after ceiling climbing**, when violent motion of a [moving giant](climb-moving-giant.md) can shake the feet loose. Let the pendulum swing freely. Correct only the displayed pose before the final shoulder reach and hand IK pass.
+During a [forced hang](#forced-hang-on-a-moving-wall), the pendulum swings freely. The following corrections only affect the displayed pose before the final shoulder reach and hand IK pass.
 
 1. Sample the existing [surface map](surface-warp.md) near the chest and pelvis separately. For each, measure the signed distance from its simulated center to the local tangent plane and subtract its approximate body radius.
 2. Use one critically damped scalar spring per point to ease the pose outward along the local normal. Start with a target offset of `max(0, 2.5 cm − gap)`. A fast inward jolt can outrun the spring, so keep the displayed offset at least `max(0, −1 cm − gap)`. Both distances are tuning suggestions.
 3. Keep these offsets out of the pendulum’s position and velocity history. As the wall recedes, ease the correction back to zero without adding a rebound impulse. This uses no extra traces or physics bodies.
 
 Check a sudden inward jolt followed by a retreat. Watch for planted hand drift and a second kick as the correction fades. The overlap limit is relative to the sampled planes, so check bends and edges where they can differ from the visible skin.
+
+The hanging idle clip also bends the knees toward the wall. After the pelvis and spine rotations, the rig turns each thigh just far enough to keep the knee about 8 cm in front of the pelvis plane. The knee keeps its animated bend. Small overlaps can remain near edges and while the pose blends.
+
+## Forced hang on a moving wall
+
+In `TestClimbAngles`, go right past the sharp ceiling to **04 / SWING**. Climb the broad front face toward the middle of the wall, release the stick and wait for both hands to plant. Press one number key at a time. The wall automatically returns home before accepting another key.
+
+| Key | Wall motion | Expected response with native thresholds |
+| --- | --- | --- |
+| **1** | 170 cm sideways in 0.55 s | The sideways acceleration releases both feet. The hips trail the wall and swing past the hands as it stops. |
+| **2** | 170 cm away in 0.55 s | The hands follow the receding wall. The torso swings outward, then eases against the wall. |
+| **3** | Accelerate gradually to 900 cm/s, cruise, then brake | Speed alone triggers a release. This models loss of footing in wind. There is no continuous wind force. |
+| **4** | The same sideways travel as 1 in 1.6 s | The player stays braced throughout. |
+
+Use **Moving Surface → Forced Hang** in the climb profile. `game.climbing.DebugClimbRide 1` shows measured speed and acceleration beside their thresholds, a state label and the apparent gravity vector. `game.climbing.DebugDraw` must be enabled. The arrow includes the full acceleration. The release threshold ignores the part that presses the climber into the wall.
+
+- **Entry.** Release when the ride reaches 800 cm/s or 1450 cm/s² after acceleration smoothing. Set either threshold to zero to disable that trigger. Both hands must already be holding, at least one foot must be braced and **Dead Hang** must be enabled. A new anchor source, a hitch or a rejected teleport clears the motion history.
+- **Suspension.** The capsule and camera follow the surface. Climb input, turns and traversal pause. The pins stay on their original holds while the [world-space solver](swing-body-physics.md#moving-wall-entry) starts on the release frame. **Dead Hang Blend In Speed** controls how quickly the body drops. The ceiling hand sequencer stays idle.
+- **Recovery Delay** sets the quiet time before the feet look for purchase. By default, speed and acceleration must both stay at or below 55% of their release thresholds for 0.55 s. The pelvis must be within 30 cm of the surface after subtracting its radius.
+- **Recovery Duration** sets the time from the first valid foothold to full control. The default is 1.0 s. Zero snaps to the brace. Losing both footholds or another jolt interrupts the blend. The next recovery starts from the current hang weight.
+- **Recovery Curve** shapes the body's return. Edit it inline or assign a float curve. X runs from 0 to 1 over the duration. Y runs from 0 at the current hanging pose to 1 at the braced pose. The default eases in and out. Keep both endpoints and move the middle of the curve lower to hold the hang longer. An empty curve uses the default easing. Regular dead hangs and ceiling exits still use **Dead Hang Blend Out Speed**.
+- **Foot placement** follows that same curve. The probe can reserve a target immediately. At curve progress `p`, the leg pose and surface warp have covered `p` of their return, while foot IK has covered `p²` of the change to its stance weight. At 50% the leg is halfway back and IK has covered 25%. A foot without a hold keeps dangling. If it finds one later, it starts from its own pose and uses the remaining curve.
+
+The same detector accepts rigid and animated anchors. This first pass covers two-hand release on upright walls. One-hand catches and inverted recovery are separate work.
 
 ## Hang states
 - **Per foot:** `ProbeFoot` sphere-sweeps toward the climb frame's plane, within `FootProbeReach`. A touchable same-face hit (not a ceiling, facing the frame) = a foothold; none = that foot hangs (`LeftFootProbe` / `RightFootProbe.bHanging`, `IsLeftFootHanging()` / `IsRightFootHanging()`).
@@ -142,9 +166,9 @@ Check a sudden inward jolt followed by a retreat. Watch for planted hand drift a
 - The feet row of the [surface map](climb-enter-detection.md#1-seed-rows-the-hands-first) also reads braced / hanging, but only for the map's build, the frame's strip and its debug label: the hang states above come from the foot probes.
 
 ## A hanging foot lets go
-- **IK:** its pin releases (no approach, no lock), and its weight fades out at `FootHangBlendSpeed`. Once a foothold is back, the stance curve takes over and the weight eases in at the IK follow rate.
+- **IK** releases the pin and fades its weight out at `FootHangBlendSpeed`. When purchase returns, ordinary climbs ease back to the stance weight at the IK follow rate. Forced hangs use the timed recovery above.
 - **Warp:** each pin publishes `WarpWeight` = `ClimbSurfaceWarpWeight × (1 − HangAlpha)`. Wire each Climb Surface Warp node's `Weight` to it, so a dangling leg keeps the hang pose.
-- **`HangAlpha`** on each foot pin = that foot's `bHanging`, eased at `FootHangBlendSpeed`. Drive each per-leg hang blend with it (instead of the bool) and the pose, the IK release and the warp fade on one curve.
+- **`HangAlpha`** normally follows each probe at `FootHangBlendSpeed`. During a forced hang, `Manny_AnimBlueprint` reads the foot pin through `GetClimbLegHangAlpha` so the leg layer follows the release and recovery with the warp. Otherwise the function passes through the existing `LerpByDelta` blend.
 - **No idle-retreat step** for a hanging foot, and the leash skips it ([Stopping well](idle-retreat.md)).
 - **Weight shift:** at idle a hanging foot counts as **swinging** (unloaded), so the body leans onto the other three holds.
 - Separately, the surface warp never hunts for wall across a void: past the wall's edge it only looks about a cell around ([Surface map & warp](surface-warp.md#past-the-walls-edge-snap-then-fade)).

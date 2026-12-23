@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Curves/CurveFloat.h"
 #include "RogueClimbMovingSurfaceSettings.generated.h"
 
 USTRUCT(BlueprintType)
@@ -71,4 +72,65 @@ struct ACTIONROGUELIKE_API FClimbAnimatedMeshSettings
 	// Rebuild when a planted contact on the animated mesh rotates this far relative to the body.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animated Mesh", meta = (ForceUnits = "deg", ClampMin = "0", ClampMax = "180"))
 	float MaxHoldTurnDegrees = 3.f;
+};
+
+/** A violent ride can shake both feet loose even when the wall still has footholds. */
+USTRUCT(BlueprintType)
+struct ACTIONROGUELIKE_API FClimbForcedHangSettings
+{
+	GENERATED_BODY()
+
+	FClimbForcedHangSettings()
+	{
+		RecoveryCurve.EditorCurveData.SetKeys({
+			FRichCurveKey(0.f, 0.f, 0.f, 0.f, RCIM_Cubic),
+			FRichCurveKey(1.f, 1.f, 0.f, 0.f, RCIM_Cubic)
+		});
+	}
+
+	// Requires Dead Hang and two planted hands. Applies to rigid movers and animated surfaces.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang")
+	bool bEnableForcedHang = true;
+
+	// World speed due to the ride alone. Models loss of footing in high wind. Zero disables this trigger.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm/s", ClampMin = "0"))
+	float ReleaseSpeed = 800.f;
+
+	// Filtered acceleration at the body. A jolt pressing the climber into the wall does not peel the feet off.
+	// Zero disables this trigger.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm/s^2", ClampMin = "0"))
+	float ReleaseAcceleration = 1450.f;
+
+	// Time constant for suppressing per-frame noise on animated surfaces.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "s", ClampMin = "0"))
+	float AccelerationSmoothingTime = 0.055f;
+
+	// Both loads must fall below this fraction of their release thresholds before replanting.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ClampMin = "0", ClampMax = "1"))
+	float RecoveryFraction = 0.55f;
+
+	// Continuous quiet time before trying the braced foot probes again.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "s", ClampMin = "0"))
+	float RecoveryDelay = 0.55f;
+
+	// Seconds from finding a foothold to full bracing and control. Zero snaps to the brace.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "s", ClampMin = "0"))
+	float RecoveryDuration = 1.f;
+
+	// X is normalized time. Y is progress from the current hang (0) to the braced pose (1).
+	// The torso and legs follow the curve. Foot IK eases in later using squared progress.
+	// Keep the endpoints at (0, 0) and (1, 1). An empty curve uses smooth ease-in-out.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang")
+	FRuntimeFloatCurve RecoveryCurve;
+
+	// Wait for the pelvis to swing back near the surface before reaching for a foothold.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm", ClampMin = "0"))
+	float RecoveryGap = 30.f;
+
+	// Approximate chest and pelvis radii used for visual clearance against the local surface map.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm", ClampMin = "0"))
+	float ChestRadius = 16.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm", ClampMin = "0"))
+	float PelvisRadius = 14.f;
 };

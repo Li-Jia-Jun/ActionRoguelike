@@ -72,7 +72,7 @@ void URogueCharacterMoverComponent::RefreshClimbLimbSequencer(const FTransform& 
 	// this tick re-locks at its idle grip in the same tick. Needs the idle clip (it holds the grips).
 	// Not in a FULL HANG (with the dead hang on): there the hands hold where they are and the body sinks from them - the
 	// dead hang is that stance's own "retreat". Any plan in progress is dropped (limbs it already released keep landing).
-	if (Profile().DeadHang.bDeadHang && IsLowerBodyHanging())
+	if (IsForcedHanging() || (Profile().DeadHang.bDeadHang && IsLowerBodyHanging()))
 	{
 		ResetIdleRetreat();
 		return;

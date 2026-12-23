@@ -455,7 +455,8 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	const auto& Settings = HangStep.Phase == EHangPhase::Idle ? Profile().Ceiling.HangClimb : HangStep.Settings;
 	const auto& Swing = HangStep.Phase == EHangPhase::Idle ? Profile().BodySwing : HangStep.BodySwing;
 	const FVector Up = GetUpDirection();
-	FVector Facing = (GetHangRight() ^ Up).GetSafeNormal();
+	FVector Facing = IsForcedHanging() ? FVector::VectorPlaneProject(-ClimbDominantSurfaceNormalCache, Up).GetSafeNormal()
+		: (GetHangRight() ^ Up).GetSafeNormal();
 	float LookYaw = 0.f;
 	if (HangStep.bTurning)
 	{
@@ -480,8 +481,8 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 		const FVector Travel = RogueHang::StepDirection(ClimbFrameNormal, ClimbUp, HangStep.Direction);
 		LookYaw = FMath::RadiansToDegrees(FMath::Atan2(Travel | (Up ^ Facing), Travel | Facing));
 	}
-	const FVector Forward = bHangControlsMove ? MeshTransform.InverseTransformVectorNoScale(Facing) : FVector::ZeroVector;
-	if (bHangControlsMove)
+	const FVector Forward = IsHangControllingMove() ? MeshTransform.InverseTransformVectorNoScale(Facing) : FVector::ZeroVector;
+	if (IsHangControllingMove())
 	{
 		for (FClimbLimbPin* Pin : { &LeftHandPin, &RightHandPin })
 		{
@@ -494,7 +495,8 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	LeftHandPin.LocalHangOffset = RightHandPin.LocalHangOffset = FVector::ZeroVector;
 	// Publish only. This runs both before and after the swept move. The rig advances once, in world space.
 	FRogueHangPhysicsModelDrive& Drive = LeftHandPin.HangDrive;
-	Drive.bEnabled = bHangControlsMove;
+	Drive.bEnabled = IsHangControllingMove();
+	Drive.Wall = IsForcedHanging() ? ForcedHang.Wall : FRogueHangWallDrive();
 	Drive.Phase = HangStep.Phase;
 	Drive.Progress = HangStep.Progress;
 	Drive.bRightLeads = HangStep.bRightLeads && HangStep.Phase != EHangPhase::TurnFollow;

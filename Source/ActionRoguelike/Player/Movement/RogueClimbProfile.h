@@ -102,4 +102,7 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Moving Surface")
 	FClimbAnimatedMeshSettings AnimatedMesh;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Moving Surface")
+	FClimbForcedHangSettings ForcedHang;
 };
