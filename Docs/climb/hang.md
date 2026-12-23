@@ -77,8 +77,10 @@ Tune arm contraction (desired length), stiffness (resistance to extension) and a
 
 #### Implementation
 
+[Body swing physics](swing-body-physics.md) walks through the code and diagrams the resting pose, the simulation loop and [how each arm takes the load during a stride](swing-body-physics.md#how-the-spring-rest-length-changes-during-a-stride).
+
 1. **Mover** owns grip planning, the sequencer, moving anchors and swept capsule travel. `PublishHangPose()` publishes both palm targets, their resting offsets and the shared `HangDrive` on the left grip. The phase and lead side identify the supporting hands independently of IK weight. The pendulum also runs during initial grip alignment.
-2. **Control Rig** owns one `FRogueHangSwing` per suspended pose node. `RogueHangSwing.cpp` runs at 240 Hz in world space. A gap over 0.1 s or a wrist jump over 55 cm reseeds from the suspended pose. The hands carry the masses once. `CarryClimbWithSkin()` never moves the simulation history.
+2. **Control Rig** builds an `FRogueHangPhysicsModelFrame` from the incoming pose and Mover's `FRogueHangPhysicsModelDrive` on each evaluation. Each suspended pose node keeps its own `FRogueHangPhysicsState` between evaluations. `RogueHangSwing.cpp` advances it at 240 Hz in world space. A gap over 0.1 s or a wrist jump over 55 cm reseeds from the suspended pose. The hands carry the masses once. `CarryClimbWithSkin()` never moves the simulation history.
 3. **Pose and IK** apply the difference from the moving rest pose. During a reach, `GetReachPose()` uses the same two-arm geometry as idle with the simulated shoulder rotation. The planned grip guides the chest while the free wrist adds no force. The pelvis tilts toward the chest, `spine_05` follows the shoulder bar and both thighs follow hip acceleration. A final reach check keeps both wrists in range before hand IK. Swing is cosmetic and leaves the capsule, camera and grip planning unchanged.
 
 #### Trying it in TestClimbAngles

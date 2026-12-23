@@ -4,6 +4,8 @@
 
 Part of the [climbing docs](README.md). See [Hang](hang.md) for the existing dead hang and [Limb IK](limb-ik.md) for hand pins and elbow swivel.
 
+For the current implementation, [Body swing physics](swing-body-physics.md) follows a ceiling stride from the two wrist targets through the simulation to the final hand IK.
+
 ## Reading guide
 
 ### Suspended idle

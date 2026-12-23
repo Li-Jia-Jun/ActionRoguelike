@@ -66,8 +66,8 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		: FRotationMatrix::MakeFromZX(Up, Heading).ToQuat();
 	const FQuat Tilt = FQuat::Slerp(FQuat::Identity, To * From.Inverse(), Alpha);
 	const FVector Targets[] = { LeftPalm, RightPalm };
-	FVector Raised[2];
-	FVector Centers[2];
+	FVector RaisedShoulders[2];
+	FVector ShoulderToWristGoal[2];
 	double Spans[2];
 	FQuat Shrug[2];
 	FQuat WristRotation[2];
@@ -83,7 +83,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		Shrug[Side] = Axis.IsZero() ? FQuat::Identity
 			: FQuat(Axis, FMath::DegreesToRadians(FMath::Clamp<double>(ClavicleLift, 0.0, 30.0)) * Alpha);
 		const FVector Shoulder = Pivot + Tilt.RotateVector(Clavicle - Pivot) + Shrug[Side].RotateVector(Outward);
-		Raised[Side] = Shoulder;
+		RaisedShoulders[Side] = Shoulder;
 
 		const FTransform Wrist = Rig->GetGlobalTransform(Arm.Wrist);
 		WristRotation[Side] = (HandTilt * Wrist.GetRotation()).GetNormalized();
@@ -96,11 +96,11 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			return;
 		}
 		Spans[Side] = FMath::Sqrt(A * A + B * B - 2.0 * A * B * CosElbow);
-		Centers[Side] = WristGoal - Shoulder;
+		ShoulderToWristGoal[Side] = WristGoal - Shoulder;
 	}
 
-	// At rest both wrists carry weight. During a reach, reconstruct the resting grips from the
-	// planted hand and the step displacement. Only the pull translates this reference pair.
+	// Each shoulder-to-wrist vector centers a sphere of valid body shifts with radius Spans[Side].
+	// The offsets recover the resting grips during a reach. Only the pull moves this reference pair.
 	const FVector Down = -Up;
 	FVector Shift;
 	auto Solve = [&](const FVector& L, const FVector& R)
@@ -108,7 +108,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		return RogueClimbHang::LowestInTwoBallsAndHalfSpace(L, Spans[0], R, Spans[1], Down,
 			FMath::Max(L | Down, R | Down), Down, Shift);
 	};
-	if (!Solve(Centers[0] + LeftHangOffset, Centers[1] + RightHangOffset))
+	if (!Solve(ShoulderToWristGoal[0] + LeftHangOffset, ShoulderToWristGoal[1] + RightHangOffset))
 	{
 		Swing.bActive = false;
 		return;
@@ -125,9 +125,9 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		// Place a rigid shoulder frame on the same two-arm solution as idle. The reference
 		// travels with the capsule pull, but only the attached wrists can accelerate the masses.
 		const FTransform& World = ExecuteContext.GetToWorldSpaceTransform();
-		const FVector Chest = (Raised[0] + Raised[1]) * 0.5 - Up * 7.5;
+		const FVector Chest = (RaisedShoulders[0] + RaisedShoulders[1]) * 0.5 - Up * 7.5;
 		const FVector Offsets[] = { LeftHangOffset, RightHangOffset };
-		FRogueHangFrame Frame;
+		FRogueHangPhysicsModelFrame Frame;
 		Frame.Drive = HangDrive;
 		Frame.Up = World.TransformVectorNoScale(Up);
 		Frame.RestChest = World.TransformPosition(Chest + Shift);
@@ -135,8 +135,8 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		for (int32 Side = 0; Side < 2; ++Side)
 		{
 			auto& Arm = Frame.Arms[Side];
-			Arm.ShoulderOffset = World.TransformVector(Raised[Side] - Chest);
-			Arm.Wrist = World.TransformPosition(Raised[Side] + Centers[Side]);
+			Arm.ShoulderOffset = World.TransformVector(RaisedShoulders[Side] - Chest);
+			Arm.Wrist = World.TransformPosition(RaisedShoulders[Side] + ShoulderToWristGoal[Side]);
 			Arm.RestWrist = Arm.Wrist + World.TransformVector(Offsets[Side]);
 			Arm.Span = Spans[Side] * World.GetScale3D().GetAbsMax();
 		}
@@ -172,7 +172,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		Shift += World.InverseTransformVector(PoseChest - Frame.RestChest) - RotationDelta(Chest);
 		for (int32 Side = 0; Side < 2; ++Side)
 		{
-			Centers[Side] -= RotationDelta(Raised[Side]);
+			ShoulderToWristGoal[Side] -= RotationDelta(RaisedShoulders[Side]);
 			Shrug[Side] = ChestTilt * Shrug[Side] * ChestTilt.Inverse();
 		}
 	}
@@ -181,23 +181,23 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		// An extended free hand can require a little more lift. Keep the weight over the support
 		// and raise just enough for both arm spans. Fall back to the joint solve for a wide split.
 		double Drop = Shift | Down;
-		const double Clearance = FMath::Max(Centers[0] | Down, Centers[1] | Down);
+		const double Clearance = FMath::Max(ShoulderToWristGoal[0] | Down, ShoulderToWristGoal[1] | Down);
 		for (int32 Side = 0; Side < 2; ++Side)
 		{
-			const double AcrossSq = FVector::VectorPlaneProject(Shift - Centers[Side], Down).SizeSquared();
+			const double AcrossSq = FVector::VectorPlaneProject(Shift - ShoulderToWristGoal[Side], Down).SizeSquared();
 			const double Remaining = FMath::Square(Spans[Side]) - AcrossSq;
 			if (Remaining < 0.0)
 			{
 				Drop = Clearance - 1.0;
 				break;
 			}
-			Drop = FMath::Min(Drop, (Centers[Side] | Down) + FMath::Sqrt(Remaining));
+			Drop = FMath::Min(Drop, (ShoulderToWristGoal[Side] | Down) + FMath::Sqrt(Remaining));
 		}
 		if (Drop >= Clearance)
 		{
 			Shift += Down * (Drop - (Shift | Down));
 		}
-		else if (!Solve(Centers[0], Centers[1]))
+		else if (!Solve(ShoulderToWristGoal[0], ShoulderToWristGoal[1]))
 		{
 			return;
 		}

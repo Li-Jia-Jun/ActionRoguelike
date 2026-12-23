@@ -28,6 +28,7 @@ The mover keeps each character's live map, grips and movement state. A planned h
 | [Surface map & warp](surface-warp.md) | the marched surface map (seed rows, a geometry-only march, who reads it), the warp formula, per-joint, reach rule, pins + leash through the map |
 | [Hang](hang.md) | foot release, wall dead hang, suspended ceiling travel, the two-mass pendulum and its tuning controls |
 | [Ceiling climbing](climb-ceiling.md) | research and prototype notes on suspended idle, shared upper-body IK and human hand-over-hand travel |
+| [Body swing physics](swing-body-physics.md) | how the rig finds the resting hang, simulates arm tension and hip swing, and applies the result to the skeleton |
 | [Limb IK](limb-ik.md) | pins (where + how much: predictive placement, IK follow, corner pins, foot probes) and the Climb Limb IK swivel solver |
 | [Stopping well: the idle retreat](idle-retreat.md) | bad-segment skip, sequenced retreat (also at a corner turn's rest, the turn's idle), re-grip swing, weight shift, reach leash + cap (a limb it drags at rest joins the re-grip queue), clip-switch blend |
 | [Climb locomotion](climb-locomotion.md) | the body follows the clip: the ClimbDistance curve, speed blending (the math), the 8-direction input settle, the ring-walk blendspace input, round → square, the move direction along the surface, the stride check, scalar vs full root motion |

@@ -13,6 +13,9 @@ A climbable creature's skin moves under the climber, and so can a rigid piece of
 | The traversals' own clips (mantle up / down, the get-up) riding | To do, as on the giant |
 
 ## The anchor
+
+During a ceiling hang, the anchors move the held wrists. [Body swing physics](swing-body-physics.md) explains how the supporting wrists pull on the chest while the hip swings below it.
+
 - **Two sources, one motion** (`FRogueRideAnchor`, `RogueRideAnchor.h`):
   - **Skin:** a creature's climb surface, a triangle and the point's barycentric weights. Its frame there is the skin's (the triangle's normal and an edge), skinned from the triangle's three corners every tick, so it follows the skin's stretch.
   - **Rigid mover:** the hit component and the hit point in that component's local space. Its frame there is the component's rotation at the point. The **hit component**, not its actor's root: a fan's blade usually turns relative to its root.

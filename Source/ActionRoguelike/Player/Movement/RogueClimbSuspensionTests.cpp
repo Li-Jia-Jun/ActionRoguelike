@@ -24,7 +24,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRogueHangSwingTest, "ActionRoguelike.Climb.Han
 
 bool FRogueHangSwingTest::RunTest(const FString& Parameters)
 {
-	FRogueHangFrame Rest;
+	FRogueHangPhysicsModelFrame Rest;
 	Rest.Up = FVector::UpVector;
 	Rest.RestChest = FVector(0, 0, -69);
 	Rest.SpineLength = 41;
@@ -40,10 +40,10 @@ bool FRogueHangSwingTest::RunTest(const FString& Parameters)
 	}
 
 	// The unplanted IK trajectory must never apply a force to the simulated shoulder.
-	FRogueHangSwing Still;
+	FRogueHangPhysicsState Still;
 	Still.Advance(Rest, 0);
-	FRogueHangSwing Reaching = Still;
-	FRogueHangFrame Frame = Rest;
+	FRogueHangPhysicsState Reaching = Still;
+	FRogueHangPhysicsModelFrame Frame = Rest;
 	Frame.Drive.Phase = ERogueHangPhase::Reach;
 	for (int32 Tick = 1; Tick <= 18; ++Tick)
 	{
@@ -57,11 +57,11 @@ bool FRogueHangSwingTest::RunTest(const FString& Parameters)
 		&& Still.Spin.Equals(Reaching.Spin, 0.001) && Still.Hip.Equals(Reaching.Hip, 0.001));
 
 	// Compare the same short motion with one tuning change at a time, before the rig's reach correction.
-	auto Probe = [&](FRogueHangDrive Drive)
+	auto Probe = [&](FRogueHangPhysicsModelDrive Drive)
 	{
-		FRogueHangSwing Sim;
+		FRogueHangPhysicsState Sim;
 		Sim.Advance(Rest, 0);
-		FRogueHangFrame Sample = Rest;
+		FRogueHangPhysicsModelFrame Sample = Rest;
 		Sample.Drive = Drive;
 		for (int32 Tick = 0; Tick < 8; ++Tick)
 		{
@@ -69,21 +69,21 @@ bool FRogueHangSwingTest::RunTest(const FString& Parameters)
 		}
 		return Sim;
 	};
-	FRogueHangDrive Nudge = Rest.Drive;
+	FRogueHangPhysicsModelDrive Nudge = Rest.Drive;
 	Nudge.Nudge = 1;
-	const FRogueHangSwing Loose = Probe(Nudge);
+	const FRogueHangPhysicsState Loose = Probe(Nudge);
 	Nudge.BodySwingDamping = 1.f;
 	TestTrue(TEXT("Body damping reduces horizontal travel after a nudge"), Probe(Nudge).Chest.Y < Loose.Chest.Y);
 	Nudge.BodySwingDamping = Rest.Drive.BodySwingDamping;
 	Nudge.SpineStiffness = 1.f;
-	const FRogueHangSwing Stiff = Probe(Nudge);
+	const FRogueHangPhysicsState Stiff = Probe(Nudge);
 	TestTrue(TEXT("A stiffer spine reduces hip lag"), Stiff.Chest.Y - Stiff.Hip.Y < Loose.Chest.Y - Loose.Hip.Y);
 
-	FRogueHangDrive Reach = Rest.Drive;
+	FRogueHangPhysicsModelDrive Reach = Rest.Drive;
 	Reach.Phase = ERogueHangPhase::Reach;
 	Reach.Progress = 1.f;
-	const FRogueHangSwing Loaded = Probe(Reach);
-	FRogueHangDrive Tuned = Reach;
+	const FRogueHangPhysicsState Loaded = Probe(Reach);
+	FRogueHangPhysicsModelDrive Tuned = Reach;
 	Tuned.ArmContraction = 0.f;
 	TestTrue(TEXT("Arm contraction drives the voluntary pull-up"), Loaded.Chest.Z > Probe(Tuned).Chest.Z + 1);
 	Tuned = Reach;
@@ -100,7 +100,7 @@ bool FRogueHangSwingTest::RunTest(const FString& Parameters)
 	const FVector Speed(60, -40, 0);
 	for (int32 Rate : { 30, 60, 120 })
 	{
-		FRogueHangSwing Sim;
+		FRogueHangPhysicsState Sim;
 		Sim.Advance(Rest, 0);
 		for (int32 Tick = 1; Tick <= Rate * 5; ++Tick)
 		{
@@ -478,7 +478,7 @@ bool FRogueClimbSuspendedIdleTest::RunTest(const FString& Parameters)
 	auto ResetHang = [&]()
 	{
 		ClipTime = 0;
-		Drive = FRogueHangDrive();
+		Drive = FRogueHangPhysicsModelDrive();
 		L->LocalLocation = Grip - BodyRight * 24;
 		R->LocalLocation = RStart;
 		L->LocalHangOffset = R->LocalHangOffset = FVector::ZeroVector;
@@ -765,7 +765,7 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 			Mode->SimulationTick(Params, End);
 		}
 		Mover->HandlePostFinalize(FMoverSyncState(), FMoverAuxStateContext());
-		const FRogueHangDrive& Drive = Mover->LeftHandPin.HangDrive;
+		const FRogueHangPhysicsModelDrive& Drive = Mover->LeftHandPin.HangDrive;
 		if (Mover->IsHangControllingMove())
 		{
 			bSupportMatches &= Drive.bEnabled && Drive.Phase == Mover->HangStep.Phase

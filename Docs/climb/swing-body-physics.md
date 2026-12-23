@@ -1,0 +1,234 @@
+# Climbing — Body swing physics
+
+Part of the [climbing docs](README.md). See [Ceiling climbing](climb-ceiling.md) for the pose studies and [Hang](hang.md#body-swing-during-hanging-climbs) for the playable demo and tuning controls.
+
+Start in [the suspended idle rig, at the construction of `Frame`](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.cpp#L127). The rig takes an animation pose and two palm targets and builds a model with **two moving masses, the chest and the hip**. Each supporting hand pulls on its own shoulder. The hip hangs from the chest.
+
+```text
+Front view at rest                                 Up ^
+                                                      |
+  left wrist o                           o right wrist
+              \                         /
+               \   arms pull under     /
+                \       tension       /
+   left shoulder o-------------------o right shoulder
+                  \                 /
+                   \_______o_______/   rigid shoulder offsets
+                         chest         can move and rotate
+                           |
+                           |           fixed spine length
+                           |           free to swing
+                           o hip
+                          / \
+                         /   \         thighs follow hip motion
+```
+
+Three types are worth keeping open while reading.
+
+| Type | What it tells you |
+| --- | --- |
+| [`FRogueHangPhysicsModelDrive`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.h#L39) | Which hand leads, which hands support weight, how far the step has progressed, and how the springs are tuned. |
+| [`FRogueHangPhysicsModelFrame`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.h#L107) | The geometry and drive for this rig evaluation. Here *frame* means a snapshot of inputs. The surface frame used for climbing directions is a separate concept. |
+| [`FRogueHangPhysicsState`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.h#L149) | The positions, rotations and velocities that the rig keeps between evaluations in `Swing`. |
+
+## 1. Extract hanging geometry from the skeleton
+
+[The rig starts at the pelvis](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.cpp#L51). `Pivot` is the pelvis position in the incoming pose. Two rotations establish the base hanging pose before the rig solves for the hands.
+
+- `Tilt` turns the torso around the pelvis using gravity and the character's hanging direction.
+- `Shrug` raises each clavicle toward the ears. The [`ClavicleLift` input](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.h#L43) defaults to 22° at full hang weight.
+
+`RaisedShoulders[0]` and `RaisedShoulders[1]` are the resulting left and right shoulder positions before the body shifts.
+
+The hand pin describes where the **palm** touches the surface. The arm ends at the **wrist**. To find `WristGoal`, the rig rotates the wrist-to-palm offset into the hanging hand orientation and subtracts it from the palm target.
+
+```cpp
+const FVector WristGoal = Targets[Side] - HandTilt.RotateVector(Location(Arm.Palm) - Wrist.GetLocation());
+```
+
+[The next two lines](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.cpp#L98) describe how far the shoulder can be from that wrist.
+
+```cpp
+Spans[Side] = FMath::Sqrt(A * A + B * B - 2.0 * A * B * CosElbow);
+ShoulderToWristGoal[Side] = WristGoal - Shoulder;
+```
+
+- `A` and `B` are the measured upper arm and forearm lengths. The law of cosines gives `Span`, the maximum reach at the [configured elbow angle](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.h#L53). The default is 164°, leaving a slight bend.
+- `ShoulderToWristGoal[Side]` is a displacement. Imagine translating the entire torso until that shoulder coincides with the wrist. `ShoulderToWristGoal[Side]` is exactly that translation. This explains why adding it back to `RaisedShoulders[Side]` recovers `WristGoal`.
+
+## 2. Find the resting hang
+
+Imagine sliding the torso straight down while both hands stay planted. Eventually one arm reaches its limit. Moving the torso sideways a little might let it hang lower.
+
+[The rig solves for that translation, `Shift`](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.cpp#L102). At idle, each arm allows a sphere of possible torso translations centered on `ShoulderToWristGoal[Side]` with radius `Span`. The solver picks the lowest translation inside both spheres that also satisfies its clearance plane.
+
+![The same shift shown on the climber and in a vertical slice through both reach spheres. The lowest point of the hatched overlap is 12 cm right and 20 cm down.](images/swing-body-physics-rest-shift.png)
+
+The left view tracks the pelvis. The right view plots **how far the whole body moves**. Both arrows show the same `Shift`. In this example both hang offsets are zero, so the blue and orange dots are the two `ShoulderToWristGoal` vectors measured from `(0, 0)`. Each circle is a vertical slice through a 60 cm reach sphere.
+
+Start at the hollow dot. Moving straight down, the right arm reaches its limit after just 8 cm. Moving 12 cm to the right lets the body drop 20 cm in total. At the green dot, each wrist is 36 cm sideways and 48 cm above its shoulder, exactly 60 cm away. Any lower and at least one arm would have to stretch.
+
+## 3. Build the physics model (`FRogueHangPhysicsModelFrame`)
+
+[The rig builds one frame per active evaluation](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.cpp#L127). It packages the resting geometry from sections 1 and 2 with the current movement inputs. Positions and offsets are in world space, and distances are in centimeters.
+
+### 3.1 Establish the chest position
+
+```cpp
+const FTransform& World = ExecuteContext.GetToWorldSpaceTransform();
+const FVector Chest = (RaisedShoulders[0] + RaisedShoulders[1]) * 0.5 - Up * 7.5;
+const FVector Offsets[] = { LeftHangOffset, RightHangOffset };
+FRogueHangPhysicsModelFrame Frame;
+Frame.Drive = HangDrive;
+Frame.Up = World.TransformVectorNoScale(Up);
+Frame.RestChest = World.TransformPosition(Chest + Shift);
+```
+
+`Frame.Drive` carries the step phase, hand support information and tuning settings. `Frame.Up` points opposite gravity. The rig uses `TransformVectorNoScale` to keep it a unit vector.
+
+Follow the chest point through the calculation.
+
+| Name | Meaning |
+| --- | --- |
+| `Chest` | A point in rig space, 7.5 cm below the raised shoulder midpoint at unit scale. This offset is a modeling choice. |
+| `Frame.RestChest` | The same point after applying `Shift` and converting to world space. It describes where the two-handed hang would settle. |
+| `Swing.Chest` | The simulated chest position in world space. It can swing away from the reference and carry momentum into the next step. |
+
+### 3.2 Measure the spine length
+
+```cpp
+Frame.SpineLength = World.TransformVector(Chest - Pivot).Size();
+```
+
+`Frame.SpineLength` is the straight-line distance from the chest point to the pelvis. Translating both by `Shift` leaves that distance unchanged, so the rig measures it before the translation. The simulation keeps this distance fixed as the hip swings.
+
+### 3.3 Attach the arms
+
+Each entry in `Frame.Arms` connects a shoulder on the rigid chest to a wrist target. Index 0 is the left arm and index 1 is the right.
+
+```cpp
+for (int32 Side = 0; Side < 2; ++Side)
+{
+    auto& Arm = Frame.Arms[Side];
+    Arm.ShoulderOffset = World.TransformVector(RaisedShoulders[Side] - Chest);
+    Arm.Wrist = World.TransformPosition(RaisedShoulders[Side] + ShoulderToWristGoal[Side]);
+    Arm.RestWrist = Arm.Wrist + World.TransformVector(Offsets[Side]);
+    Arm.Span = Spans[Side] * World.GetScale3D().GetAbsMax();
+}
+```
+
+| Field | What it represents |
+| --- | --- |
+| `Arm.ShoulderOffset` | The rigid lever from the chest to the shoulder. It rotates with the chest. |
+| `Arm.Wrist` | The live wrist target, including the free hand's arc. Adding `ShoulderToWristGoal[Side]` to the raised shoulder recovers `WristGoal`. |
+| `Arm.RestWrist` | The reference wrist position the physics model uses for the resting hang. At idle it coincides with `Arm.Wrist`. |
+| `Arm.Span` | The maximum shoulder-to-wrist distance at the elbow angle limit, scaled to world units. |
+
+**Why does the physics model need `Arm.RestWrist`?** When the right hand releases, `Arm.Wrist` follows the hand's arc toward the next grip. `Arm.RestWrist` stays at the original grip during the reach. This lets the hand swing freely without shifting the resting chest position calculated in section 2.
+
+For example, if the hand swings 10 cm right and 5 cm down, [Mover calculates `RightHangOffset`](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_HangTraverse.cpp#L550) as 10 cm left and 5 cm up. Adding that offset to the live wrist position recovers `Arm.RestWrist`. In the diagram, the orange sphere stays centered at `(+48, +28)`. Once the pull begins, both reference grips advance together.
+
+`TransformPosition` converts the wrist location into a world point. `TransformVector` rotates and scales the offsets without adding the rig's world position.
+
+## 4. Initialize and advance the physics simulation (`FRogueHangPhysicsState`)
+
+Follow the two inputs at the top. [Mover publishes the hand targets and movement settings](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_HangTraverse.cpp#L452), and the incoming animation supplies the skeleton. The green loop shows what the physics model keeps between evaluations. The orange section shows how Control Rig uses that state to pose the character before hand IK.
+
+![Hanging climb workflow for sections 4 and 5. Control Rig builds Frame from Mover and animation inputs. Advance runs fixed Integrate steps and preserves Swing. The rig copies the simulated pose, adjusts reach, writes the bones and passes the pose to final hand IK.](images/swing-body-physics-workflow.png)
+
+The rig rebuilds `Frame` each evaluation. [The rig node keeps `Swing`](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.h#L56) between evaluations so the body carries its position and momentum into the next step. [This call](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.cpp#L143) connects the two.
+
+```cpp
+Swing.Advance(Frame, ExecuteContext.GetDeltaTime<float>());
+```
+
+[On initialization](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L262), the hip starts directly below the chest.
+
+```cpp
+Chest = Frame.RestChest;
+Hip = Chest - Frame.Up * Frame.SpineLength;
+```
+
+On subsequent evaluations, [`Advance` accumulates elapsed time](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L323) and runs [`Integrate`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L62) in [fixed steps of 1/240 second](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L10). At 60 frames per second that usually means four physics steps per frame.
+
+1. **Supporting arms pull on the chest.** [Each loaded arm acts like a damped spring](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L105). Its pull can move the chest and turn it because the force acts at the shoulder. A free wrist contributes no force or torque.
+2. **The hip swings below the chest.** [The solver updates velocities from forces, then positions from velocities](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L159). The hip can lag behind a moving chest even if the chest stays level. The solver enforces the spine length and the supporting arms' reach limits.
+3. **The thighs trail the hip.** The hip swinging below the chest is the second pendulum. [Both thighs share a separate angular spring](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L205) driven by hip acceleration. `LegLean` is its rotation in radians and `LegRate` is its rate in radians per second. The thighs exert no force back on the hip.
+
+## 5. Apply the simulated motion to the skeleton
+
+[The rig copies the simulated positions](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.cpp#L144) into `PoseChest` and `PoseHip`. During a reach, it can adjust these copies to prepare for the next grip. This explains why you may see the torso lift while a free hand is still in flight.
+
+The rig converts the motion back into rig space and [checks both arms against their live wrist targets](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.cpp#L179). It then [writes the pose to the bones](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.cpp#L206).
+
+| Bone | What drives it |
+| --- | --- |
+| Pelvis | The corrected `Shift` moves the body. `SpineTilt` aligns the torso with the line between `PoseHip` and `PoseChest`. |
+| Upper spine (`spine_05`) | The rig cancels the inherited spine tilt and applies `ChestTilt` from `Swing.ChestAngle`. This lets the shoulders stay level while the hip swings sideways. |
+| Both thighs | The rig cancels the same inherited tilt and applies `LegTilt` from `Swing.LegLean`. |
+
+Finally, [the rig applies the clavicle lift and restores each wrist's orientation](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.cpp#L264). The final hand IK can then place the palms on their targets.
+
+## Worked example — Check the geometry by hand
+
+[The swing test](../../Source/ActionRoguelike/Player/Movement/RogueClimbSuspensionTests.cpp#L25) supplies a simple example in world centimeters. These are test values. The live rig measures the character each evaluation.
+
+Take `Up = (0, 0, 1)`, a chest at `(0, 0, -69)`, and a spine length of 41 cm. With zero chest rotation, follow the right arm.
+
+```text
+Hip            = Chest - Up * 41              = (0,  0, -110)
+Right shoulder = Chest + (0, 19, 7.5)         = (0, 19, -61.5)
+Right wrist    =                                (0, 24,   0)
+Shoulder to wrist = Right wrist - Right shoulder = (0, 5, 61.5)
+Arm span       = sqrt(5² + 61.5²)             ≈ 61.70 cm
+```
+
+[The next part of the test](../../Source/ActionRoguelike/Player/Movement/RogueClimbSuspensionTests.cpp#L42) runs two copies of the same left-hand-supported hang for 18 ticks. Only one copy moves the free right wrist. Both finish with the same chest position, hip position and chest spin. That is a useful way to see the difference between moving a hand target and moving a support.
+
+## 6. Where does the pulling force come from?
+
+Imagine hanging still from both hands. You want to lift your right hand to reach the next grip. **How can the left arm start pulling harder while its wrist and shoulder are still in the same places?**
+
+The model mimics muscle contraction by shortening the **rest length of the supporting arm's spring**. With the wrist and shoulder still the same distance apart, the spring is now stretched farther beyond its rest length. That extra tension starts the pull.
+
+### Two ways to increase tension
+
+[Inside `Integrate()`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L116), `Delta.Size()` is the actual distance from the simulated shoulder to the live wrist. [`ArmLength()`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L32) returns `Length`, the spring's desired rest length for this phase of the stride. The difference is the spring's extension.
+
+| Example | Actual distance | Spring rest length | Extension |
+| --- | ---: | ---: | ---: |
+| Hanging still | 56 cm | 54 cm | 2 cm |
+| Passive stretch as the shoulder moves away from the grip | 60 cm | 54 cm | 6 cm |
+| Active contraction before the shoulder moves | 56 cm | 50 cm | 6 cm |
+
+These illustrative values hold stiffness constant and ignore damping. Both changes produce the same spring tension. A fixed rest length would allow passive stretch, but the climber would need another way to initiate a pull from a stationary hang.
+
+Even at idle, the spring already carries tension. [The solver subtracts a small preload](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L134) from the reference shoulder-to-wrist distance so each arm can support roughly half the body's weight. `Arm.RestWrist` helps measure that reference distance. `Arm.Span` sets the hard reach limit.
+
+### From a left-arm pull to a right-hand reach
+
+1. **Prepare.** With `ArmContraction = 1`, [the sequencer shortens the left spring's target by up to 4 cm](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L37) while relaxing the right arm. The left arm takes more of the load.
+2. **Pull at the shoulder.** [The solver applies tension toward the planted wrist](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L140). The arm can pull but cannot push. Because the shoulder sits off-center, the pull can both move and rotate the chest.
+3. **Reach.** Once the right hand releases, [only the left arm supplies support](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.h#L99). The right hand follows its animated arc while the hip swings beneath the moving chest.
+
+When tuning the motion, **Arm Contraction** controls how much the spring shortens. **Arm Stiffness** controls how strongly it pulls for each centimeter of extension.
+
+### How the spring rest length changes during a stride
+
+Follow a stride led by the **right hand**. The curves show how much [`ArmLength()`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L32) adds to or subtracts from each supporting arm's baseline, `Rest`. The baseline already includes preload and can change as the pose changes. If `Rest` is 54 cm and the blue curve reads −4 cm, the left spring wants to be 50 cm long. The shoulder may still be 56 cm from the wrist.
+
+![Spring rest length targets for a right-hand lead. On a forward step the left spring stays shortened until the right hand lands. On a sideways or diagonal step it lengthens through the pull before releasing.](images/swing-body-physics-arm-lengths.png)
+
+**Read the gap at 0.40 s.** The right hand has just landed. In the forward stride, the blue curve ends immediately because the left hand releases. In the sideways stride, the blue curve continues through Pull because the left hand stays planted. A gap means [the solver skips that arm's spring](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L111). A value of zero means the spring is at its usual preloaded target.
+
+| Phase | Left arm, initially supporting | Right arm, leading |
+| --- | --- | --- |
+| Prepare | Shortens by 4 cm to take more weight. | Lengthens by 5.5 cm to unload before release. |
+| Reach | Shortens to −5.6 cm halfway through. Holds there for forward travel or eases back to −2 cm for sideways travel. | Swings freely toward the new grip. |
+| Pull | Releases on a forward step. On a sideways step, lengthens from −2 cm to +6 cm before release. | Starts at the catch length and moves toward −4.4 cm. |
+| Follow | Swings to the matching grip. | Eases from −4.4 cm to −3.8 cm while carrying the body. |
+| Settle | Lands and returns from its catch length to baseline. | Returns to baseline. Both targets then stay there for the rest of the phase. |
+
+**Why are the catch markers open?** [`Advance()` measures the arm at contact](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L318), so the starting target depends on the landing pose. The diagram assumes a 60 cm catch and a 58 cm baseline. That gives +2 cm at an ordinary catch. For the [forward handoff](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L136), the solver subtracts twice the preload so the new arm takes the load immediately. With 2 cm of preload, the target starts at 56 cm, or −2 cm on the chart.
+
+The chart uses the [default phase durations](../../Source/ActionRoguelike/Player/Movement/ClimbSettings/RogueClimbLocomotionSettings.h#L216), [eased phase progress](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_HangTraverse.cpp#L318) and `ArmContraction = 1`. Halving `ArmContraction` turns the −5.6 cm reach target into −2.8 cm. The +5.5 cm and +6 cm unloading offsets keep their full values.

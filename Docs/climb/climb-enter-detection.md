@@ -279,6 +279,9 @@ offset ← offset · 0.5^(dt / ClimbVisualEaseHalfLife)        ClimbVisualEaseHa
     - Its label gives the lean from vertical: + is a slab, − an overhang.
 
 ## Further reading: body swing (for the planned pendulum entry)
+
+For the existing ceiling implementation, see [Body swing physics](swing-body-physics.md). The notes below explore how a swing could work during a fast grab.
+
 A fast grab will catch with the **hands first**. The lower body hangs and swings about the hands, and the legs grab once the swing settles: sideways at a high sideways speed, or at a ledge, where the legs stay hanging. Physically the body is a pendulum pivoting at the hands, so a natural settle is slow:
 
 ```

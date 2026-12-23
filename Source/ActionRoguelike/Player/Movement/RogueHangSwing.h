@@ -33,9 +33,10 @@ struct FClimbHangLookSettings
 	float SmoothingTime = 0.14f;
 };
 
-/** One snapshot per animation update. A traveling hand still has full IK weight. */
+/** Mover's commands for one animation update. Supports() selects the load-bearing arms.
+ *  A traveling hand keeps full IK weight while its spring is unloaded. */
 USTRUCT(BlueprintType)
-struct FRogueHangDrive
+struct FRogueHangPhysicsModelDrive
 {
 	GENERATED_BODY()
 
@@ -103,27 +104,49 @@ struct FRogueHangDrive
 	}
 };
 
-/** World-space centimeters. Both sets of wrists are derived from the same rigid palm offsets.
- *  The reference pair moves together, while the actual wrists can be mid-arc. */
-struct FRogueHangFrame
+/**
+ * Control Rig builds this geometry from the incoming pose and palm targets each evaluation.
+ * Positions and offsets are in world space, distances in cm. The diagram shows a resting hang from the front.
+ *
+ * Arms[0].Wrist o                         o Arms[1].Wrist   Up ^
+ *                \                       /                     |
+ *                 \  arm springs, each  /                      |
+ *                  \ limited by Span   /
+ *       shoulder L  o-----------------o  shoulder R
+ *                    \               /   rigid shoulder offsets
+ *                     \______o______/    Chest (mass and rotation)
+ *                            |
+ *                            | SpineLength (fixed, free to swing)
+ *                            |
+ *                            o Hip (second mass)
+ *                           / \          both thighs
+ *                          /   \         follow LegLean
+ *
+ * Each supporting wrist pulls on its own shoulder, producing both force and torque
+ * on the chest. The hip swings from the chest with resistance to bending. The legs
+ * follow hip acceleration without applying forces back to either mass.
+ */
+struct FRogueHangPhysicsModelFrame
 {
-	FRogueHangDrive Drive;
-	FVector Up;
-	FVector RestChest;
-	double SpineLength;
+	FRogueHangPhysicsModelDrive Drive;
+	FVector Up;         // Unit vector opposite gravity.
+	FVector RestChest;  // Two-hand reference position, 7.5 cm below the raised shoulder midpoint at unit scale.
+	double SpineLength; // Chest-to-pelvis distance measured from the rig.
+
 	struct FArm
 	{
-		FVector ShoulderOffset;
-		FVector Wrist;
-		FVector RestWrist;
-		double Span;
+		FVector ShoulderOffset; // Chest to shoulder before applying the simulated chest rotation.
+		FVector Wrist;          // Live wrist target derived from the palm, including the free hand's arc.
+		FVector RestWrist;      // Reference target that travels with the pair, independent of the arc.
+		double Span;            // Maximum shoulder-to-wrist distance at the rig's elbow angle limit.
 	};
-	FArm Arms[2];
+	FArm Arms[2]; // 0 = left, 1 = right.
 };
 
-/** Per rig instance. Never carry these positions with the capsule or feed back the final IK pose. */
+/** World-space simulation state retained by each suspended pose node between evaluations.
+ *  Never carry these positions with the capsule or feed back the final IK pose. */
 USTRUCT()
-struct FRogueHangSwing
+struct FRogueHangPhysicsState
 {
 	GENERATED_BODY()
 
@@ -141,23 +164,27 @@ struct FRogueHangSwing
 	FVector ChestAngle = FVector::ZeroVector;
 	UPROPERTY()
 	FVector Spin = FVector::ZeroVector;
+
+	// Both thighs share one damped angular spring driven by changes in hip velocity.
+	// The second pendulum is the hip swinging from the chest along the fixed-length spine.
 	UPROPERTY()
-	FVector LegLean = FVector::ZeroVector;
+	FVector LegLean = FVector::ZeroVector; // World-space rotation vector applied to the thighs (radians).
 	UPROPERTY()
-	FVector LegRate = FVector::ZeroVector;
+	FVector LegRate = FVector::ZeroVector; // Rate of change of LegLean (radians per second).
+
 	UPROPERTY()
 	FVector PreviousLeft = FVector::ZeroVector;
 	UPROPERTY()
 	FVector PreviousRight = FVector::ZeroVector;
 	UPROPERTY()
-	FRogueHangDrive PreviousDrive;
+	FRogueHangPhysicsModelDrive PreviousDrive;
 	UPROPERTY()
 	double CatchLength = 0;
 	UPROPERTY()
 	double Remainder = 0;
 
-	void Advance(const FRogueHangFrame& Frame, double DeltaTime);
-	void GetReachPose(const FRogueHangFrame& Frame, int32 Lead, const FVector& LandingWrist, double Progress,
+	void Advance(const FRogueHangPhysicsModelFrame& Frame, double DeltaTime);
+	void GetReachPose(const FRogueHangPhysicsModelFrame& Frame, int32 Lead, const FVector& LandingWrist, double Progress,
 		FVector& OutChest, FVector& OutHip) const;
-	double LiftForWrist(const FRogueHangFrame::FArm& Arm, const FVector& Wrist, const FVector& Up) const;
+	double LiftForWrist(const FRogueHangPhysicsModelFrame::FArm& Arm, const FVector& Wrist, const FVector& Up) const;
 };

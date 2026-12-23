@@ -34,7 +34,7 @@ struct FRigUnit_RogueClimbSuspendedIdle : public FRigUnit_HighlevelBaseMutable
 	FVector RightHangOffset = FVector::ZeroVector;
 
 	UPROPERTY(meta = (Input))
-	FRogueHangDrive HangDrive;
+	FRogueHangPhysicsModelDrive HangDrive;
 
 	UPROPERTY(meta = (Input, ClampMin = "0", ClampMax = "1"))
 	float Weight = 0.0f;
@@ -53,7 +53,7 @@ struct FRigUnit_RogueClimbSuspendedIdle : public FRigUnit_HighlevelBaseMutable
 	float ElbowAngle = 164.0f;
 
 	UPROPERTY()
-	FRogueHangSwing Swing;
+	FRogueHangPhysicsState Swing;
 
 	UPROPERTY()
 	float LookYaw = 0.f;

@@ -15,7 +15,7 @@ A point of the skin is a triangle and barycentric weights on it, the same anchor
 | Sustained climb: the body and the held limbs ride the skin, the tick order, a let-go keeps the skin's velocity | Body and limbs ride the skin: seen in PIE. The rest of the checklist as the test scene grows |
 | The climber's own up: rides the skin's roll, settles to gravity's while moving; corner turn and mantle up wait for upright | The settle seen in PIE (a 45° roll, A / D), kept at 60°/s. The rest of the checklist as the test scene grows |
 | Turn in place on input, hands first (the "lizard turn") | Covered by `ActionRoguelike.Climb.CeilingAndTurn` |
-| The swing when violent motion shakes the feet loose, including head-down rolls | Planned after ceiling climbing. See [wall clearance during giant swings](hang.md#wall-clearance-during-giant-swings). |
+| The swing when violent motion shakes the feet loose, including head-down rolls | Planned after ceiling climbing. See the [existing ceiling swing model](swing-body-physics.md) and the [proposed wall clearance during giant swings](hang.md#wall-clearance-during-giant-swings). |
 | Corner turn: its three spots ride the skin (the start, the crease, the new face), locked holds their own; the End search's direction from the turn's side; the corner rest is its idle (the re-grip queue) | Built 2026-12-16, not tried in PIE |
 | Mantle up / down | To do: their warp targets are kept in world space |
 

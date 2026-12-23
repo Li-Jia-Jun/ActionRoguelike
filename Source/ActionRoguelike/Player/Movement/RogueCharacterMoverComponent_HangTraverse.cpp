@@ -493,7 +493,7 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	LeftHandPin.LocalHangForward = RightHandPin.LocalHangForward = Forward;
 	LeftHandPin.LocalHangOffset = RightHandPin.LocalHangOffset = FVector::ZeroVector;
 	// Publish only. This runs both before and after the swept move. The rig advances once, in world space.
-	FRogueHangDrive& Drive = LeftHandPin.HangDrive;
+	FRogueHangPhysicsModelDrive& Drive = LeftHandPin.HangDrive;
 	Drive.bEnabled = bHangControlsMove;
 	Drive.Phase = HangStep.Phase;
 	Drive.Progress = HangStep.Progress;

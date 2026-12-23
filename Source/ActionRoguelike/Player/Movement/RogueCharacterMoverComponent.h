@@ -120,7 +120,7 @@ struct FClimbLimbPin
 
 	// Shared ceiling stride state, read once from the left grip by the suspended pose node.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
-	FRogueHangDrive HangDrive;
+	FRogueHangPhysicsModelDrive HangDrive;
 
 	// Feet fade out of plant IK with this alpha. Hands stay pinned and use it for the suspended ceiling pose.
 	// Ordinary wall hangs keep the hand alpha at zero and use ClimbBodyShift.

@@ -12,9 +12,24 @@ namespace RogueHangSwing
 	constexpr double Inertia = 16500.0;
 	constexpr double Gravity = 980.0, ArmSpring = 17600.0;
 
+	// Chest velocity damping rates (1/s). Body Swing Damping scales only the horizontal rate.
+	constexpr double ChestVerticalDampingRate = 1.1;
+	constexpr double ChestHorizontalDampingRate = 5.5;
+
+	// Torso spring (N m/rad) and damping (N m s/rad). The gains scale the profile setting.
+	constexpr double BaseAngularStiffness = 900.0;
+	constexpr double AngularStiffnessGain = 660.0;
+	constexpr double UnbracedStiffnessScale = 0.5;
+	constexpr double BaseAngularDamping = 42.0;
+	constexpr double AngularDampingGain = 57.0;
+
+	// Torque has two powers of length. The solver uses kg cm^2/s^2 to match Inertia.
+	constexpr double CentimetersPerMeter = 100.0;
+	constexpr double NewtonMetersToSolverTorque = CentimetersPerMeter * CentimetersPerMeter;
+
 	// Signed change in relaxed arm length, measured from this rig's two-hand rest.
 	// A small pull unloads the free hand. The reach pose shares the lateral distance between arms.
-	double ArmLength(const FRogueHangDrive& Drive, bool bLead, double Rest, double Catch)
+	double ArmLength(const FRogueHangPhysicsModelDrive& Drive, bool bLead, double Rest, double Catch)
 	{
 		const double T = Drive.Progress;
 		// Scale active shortening only. Preserve the slack of an unloaded arm, the
@@ -44,9 +59,12 @@ namespace RogueHangSwing
 		}
 	}
 
-	void Integrate(FRogueHangSwing& S, const FRogueHangFrame& Frame, const FVector* Wrist, const FVector* Speed,
-		const FRogueHangDrive& Drive)
+	// Simulate one fixed time step. Apply forces and torques, move the chest and hip,
+	// enforce spine and arm lengths, then let the thighs follow the hip.
+	void Integrate(FRogueHangPhysicsState& S, const FRogueHangPhysicsModelFrame& Frame, const FVector* Wrist, const FVector* Speed,
+		const FRogueHangPhysicsModelDrive& Drive)
 	{
+		// Brace during the reach, relax through the pull and follow, then damp the remaining swing.
 		const FVector Down = -Frame.Up;
 		const double Progress = Drive.Progress;
 		double Brace = 1.0;
@@ -65,15 +83,27 @@ namespace RogueHangSwing
 		// Start braking the hips as the trailing hand closes, before two-hand support returns.
 		const double Brake = Drive.Phase == ERogueHangPhase::Follow ? Progress :
 			(Drive.Phase == ERogueHangPhase::Settle ? 1.0 - Progress : 0.0);
-		const FVector Carry = Drive.Supports(0) && Drive.Supports(1)
+
+		// Damp motion relative to the loaded grips so a moving ceiling can carry the body.
+		const FVector SupportVelocity = Drive.Supports(0) && Drive.Supports(1)
 			? (Speed[0] + Speed[1]) * 0.5 : Speed[Drive.Supports(0) ? 0 : 1];
-		const FVector Relative = S.ChestVelocity - Carry;
-		const FVector PrevHipVelocity = S.HipVelocity;
-		FVector Force = ChestMass * (Down * (Gravity - 1.1 * (Relative | Down))
-			- FVector::VectorPlaneProject(Relative, Down) * (5.5 * SwingDamping));
-		FVector Torque = -10000.0 * ((900.0 + 660.0 * Drive.TorsoAngularStiffness * (0.5 + Brace)) * S.ChestAngle
-			+ (42.0 + 57.0 * Drive.TorsoAngularStiffness) * S.Spin);
-		// Keep the damping ratio stable as the arm spring changes stiffness.
+		const FVector RelativeChestVelocity = S.ChestVelocity - SupportVelocity;
+		const double DownSpeed = FVector::DotProduct(RelativeChestVelocity, Down);
+		const FVector HorizontalVelocity = FVector::VectorPlaneProject(RelativeChestVelocity, Down);
+		const double DownAcceleration = Gravity - ChestVerticalDampingRate * DownSpeed;
+		const FVector HorizontalAcceleration = -HorizontalVelocity * (ChestHorizontalDampingRate * SwingDamping);
+		FVector Force = ChestMass * (Down * DownAcceleration + HorizontalAcceleration);
+
+		// The spring restores the neutral chest orientation. Damping opposes rotation.
+		const double AngularStiffness = BaseAngularStiffness
+			+ AngularStiffnessGain * Drive.TorsoAngularStiffness * (UnbracedStiffnessScale + Brace);
+		const double AngularDamping = BaseAngularDamping + AngularDampingGain * Drive.TorsoAngularStiffness;
+		const FVector SpringTorque = -AngularStiffness * S.ChestAngle;
+		const FVector DampingTorque = -AngularDamping * S.Spin;
+		FVector Torque = NewtonMetersToSolverTorque * (SpringTorque + DampingTorque);
+
+		// Each supporting arm pulls at its shoulder, so it can both move and rotate the chest.
+		// Scale damping with the square root of stiffness to keep the damping ratio stable.
 		const double ArmDamping = 680.0 * FMath::Sqrt(Drive.ArmStiffness);
 		const FQuat Rotation = FQuat::MakeFromRotationVector(S.ChestAngle);
 		for (int32 Side = 0; Side < 2; ++Side)
@@ -116,15 +146,17 @@ namespace RogueHangSwing
 			Torque += (Lever ^ Pull) * (1.0 - Counter);
 		}
 
-		// A damped bend resists the hips lagging the chest. Its equal and opposite forces
-		// cannot create travel. All sideways drive comes from the loaded shoulders.
+		// The spine resists hip lag with equal and opposite forces on the chest and hip.
 		const FVector Axis = (S.Hip - S.Chest).GetSafeNormal();
 		const FVector Bend = FVector::VectorPlaneProject(Down * ((40.0 + 200.0 * Drive.SpineStiffness * Brace) * Frame.SpineLength)
 			- (S.HipVelocity - S.ChestVelocity) * (27.0 + 106.0 * SpineDamping), Axis);
-		const FVector HipRelative = S.HipVelocity - Carry;
+		const FVector PrevHipVelocity = S.HipVelocity;
+		const FVector HipRelative = S.HipVelocity - SupportVelocity;
 		const FVector HipVertical = Down * (HipRelative | Down);
 		const FVector HipDrag = HipRelative * (0.18 + 1.8 * Brake)
 			+ 1.28 * ((HipRelative - HipVertical) * SwingDamping + HipVertical * VerticalDamping);
+
+		// Update velocities first, then use them to advance positions and chest rotation.
 		S.ChestVelocity += (Force - Bend) * (Step / ChestMass);
 		S.HipVelocity += (Down * Gravity + Bend / HipMass - HipDrag) * Step;
 		S.Spin += Torque * (Step / Inertia);
@@ -132,9 +164,8 @@ namespace RogueHangSwing
 		S.Hip += S.HipVelocity * Step;
 		S.ChestAngle = (S.ChestAngle + S.Spin * Step).GetClampedToMaxSize(0.44);
 
-		// Alternate the fixed spine length and unilateral arm limits. Remove only separating
-		// speed at a taut arm. Converting the position correction to a velocity would kick
-		// the torso when a grip lands beyond the current reach.
+		// Correcting the spine can stretch an arm and vice versa, so alternate the two checks.
+		// At full reach, stop further extension without turning the correction into a kick.
 		for (int32 Iteration = 0; Iteration < 5; ++Iteration)
 		{
 			const FVector Spine = S.Hip - S.Chest;
@@ -170,14 +201,15 @@ namespace RogueHangSwing
 				S.Spin -= Moment * (Impulse / Inertia);
 			}
 		}
-		// Legs trail the pelvis without applying a second force to the body.
+
+		// Hip acceleration drives a visual spring shared by both thighs. It exerts no force on the hip.
 		S.LegRate -= (15.7 * S.LegLean + 4.4 * S.LegRate) * Step
 			+ (Down ^ (S.HipVelocity - PrevHipVelocity).GetClampedToMaxSize(25.0)) * 0.0115;
 		S.LegLean = (S.LegLean + S.LegRate * Step).GetClampedToMaxSize(0.65);
 	}
 }
 
-void FRogueHangSwing::GetReachPose(const FRogueHangFrame& Frame, int32 Lead, const FVector& LandingWrist, double Progress,
+void FRogueHangPhysicsState::GetReachPose(const FRogueHangPhysicsModelFrame& Frame, int32 Lead, const FVector& LandingWrist, double Progress,
 	FVector& OutChest, FVector& OutHip) const
 {
 	// Plan the shoulder position at contact. A purely vertical correction would turn
@@ -219,7 +251,7 @@ void FRogueHangSwing::GetReachPose(const FRogueHangFrame& Frame, int32 Lead, con
 	OutHip = OutChest + Axis * Frame.SpineLength;
 }
 
-double FRogueHangSwing::LiftForWrist(const FRogueHangFrame::FArm& Arm, const FVector& Wrist, const FVector& Up) const
+double FRogueHangPhysicsState::LiftForWrist(const FRogueHangPhysicsModelFrame::FArm& Arm, const FVector& Wrist, const FVector& Up) const
 {
 	const FVector Lever = FQuat::MakeFromRotationVector(ChestAngle).RotateVector(Arm.ShoulderOffset);
 	const FVector Delta = Wrist - Chest - Lever;
@@ -227,15 +259,19 @@ double FRogueHangSwing::LiftForWrist(const FRogueHangFrame::FArm& Arm, const FVe
 	return Remaining > 0.0 ? FMath::Max(0.0, (Delta | Up) - FMath::Sqrt(Remaining)) : 0.0;
 }
 
-void FRogueHangSwing::Advance(const FRogueHangFrame& Frame, double DeltaTime)
+// Advance the persistent swing state by one rig evaluation. Handle new grips once,
+// then sample the moving supports for each fixed step that Integrate runs.
+void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, double DeltaTime)
 {
 	using namespace RogueHangSwing;
-	const FRogueHangDrive& Drive = Frame.Drive;
+	const FRogueHangPhysicsModelDrive& Drive = Frame.Drive;
 	const FVector Old[] = { PreviousLeft, PreviousRight };
 	const FVector Current[] = { Frame.Arms[0].Wrist, Frame.Arms[1].Wrist };
+
+	// Start at rest on entry or after a discontinuity that would produce a false grip velocity.
 	if (!bActive || DeltaTime > 0.1 || FVector::Dist(Old[0], Current[0]) > 55.0 || FVector::Dist(Old[1], Current[1]) > 55.0)
 	{
-		*this = FRogueHangSwing();
+		*this = FRogueHangPhysicsState();
 		bActive = true;
 		Chest = Frame.RestChest;
 		Hip = Chest - Frame.Up * Frame.SpineLength;
@@ -252,16 +288,20 @@ void FRogueHangSwing::Advance(const FRogueHangFrame& Frame, double DeltaTime)
 	{
 		return;
 	}
+
+	// Apply a requested test nudge once, even if this evaluation runs several physics steps.
 	if (Drive.Nudge && PreviousDrive.Nudge != Drive.Nudge)
 	{
 		ChestVelocity += (Frame.Arms[1].ShoulderOffset - Frame.Arms[0].ShoulderOffset).GetSafeNormal()
 			* (Drive.Nudge > 0 ? 172.0 : -172.0);
 	}
+
+	// Estimate grip velocities and capture each newly loaded arm's length at contact.
 	FVector Speed[2];
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
 		const bool bLanding = Drive.Supports(Side) && !PreviousDrive.Supports(Side);
-		// The speed of the arriving palm is not the speed of the surface under it.
+		// Discard the free hand's approach speed on landing.
 		Speed[Side] = bLanding ? FVector::ZeroVector : (Current[Side] - Old[Side]) / DeltaTime;
 		if (bLanding)
 		{
@@ -271,29 +311,32 @@ void FRogueHangSwing::Advance(const FRogueHangFrame& Frame, double DeltaTime)
 				GetReachPose(Frame, Side, Current[Side], 1.0, Chest, Hip);
 			}
 			const FVector Lever = FQuat::MakeFromRotationVector(ChestAngle).RotateVector(Frame.Arms[Side].ShoulderOffset);
-			// The free wrist could already require a vertical reach correction in the displayed
-			// pose. On contact retain that lift, otherwise the new constraint rolls the chest
-			// to fit and the hips drop by the whole correction in one frame. Preserve momentum.
+			// Keep the lift needed to reach the new grip so the hips don't drop on contact.
 			const FVector Lift = Frame.Up * LiftForWrist(Frame.Arms[Side], Current[Side], Frame.Up);
 			Chest += Lift;
 			Hip += Lift;
 			CatchLength = FMath::Min(Frame.Arms[Side].Span, FVector::Dist(Chest + Lever, Current[Side]));
 		}
 	}
+
+	// Run whole fixed steps and carry any leftover time into the next evaluation.
 	Remainder += DeltaTime;
 	while (Remainder >= Step)
 	{
 		Remainder -= Step;
 		const double T = 1.0 - Remainder / DeltaTime;
+		// Interpolate existing supports and phase progress. A new grip starts at its landing point.
 		FVector Wrist[2];
 		for (int32 Side = 0; Side < 2; ++Side)
 		{
 			Wrist[Side] = PreviousDrive.Supports(Side) ? FMath::Lerp(Old[Side], Current[Side], T) : Current[Side];
 		}
-		FRogueHangDrive Sample = Drive;
+		FRogueHangPhysicsModelDrive Sample = Drive;
 		Sample.Progress = FMath::Lerp(PreviousDrive.Phase == Drive.Phase ? PreviousDrive.Progress : 0.f, Drive.Progress, T);
 		Integrate(*this, Frame, Wrist, Speed, Sample);
 	}
+
+	// Keep the rig inputs for the next velocity estimate and support change.
 	PreviousLeft = Current[0];
 	PreviousRight = Current[1];
 	PreviousDrive = Drive;
