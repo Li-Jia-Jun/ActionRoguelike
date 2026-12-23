@@ -122,7 +122,8 @@ struct FClimbLimbPin
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
 	FRogueHangPhysicsModelDrive HangDrive;
 
-	// Feet fade out of plant IK with this alpha. Hands stay pinned and use it for the suspended pose.
+	// Each leg layer reads its foot's alpha directly. The same alpha fades out the surface warp.
+	// Hands stay pinned and use their alpha for the suspended pose.
 	// Ordinary wall hangs keep the hand alpha at zero and use ClimbBodyShift.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
 	float HangAlpha = 0.0f;
@@ -476,22 +477,12 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool IsLowerBodyHanging() const { return bLowerBodyHanging; }
 
-	// Per-foot foothold probe results are exposed as the BlueprintReadOnly members LeftFootProbe / RightFootProbe (read
-	// `.bHanging` to drive each foot's tuck, and later `.TargetLocation`/`.TargetNormal` for the Control Rig plant IK).
-	// These convenience accessors return each foot's hang bool directly for use as a tuck alpha.
+	// Raw foothold decisions. For animation, read HangAlpha on LeftFootPin or RightFootPin.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool IsLeftFootHanging() const { return LeftFootProbe.bHanging; }
 
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool IsRightFootHanging() const { return RightFootProbe.bHanging; }
-
-	// Keep the AnimBP's normal per-leg blend outside forced hangs. While suspended the
-	// same foot alpha drives the leg layer and surface warp, including interrupted recoveries.
-	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
-	double GetClimbLegHangAlpha(bool bRightFoot, double AnimationAlpha) const
-	{
-		return IsForcedHanging() ? (bRightFoot ? RightFootPin : LeftFootPin).HangAlpha : AnimationAlpha;
-	}
 
 	// By RogueClimbLimb id: that foot's probe found no foothold (false for the hands).
 	bool IsFootHanging(int32 Limb) const;

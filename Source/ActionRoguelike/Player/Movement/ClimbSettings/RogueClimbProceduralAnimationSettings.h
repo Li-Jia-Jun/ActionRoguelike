@@ -93,10 +93,13 @@ struct ACTIONROGUELIKE_API FClimbFootIKSettings
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Foot IK", meta = (ForceUnits = "s", ClampMin = "0.0"))
 	float FootHangCooldownSeconds = 0.12f;
 
-	// A HANGING foot (its probe found no foothold) lets go: its pin releases - no approach, no lock, no idle retreat, counted
-	// as swinging by the weight shift - and its IK weight fades out at this rate, with the pin's HangAlpha fading in and its
-	// WarpWeight out alongside (1/s, exponential: ~95% in 3/speed s). Match it to the AnimBP's per-leg hang blend, or drive
-	// that blend by HangAlpha. 0 = instant.
+	// Seconds for a full linear blend between braced and dangling on a regular climb, in either direction.
+	// The leg pose and surface warp share this timing. Zero switches immediately.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Foot IK", meta = (ForceUnits = "s", ClampMin = "0.0"))
+	float LegHangBlendTime = 0.5f;
+
+	// How quickly a hanging foot releases its IK weight. Forced hangs also use this rate to drop the leg
+	// before the recovery curve takes over. Exponential (1/s), about 95% in 3/speed seconds. Zero is instant.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Foot IK", meta = (ClampMin = "0.0"))
 	float FootHangBlendSpeed = 10.0f;
 };

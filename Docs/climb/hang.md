@@ -168,7 +168,7 @@ The same detector accepts rigid and animated anchors. This first pass covers two
 ## A hanging foot lets go
 - **IK** releases the pin and fades its weight out at `FootHangBlendSpeed`. When purchase returns, ordinary climbs ease back to the stance weight at the IK follow rate. Forced hangs use the timed recovery above.
 - **Warp:** each pin publishes `WarpWeight` = `ClimbSurfaceWarpWeight × (1 − HangAlpha)`. Wire each Climb Surface Warp node's `Weight` to it, so a dangling leg keeps the hang pose.
-- **`HangAlpha`** normally follows each probe at `FootHangBlendSpeed`. During a forced hang, `Manny_AnimBlueprint` reads the foot pin through `GetClimbLegHangAlpha` so the leg layer follows the release and recovery with the warp. Otherwise the function passes through the existing `LerpByDelta` blend.
+- **`HangAlpha`** runs from 0 (braced) to 1 (dangling). The mover updates it independently on each foot pin. In regular climbing, a full transition takes **Leg Hang Blend Time** in either direction. Reversing halfway takes half as long. Forced hangs drop the leg at `FootHangBlendSpeed` and bring it back along the recovery curve.
 - **No idle-retreat step** for a hanging foot, and the leash skips it ([Stopping well](idle-retreat.md)).
 - **Weight shift:** at idle a hanging foot counts as **swinging** (unloaded), so the body leans onto the other three holds.
 - Separately, the surface warp never hunts for wall across a void: past the wall's edge it only looks about a cell around ([Surface map & warp](surface-warp.md#past-the-walls-edge-snap-then-fade)).
@@ -212,7 +212,7 @@ The same detector accepts rigid and animated anchors. This first pass covers two
 | `DeadHangLeashMaxMidAngle` | 164° | The hands' leash while hanging (180° = straight) |
 | `DeadHangShoulderClearance` | 15 cm | Shoulders in front of the wall |
 
-Also in `Procedural Animation → Foot IK`: `FootHangBlendSpeed` (10 /s), the hanging foot's release, `HangAlpha` and `WarpWeight`.
+Under **Procedural Animation → Foot IK**, **Leg Hang Blend Time** defaults to 0.5 s for the regular leg pose and surface warp. **Foot Hang Blend Speed** controls IK release and the forced-hang drop. Its native default is 10/s.
 
 ### Debug (`game.climbing.DebugClimbMove`)
 - **Orange** line + sphere from the capsule centre = the body offset (the weight shift's style; it's off in a full hang).
@@ -229,7 +229,7 @@ Also in `Procedural Animation → Foot IK`: `FootHangBlendSpeed` (10 /s), the ha
   - **idle** = arms extended. The procedural dead hang now straightens the climb idle's arms on its own, so the dead-hang idle clip is optional.
   - **moving** = the climb move blendspace's upper body ⊕ dangling legs, with the arms bent into the pull.
   - Blend by the speed fraction: `HangPose = Blend(hang_idle, climb_move ⊕ dangle_legs, GetClimbMoveSpeedFraction())`, then `Blend(braced, HangPose, smoothed IsLowerBodyHanging())`.
-- **Per-leg hang** layers come before the gross hang, switched per foot (or blended by that foot pin's `HangAlpha`). The gross hang's mask can include a little torso, so a full hang adds a slight swing.
+- **Per-leg hang** layers in `Manny_AnimBlueprint` read `ClimbLeftFootPin.HangAlpha` and `ClimbRightFootPin.HangAlpha` directly. Each layer applies `0.7 × HangAlpha` to the hanging idle pose before Control Rig. The full-body hang blend stays separate.
 - **Why rest vs motion, not wall contact:** a *stationary* bent-arm mid-pull is the uncanny pose; a moving one reads as effort. A torso-support "full-hang" state was tried and rejected.
 
 ## Hang move (parked experiments)

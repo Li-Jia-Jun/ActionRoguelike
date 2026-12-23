@@ -2777,23 +2777,30 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		}
 	}
 
-	// HangAlpha fades the surface warp off each dangling leg. A returning leg follows the
-	// forced-hang curve. A foot still over a gap keeps its normal release blend.
+	// The AnimBP leg layer and the rig's surface warp read one continuous alpha per foot.
+	// Ordinary climbs use the original linear ramp. A forced hang releases with the IK
+	// weight and joins the recovery curve when this foot finds purchase.
 	for (int32 Limb : { RogueClimbLimb::LeftFoot, RogueClimbLimb::RightFoot })
 	{
 		FClimbLimbPin* Pin = AllPins[Limb];
 		const bool bHanging = IsFootHanging(Limb);
-		if (IsForcedHanging() && ForcedHang.bRecovering && !bHanging)
+		if (!IsForcedHanging())
+		{
+			const float Target = bHanging ? 1.f : 0.f;
+			Pin->HangAlpha = Feet.LegHangBlendTime > 0.f
+				? FMath::FInterpConstantTo(Pin->HangAlpha, Target, LastPreSimDeltaSeconds, 1.f / Feet.LegHangBlendTime)
+				: Target;
+		}
+		else if (ForcedHang.bRecovering && !bHanging)
 		{
 			const auto& Foot = ForcedHang.Feet[Limb];
 			Pin->HangAlpha = Foot.StartHangAlpha * (1.f - Foot.Progress);
 		}
 		else
 		{
-			const float HangTarget = bHanging ? 1.0f : 0.0f;
 			Pin->HangAlpha = (Feet.FootHangBlendSpeed > 0.0f && LastPreSimDeltaSeconds > 0.0f)
-				? FMath::FInterpTo(Pin->HangAlpha, HangTarget, LastPreSimDeltaSeconds, Feet.FootHangBlendSpeed)
-				: HangTarget;
+				? FMath::FInterpTo(Pin->HangAlpha, 1.f, LastPreSimDeltaSeconds, Feet.FootHangBlendSpeed)
+				: 1.f;
 		}
 		Pin->WarpWeight = ClimbSurfaceWarpWeight * (1.0f - Pin->HangAlpha);
 	}
@@ -4995,10 +5002,8 @@ void URogueCharacterMoverComponent::ResolveLimbPinPredictive(FClimbLimbPin& Pin,
 {
 	const auto& FootIKSettings = Profile().FootIK;
 	const auto& LimbIKSettings = Profile().LimbIK;
-	// A HANGING foot (its probe found no foothold): no plant. Let go - unpinned, not approaching or re-gripping - and fade the
-	// weight out at FootHangBlendSpeed, in step with the foot's HangAlpha, so the IK hands the leg to the hang pose smoothly.
-	// Its Location stays frozen meanwhile (aimed where it was while it fades). Nothing approaches or locks until a foothold is
-	// back; then the stance curve takes over and the weight eases back in at the IK follow rate.
+	// Release IK toward the last target while the leg drops. When a foothold returns,
+	// the stance weight comes back at the IK follow rate or along the forced-hang recovery curve.
 	if (IsFootHanging(Limb))
 	{
 		Pin.bPinned = false;

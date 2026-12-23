@@ -33,7 +33,7 @@ rig (anim):           input pose → weight shift → Climb Surface Warp → Cli
 - `LocalLocation` / `LocalNormal`: the target in **mesh-component space**. Feed these; a world position flings the rig.
 - `Location` / `Normal`: the raw world pin (debug, and the break test).
 - `Reach`: the limb's leash limit and contact point, for the [Climb Surface Warp](surface-warp.md#reach-rule) node.
-- `HangAlpha` (feet): that foot's hang, eased at `FootHangBlendSpeed`. `WarpWeight`: the Climb Surface Warp node's `Weight`, i.e. the climb's warp, faded out while the foot hangs ([Hang](hang.md#a-hanging-foot-lets-go)).
+- Each foot pin's `HangAlpha` drives its leg layer and fades out its surface warp through `WarpWeight`. The mover uses `LegHangBlendTime` for ordinary transitions and the [forced-hang recovery curve](hang.md#forced-hang-on-a-moving-wall) when regaining purchase after a jolt. See [A hanging foot lets go](hang.md#a-hanging-foot-lets-go).
 - An unpinned pin freezes its last `Location`, so a blend-out never aims at the world origin.
 
 ### Stance curves and the contact point
