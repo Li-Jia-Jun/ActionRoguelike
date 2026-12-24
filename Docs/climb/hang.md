@@ -53,7 +53,7 @@ For **sideways and diagonal travel**, the shoulders approach the lowest position
 
 In both cases the pendulum adopts the catch pose once and keeps its velocity. A traveling hand keeps full IK weight but only locks on landing. After the capsule moves, the held targets are converted into the final mesh frame again to prevent sliding.
 
-This prototype keeps rigid wrists and leaves the dangling legs outside the original surface-aligned capsule. Large swings on giants and sharp-corner traversal are still open.
+Ceiling traversal keeps the authored wrist orientation with a fixed tilt toward the roof. The dangling legs remain outside the original surface-aligned capsule. Large swings on giants and sharp-corner traversal are still open.
 
 ### Body swing during hanging climbs
 
@@ -152,6 +152,7 @@ Use **Moving Surface → Forced Hang** in the climb profile. `game.climbing.Debu
 - **Entry** requires **Dead Hang** and a climber braced or moving on the wall. Native thresholds are 800 cm/s or 1450 cm/s² after acceleration smoothing. Set either threshold to zero to disable that trigger. A new anchor source, a hitch or a rejected teleport clears the motion history.
 - **Mid-stride catch** uses the same pair of holds as a release from rest. The mover projects both hand contacts from the braced idle clip onto the wall at the current capsule position. If one falls over a gap, that hand tries a nearby hold or its last reachable grip. Once both targets are valid, the mover stops the stride, releases the feet and loads the two grips immediately. If either hand has no hold, both pins keep their previous state.
 - **Rest Grip Blend Time** controls how long the visible palms take to reach those grips. Both start at their actual positions in the interrupted pose and ease in and out together. The default is 0.12 s. Zero snaps the palms onto the grips. This setting leaves swing timing and incoming momentum unchanged.
+- **Wrist rotation** aligns both hands with the line from the pelvis to the midpoint of the shoulders. Each hand follows that line projected onto its own grip plane, so the fingers stay parallel on a flat wall. The turn blends with the hang pose and has no separate smoothing or angle limit. The rig pivots each wrist around the planted palm before checking arm reach. The simulation keeps using the original grips.
 - **Suspension** starts the [world-space solver](swing-body-physics.md#moving-wall-entry) on the release frame. The capsule and camera follow the surface. Climb input, turns and traversal pause. **Dead Hang Blend In Speed** controls how quickly the body drops. The ceiling hand sequencer stays idle.
 - **Recovery Delay** sets the quiet time before the feet look for purchase. By default, speed and acceleration must both stay at or below 55% of their release thresholds for 0.55 s. The pelvis must be within 30 cm of the surface after subtracting its radius.
 - **Recovery Duration** sets the time from the first valid foothold to full control. The default is 1.0 s. Zero snaps to the brace. Losing both footholds or another jolt interrupts the blend. The next recovery starts from the current hang weight.

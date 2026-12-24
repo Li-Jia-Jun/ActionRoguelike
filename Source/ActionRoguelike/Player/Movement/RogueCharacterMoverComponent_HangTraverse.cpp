@@ -497,6 +497,11 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	FRogueHangPhysicsModelDrive& Drive = LeftHandPin.HangDrive;
 	Drive.bEnabled = IsHangControllingMove();
 	Drive.Wall = IsForcedHanging() ? ForcedHang.Wall : FRogueHangWallDrive();
+	if (Drive.Wall.bForced)
+	{
+		Drive.Wall.LeftPalmNormal = LeftHandPin.LocalNormal;
+		Drive.Wall.RightPalmNormal = RightHandPin.LocalNormal;
+	}
 	Drive.Phase = HangStep.Phase;
 	Drive.Progress = HangStep.Progress;
 	Drive.bRightLeads = HangStep.bRightLeads && HangStep.Phase != EHangPhase::TurnFollow;

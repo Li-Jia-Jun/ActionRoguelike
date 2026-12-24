@@ -77,6 +77,12 @@ struct FRogueHangWallDrive
 	FRogueHangContact ChestContact;
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	FRogueHangContact HipContact;
+
+	// Visual wrist pivots in rig space. The world-space arm springs still use the unturned grips.
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	FVector LeftPalmNormal = FVector::ZeroVector;
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	FVector RightPalmNormal = FVector::ZeroVector;
 };
 
 /** Mover's commands for one animation update. Supports() selects the load-bearing arms.

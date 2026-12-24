@@ -71,6 +71,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	const FVector Targets[] = { LeftPalm, RightPalm };
 	FVector RaisedShoulders[2];
 	FVector ShoulderToWristGoal[2];
+	FVector PalmOffset[2];
 	double Spans[2];
 	FQuat Shrug[2];
 	FQuat WristRotation[2];
@@ -91,7 +92,8 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 
 		const FTransform Wrist = Rig->GetGlobalTransform(Arm.Wrist);
 		WristRotation[Side] = (HandTilt * Wrist.GetRotation()).GetNormalized();
-		const FVector WristGoal = Targets[Side] - HandTilt.RotateVector(Location(Arm.Palm) - Wrist.GetLocation());
+		PalmOffset[Side] = HandTilt.RotateVector(Location(Arm.Palm) - Wrist.GetLocation());
+		const FVector WristGoal = Targets[Side] - PalmOffset[Side];
 		const FVector Elbow = Location(Arm.Elbow);
 		const double A = FVector::Dist(Shoulders[Side], Elbow);
 		const double B = FVector::Dist(Elbow, Wrist.GetLocation());
@@ -135,7 +137,8 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		// Place a rigid shoulder frame on the same two-arm solution as idle. The reference
 		// travels with the capsule pull, but only the attached wrists can accelerate the masses.
 		const FTransform& World = ExecuteContext.GetToWorldSpaceTransform();
-		const FVector Chest = (RaisedShoulders[0] + RaisedShoulders[1]) * 0.5 - Up * 7.5;
+		const FVector ShoulderMidpoint = (RaisedShoulders[0] + RaisedShoulders[1]) * 0.5;
+		const FVector Chest = ShoulderMidpoint - Up * 7.5;
 		const FVector Offsets[] = { LeftHangOffset, RightHangOffset };
 		FRogueHangPhysicsModelFrame Frame;
 		Frame.Drive = HangDrive;
@@ -198,6 +201,33 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		{
 			ShoulderToWristGoal[Side] -= RotationDelta(RaisedShoulders[Side]);
 			Shrug[Side] = ChestTilt * Shrug[Side] * ChestTilt.Inverse();
+		}
+
+		if (bWallHang)
+		{
+			// Both hands follow the same pelvis-to-shoulders axis. The final reach correction
+			// translates the entire torso, so it cannot change this direction.
+			const FVector BodyUp = ShoulderMidpoint + RotationDelta(ShoulderMidpoint) - Pivot;
+			const FVector Normals[] = { HangDrive.Wall.LeftPalmNormal, HangDrive.Wall.RightPalmNormal };
+			for (int32 Side = 0; Side < 2; ++Side)
+			{
+				const FVector Normal = Normals[Side].GetSafeNormal();
+				const int32 Knuckle = Bone(Side == 0 ? TEXT("middle_01_l") : TEXT("middle_01_r"));
+				const FVector Hand = Knuckle != INDEX_NONE ? Location(Knuckle) - Location(Arms[Side].Wrist) : PalmOffset[Side];
+				const FVector FromHand = FVector::VectorPlaneProject(Hand, Normal);
+				const FVector ToBodyUp = FVector::VectorPlaneProject(BodyUp, Normal);
+				if (Normal.IsZero() || FromHand.IsNearlyZero() || ToBodyUp.IsNearlyZero())
+				{
+					continue;
+				}
+
+				// Pivot around the contact after simulation. The reach check and hand IK must
+				// agree on the new wrist position while the palm stays planted.
+				const double Angle = FMath::Atan2(Normal | (FromHand ^ ToBodyUp), FromHand | ToBodyUp);
+				const FQuat Turn(Normal, Alpha * Angle);
+				WristRotation[Side] = (Turn * WristRotation[Side]).GetNormalized();
+				ShoulderToWristGoal[Side] += PalmOffset[Side] - Turn.RotateVector(PalmOffset[Side]);
+			}
 		}
 	}
 	const FVector BeforeReach = Shift;
