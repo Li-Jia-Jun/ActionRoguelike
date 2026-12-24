@@ -18,6 +18,7 @@ public class ActionRoguelikeEditor : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"ActionRoguelike",        // runtime metadata class URogueClimbContactMetaData
+			"UnrealEd",               // character component visualizers
 			"AnimationModifiers",     // UAnimationModifier base class (editor-only)
 			"AnimationBlueprintLibrary", // UAnimPoseExtensions / FAnimPose (component-space pose sampling)
 			// Climb shell baker: writes static mesh assets from a skeletal mesh's skin.

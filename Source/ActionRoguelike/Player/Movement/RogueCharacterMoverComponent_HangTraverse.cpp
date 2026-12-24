@@ -215,6 +215,80 @@ bool URogueCharacterMoverComponent::PlanHangTurn()
 	return true;
 }
 
+// A jolt interrupts the exchange at the current capsule position. Both physics
+// holds land now, while the visible palms and the support forces ease over.
+bool URogueCharacterMoverComponent::RefreshCeilingCatch()
+{
+	auto& State = ForcedHang;
+	auto& Wall = State.Wall;
+	if (!State.Source.IsValid() || !bDeadHangSuspended || DeadHangAlpha < 0.95f)
+	{
+		Wall.bCeilingCatch = false;
+		State.CeilingBlend = Wall.RodWeight = 0.f;
+		return false;
+	}
+
+	const auto& Settings = Profile().ForcedHang;
+	const double Ratio = HangLoadRatio();
+	if (!Wall.bCeilingCatch)
+	{
+		if (Ratio < 1.0)
+		{
+			return false;
+		}
+
+		// The extra hold beside the left palm is temporary. Restore the original
+		// pair through the first half of a turn, or finish the swap in the second.
+		if (HangStep.Phase == EHangPhase::TurnTransfer)
+		{
+			RightHandPin.Location = LeftHandPin.Location + HangStep.Left.Delta;
+			RightHandPin.Normal = HangStep.Left.ToNormal;
+		}
+		else if (HangStep.Phase == EHangPhase::TurnFollow || HangStep.Phase == EHangPhase::TurnSeat)
+		{
+			if (HangStep.Phase == EHangPhase::TurnFollow)
+			{
+				RightHandPin.Location = LeftHandPin.LastPinLocation;
+				RightHandPin.Normal = LeftHandPin.LastPinNormal;
+			}
+			bHangFacingReversed = !bHangFacingReversed;
+		}
+		for (FClimbLimbPin* Pin : { &LeftHandPin, &RightHandPin })
+		{
+			// During a reach the capsule is still over the old pair. During
+			// follow the landing already belongs to the new row.
+			if (!Pin->bPinned && (HangStep.Phase == EHangPhase::Reach || HangStep.Phase == EHangPhase::TurnReach
+				|| (HangStep.Phase == EHangPhase::Pull && HangStep.Progress < 0.5f)))
+			{
+				Pin->Location = Pin->LastPinLocation;
+				Pin->Normal = Pin->LastPinNormal;
+			}
+			// CarryClimbLimbsWithSkin already advanced the displayed palm.
+			Pin->RegripSwingFrom = Pin->DisplayedWorld;
+			Pin->Weight = 1.f;
+			Pin->bApproaching = false;
+			RogueHang::Land(*Pin);
+		}
+		HangStep = FHangStep();
+		PendingHangHeading = FVector2D::ZeroVector;
+		bHangTurnQueued = false;
+		Wall.bCeilingCatch = true;
+		State.QuietTime = 0.0;
+		State.RestGripProgress = 0.f;
+	}
+	const float Dt = LastPreSimDeltaSeconds;
+	State.RestGripProgress = Settings.RestGripBlendTime > 0.f
+		? FMath::Min(1.f, State.RestGripProgress + Dt / Settings.RestGripBlendTime) : 1.f;
+	State.QuietTime = Ratio <= Settings.RecoveryFraction ? State.QuietTime + Dt : 0.0;
+	const bool bRelease = Ratio < 1.0 && Ratio <= Settings.RecoveryFraction
+		&& State.QuietTime >= Settings.RecoveryDelay && State.RestGripProgress >= 1.f;
+	constexpr float BlendSeconds = 0.15f;
+	State.CeilingBlend = FMath::Clamp(State.CeilingBlend + (bRelease ? -Dt : Dt) / BlendSeconds, 0.f, 1.f);
+	Wall.RodWeight = FMath::SmoothStep(0.f, 1.f, State.CeilingBlend);
+	Wall.bCeilingCatch = !bRelease || State.CeilingBlend > 0.f;
+	return Wall.bCeilingCatch;
+}
+
 void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdContext& InputCmd)
 {
 	using namespace RogueHang;
@@ -227,6 +301,8 @@ void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdCont
 		&& Profile().DeadHang.bDeadHang && HasGrip(LeftHandPin) && HasGrip(RightHandPin);
 	if (!bHangControlsMove)
 	{
+		ForcedHang.Wall.bCeilingCatch = false;
+		ForcedHang.CeilingBlend = ForcedHang.Wall.RodWeight = 0.f;
 		if (bStepping)
 		{
 			for (FClimbLimbPin* Pin : { &LeftHandPin, &RightHandPin })
@@ -245,6 +321,11 @@ void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdCont
 		return;
 	}
 
+	UpdateHangContacts();
+	if (RefreshCeilingCatch())
+	{
+		return;
+	}
 	FVector2D Heading = GetClimbStickHeading(InputCmd);
 	// Only the straight back sector requests a turn. Remember a tap while a stride
 	// finishes and consume a held S until released, even after the facing flips.
@@ -496,7 +577,7 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	// Publish only. This runs both before and after the swept move. The rig advances once, in world space.
 	FRogueHangPhysicsModelDrive& Drive = LeftHandPin.HangDrive;
 	Drive.bEnabled = IsHangControllingMove();
-	Drive.Wall = IsForcedHanging() ? ForcedHang.Wall : FRogueHangWallDrive();
+	Drive.Wall = Drive.bEnabled ? ForcedHang.Wall : FRogueHangWallDrive();
 	if (Drive.Wall.bForced)
 	{
 		Drive.Wall.LeftPalmNormal = LeftHandPin.LocalNormal;
@@ -515,7 +596,7 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	Drive.ArmStiffness = FMath::Clamp(Swing.ArmStiffness, 0.25f, 2.f);
 	Drive.ArmContraction = FMath::Clamp(Swing.ArmContraction, 0.f, 2.f);
 	Drive.Nudge = RogueHang::Nudge.GetValueOnGameThread();
-	if (IsForcedHanging() && ForcedHang.RestGripProgress < 1.f)
+	if ((IsForcedHanging() || Drive.Wall.bCeilingCatch) && ForcedHang.RestGripProgress < 1.f)
 	{
 		// Send the rig the difference between the visual palm and its load-bearing grip.
 		for (FClimbLimbPin* Pin : { &LeftHandPin, &RightHandPin })

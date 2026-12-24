@@ -1100,6 +1100,13 @@ void URogueCharacterMoverComponent::UpdateClimbCreatureIgnore(bool bInClimbMode)
 
 namespace RogueClimbRide
 {
+	// A single rigid teleport can carry a body on one mesh and grips on an attached mesh.
+	static bool RidesTeleportedBase(const FRogueRideAnchor& Anchor, const USceneComponent* Base)
+	{
+		const USceneComponent* Part = Base ? Anchor.Component.Get() : nullptr;
+		return Part && (Part == Base || Part->IsAttachedTo(Base));
+	}
+
 	// A cached world point rides the motion; a zero point is an unset cache and stays unset.
 	static void MovePoint(const FRogueRideMotion& Motion, FVector& Point)
 	{
@@ -1125,16 +1132,17 @@ namespace RogueClimbRide
 
 void URogueCharacterMoverComponent::TeleportWithClimbBase(const USceneComponent* Base)
 {
-	if (Base && IsClimbing() && ClimbBodyAnchor.Ride.Component.Get() == Base)
+	if (IsClimbing() && RogueClimbRide::RidesTeleportedBase(ClimbBodyAnchor.Ride, Base))
 	{
-		CarryClimbWithSkin(/*bTeleport*/ true);
+		CarryClimbWithSkin(Base);
 	}
 }
 
-void URogueCharacterMoverComponent::CarryClimbWithSkin(bool bTeleport)
+void URogueCharacterMoverComponent::CarryClimbWithSkin(const USceneComponent* TeleportedBase)
 {
 	SCOPE_CYCLE_COUNTER(STAT_ClimbRideSkin);
 	using namespace RogueClimbRide;
+	const bool bTeleport = TeleportedBase != nullptr;
 
 	bClimbCarriedThisTick = false;
 	ClimbCarryRotation = FQuat::Identity;
@@ -1176,7 +1184,7 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin(bool bTeleport)
 
 	// A coordinated teleport resets the swing history and contributes no spin or launch velocity.
 	SampleClimbRide(bBodyRides && !bTeleport ? &Body : nullptr);
-	CarryClimbLimbsWithSkin(bBodyRides ? &Body : nullptr, bTeleport);
+	CarryClimbLimbsWithSkin(bBodyRides ? &Body : nullptr, TeleportedBase);
 
 	if (!bBodyRides || Body.IsIdentity())
 	{
@@ -1254,7 +1262,7 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin(bool bTeleport)
 	}
 }
 
-void URogueCharacterMoverComponent::CarryClimbLimbsWithSkin(const FRogueRideMotion* Body, bool bTeleport)
+void URogueCharacterMoverComponent::CarryClimbLimbsWithSkin(const FRogueRideMotion* Body, const USceneComponent* TeleportedBase)
 {
 	using namespace RogueClimbRide;
 
@@ -1268,7 +1276,7 @@ void URogueCharacterMoverComponent::CarryClimbLimbsWithSkin(const FRogueRideMoti
 		if (Anchor.Ride.IsSet())
 		{
 			static const TCHAR* LimbNames[RogueClimbLimb::Count] = { TEXT("LF's hold"), TEXT("RF's hold"), TEXT("LH's hold"), TEXT("RH's hold") };
-			bMoves = bTeleport && Anchor.Ride.Component == ClimbBodyAnchor.Ride.Component
+			bMoves = RidesTeleportedBase(Anchor.Ride, TeleportedBase)
 				? Anchor.Ride.Advance(Motion) : AdvanceRideAnchor(Anchor.Ride, Motion, LimbNames[Limb]);
 		}
 		else if (!Anchor.bStatic && Body)
@@ -1456,7 +1464,7 @@ void URogueCharacterMoverComponent::RefreshClimbUp(const FMoverInputCmdContext& 
 	const double UpDot = FVector::DotProduct(N, Gravity);
 	// Finish an exchange spanning the exit before returning grips and input to the wall.
 	// A lost surface or an off-climb transition still cancels it immediately.
-	const bool bFinishingStep = bClimbOnCeiling && HangStep.Phase != EHangPhase::Idle && UpDot < 0.0;
+	const bool bFinishingStep = bClimbOnCeiling && (HangStep.Phase != EHangPhase::Idle || ForcedHang.Wall.bCeilingCatch) && UpDot < 0.0;
 	bClimbOnCeiling = CanClimbCeilings() && (bFinishingStep || RogueClimbOrientation::IsCeiling(UpDot, bClimbOnCeiling,
 		CeilingSettings.ClimbCeilingSlopeDegrees, CeilingSettings.ClimbCeilingHysteresisDegrees));
 	ClimbUp = GetClimbWallUp(N);
@@ -2834,7 +2842,7 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 
 			FVector SmoothWorld;
 			FVector SmoothNormal = Pin->Normal;
-			if (IsForcedHanging() && (Limb == RogueClimbLimb::LeftHand || Limb == RogueClimbLimb::RightHand))
+			if ((IsForcedHanging() || ForcedHang.Wall.bCeilingCatch) && (Limb == RogueClimbLimb::LeftHand || Limb == RogueClimbLimb::RightHand))
 			{
 				// The support is already locked. Only the visible palm travels from the interrupted pose.
 				const float Alpha = FMath::SmoothStep(0.f, 1.f, ForcedHang.RestGripProgress);

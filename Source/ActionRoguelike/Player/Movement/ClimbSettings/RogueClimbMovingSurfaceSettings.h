@@ -131,11 +131,4 @@ struct ACTIONROGUELIKE_API FClimbForcedHangSettings
 	// Wait for the pelvis to swing back near the surface before reaching for a foothold.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm", ClampMin = "0"))
 	float RecoveryGap = 30.f;
-
-	// Approximate chest and pelvis radii used for visual clearance against the local surface map.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm", ClampMin = "0"))
-	float ChestRadius = 16.f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm", ClampMin = "0"))
-	float PelvisRadius = 14.f;
 };

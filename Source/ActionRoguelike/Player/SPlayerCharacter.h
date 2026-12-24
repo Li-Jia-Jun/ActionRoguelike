@@ -22,6 +22,7 @@ class URogueCharacterMoverComponent;
 class UCommonLegacyMovementSettings;
 class UMotionWarpingComponent;
 class URogueFootIKComponent;
+class URogueHangConstraintComponent;
 struct FInputActionValue;
 struct FInputActionInstance;
 struct FRogueHealthAttribute;
@@ -138,6 +139,9 @@ protected:
 	// Ground foot IK: the ground under each foot, as offsets the AnimBP adds to ik_foot_l/r and the pelvis before Leg IK.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Component")
 	TObjectPtr<URogueFootIKComponent> FootIKComp;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Component")
+	TObjectPtr<URogueHangConstraintComponent> HangConstraints;
 
 	// --- Cached input, consumed by ProduceInput() each simulation frame ---
 	// Raw local-space move intent (X=forward, Y=right), rotated into world space at input-production time

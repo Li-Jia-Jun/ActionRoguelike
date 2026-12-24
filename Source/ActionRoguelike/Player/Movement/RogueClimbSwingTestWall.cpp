@@ -15,6 +15,14 @@ ARogueClimbSwingTestWall::ARogueClimbSwingTestWall()
 	PrimaryActorTick.TickGroup = TG_PrePhysics;
 	GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
 	GetStaticMeshComponent()->SetCollisionProfileName(TEXT("BlockAllDynamic"));
+	CurvedEntry = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("CurvedEntry"));
+	Ceiling = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Ceiling"));
+	for (UStaticMeshComponent* Part : { CurvedEntry.Get(), Ceiling.Get() })
+	{
+		Part->SetupAttachment(GetStaticMeshComponent());
+		Part->SetMobility(EComponentMobility::Movable);
+		Part->SetCollisionProfileName(TEXT("BlockAllDynamic"));
+	}
 	Tags.AddUnique(FRogueRideAnchor::RideableMoverTag);
 }
 
@@ -72,23 +80,44 @@ void ARogueClimbSwingTestWall::ResetStation()
 	}
 	ActiveCase = 0;
 	Elapsed = 0.0;
+	bAtDestination = false;
 }
 
 void ARogueClimbSwingTestWall::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	// Reset remains available even after the rider drops off or the wall travels out of range.
+	if (ActiveCase && PC && PC->WasInputKeyJustPressed(EKeys::Zero))
+	{
+		ResetStation();
+		return;
+	}
+	if (bAtDestination)
+	{
+		return;
+	}
+
+	struct FTestMove
+	{
+		const FKey& Key;
+		float SpeedScale;
+	};
+	const FTestMove Moves[] = {
+		{ EKeys::One, SideSpeedScale }, { EKeys::Two, AwaySpeedScale }, { EKeys::Three, CruiseSpeedScale },
+		{ EKeys::Four, YawSpeedScale }, { EKeys::Five, RollSpeedScale }
+	};
 	if (!ActiveCase)
 	{
-		APlayerController* PC = GetWorld()->GetFirstPlayerController();
 		const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
-		if (!Pawn || FVector::Dist2D(Pawn->GetActorLocation(), Origin.GetLocation()) > 750.0)
+		if (!Pawn)
 		{
 			return;
 		}
-		const FKey Keys[] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five };
-		for (int32 Index = 0; Index < UE_ARRAY_COUNT(Keys); ++Index)
+		for (int32 Index = 0; Index < UE_ARRAY_COUNT(Moves); ++Index)
 		{
-			if (PC->WasInputKeyJustPressed(Keys[Index]))
+			if (PC->WasInputKeyJustPressed(Moves[Index].Key)
+				&& GetComponentsBoundingBox().ComputeSquaredDistanceToPoint(Pawn->GetActorLocation()) <= FMath::Square(750.0))
 			{
 				ActiveCase = Index + 1;
 				Elapsed = 0.0;
@@ -100,14 +129,9 @@ void ARogueClimbSwingTestWall::Tick(float DeltaSeconds)
 			return;
 		}
 	}
-	Elapsed += DeltaSeconds;
+	Elapsed += DeltaSeconds * FMath::Max(0.01f, Moves[ActiveCase - 1].SpeedScale);
 	double Duration;
 	const FTransform Pose = MotionAt(Elapsed, Duration) * Origin;
-	// Leave time to watch the feet recover before returning the station for another run.
-	if (Elapsed >= Duration + 2.5)
-	{
-		ResetStation();
-		return;
-	}
 	SetActorLocationAndRotation(Pose.GetLocation(), Pose.GetRotation());
+	bAtDestination = Elapsed >= Duration;
 }

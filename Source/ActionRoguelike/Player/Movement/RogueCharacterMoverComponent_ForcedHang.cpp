@@ -105,37 +105,63 @@ void URogueCharacterMoverComponent::SampleClimbRide(const FRogueRideMotion* Moti
 }
 
 /**
- * Give the swing solver local wall planes for clearance and decide when the feet can search for holds.
- * 1. Sample the surface map at the chest and pelvis. Fall back to the dominant plane for a miss or opposing face.
+ * Sample three tangent planes once on the game thread for both ceiling and forced hangs.
+ * 1. Only real map coverage blocks the body. Retain the dominant plane for the recovery estimate.
  * 2. Measure the gap from the outside of the pelvis to its plane, accounting for the pelvis radius.
  * 3. Allow probes after the release frame once the ride has stayed quiet long enough and the pelvis is close enough.
  */
-void URogueCharacterMoverComponent::UpdateForcedHangContacts()
+void URogueCharacterMoverComponent::UpdateHangContacts()
 {
 	const auto& Settings = Profile().ForcedHang;
-	const USkeletalMeshComponent* Mesh = CacheOwnerCharacter->GetMesh();
+	const USkeletalMeshComponent* Mesh = CacheOwnerCharacter ? CacheOwnerCharacter->GetMesh() : nullptr;
+	if (!Mesh || !Mesh->GetSkeletalMeshAsset())
+	{
+		ForcedHang.bTryFootholds = false;
+		ForcedHang.Wall.ChestContact = {};
+		ForcedHang.Wall.AbdomenContact = {};
+		ForcedHang.Wall.HipContact = {};
+		return;
+	}
+	const auto* Constraints = CacheOwnerCharacter->FindComponentByClass<URogueHangConstraintComponent>();
+	if (!Constraints)
+	{
+		Constraints = GetDefault<URogueHangConstraintComponent>();
+	}
 	const auto& Limbs = Profile().LimbSetup;
 	auto Sample = [this](FRogueHangContact& Contact, const FVector& Center, float Radius)
 	{
+		Contact.bConstrain = false;
 		Contact.Radius = Radius;
 		Contact.Point = ClimbDominantSurfaceLocationCache;
 		Contact.Normal = ClimbDominantSurfaceNormalCache.GetSafeNormal();
 		FVector2D UV;
 		FVector Point, Normal;
-		if (ClimbSurfaceMap.bValid && ClimbSurfaceMap.Locate(Center, UV) && ClimbSurfaceMap.Sample(UV, Point, Normal)
+		double Coverage = 0.0;
+		if (Radius > 0.f && ClimbSurfaceMap.Locate(Center, UV)
+			&& UV.X >= ClimbSurfaceMap.Min.X && UV.X <= ClimbSurfaceMap.Max.X
+			&& UV.Y >= ClimbSurfaceMap.Min.Y && UV.Y <= ClimbSurfaceMap.Max.Y
+			&& ClimbSurfaceMap.Sample(UV, Point, Normal, &Coverage) && Coverage >= 0.5
 			&& (Normal | Contact.Normal) > 0.0)
 		{
+			Contact.bConstrain = true;
 			Contact.Point = Point;
 			Contact.Normal = Normal.GetSafeNormal();
 		}
 	};
 	auto& Wall = ForcedHang.Wall;
-	Sample(Wall.ChestContact, (Mesh->GetSocketLocation(Limbs.LeftHandRootBoneName)
-		+ Mesh->GetSocketLocation(Limbs.RightHandRootBoneName)) * 0.5 - GetUpDirection() * 7.5, Settings.ChestRadius);
+	const FVector Chest = (Mesh->GetSocketLocation(Limbs.LeftHandRootBoneName)
+		+ Mesh->GetSocketLocation(Limbs.RightHandRootBoneName)) * 0.5 - GetUpDirection() * 7.5;
 	const FVector Hip = Mesh->GetSocketLocation(Profile().GetUp.GetUpPelvisBoneName);
-	Sample(Wall.HipContact, Hip, Settings.PelvisRadius);
+	Wall.Limits = Constraints->Limits;
+	Sample(Wall.ChestContact, Chest, Constraints->ChestRadius);
+	Sample(Wall.AbdomenContact, (Chest + Hip) * 0.5, Constraints->AbdomenRadius);
+	Sample(Wall.HipContact, Hip, Constraints->PelvisRadius);
 
-	const double Gap = ((Hip - Wall.HipContact.Point) | Wall.HipContact.Normal) - Settings.PelvisRadius;
+	if (!Wall.bForced)
+	{
+		return;
+	}
+	const double Gap = ((Hip - Wall.HipContact.Point) | Wall.HipContact.Normal) - Constraints->PelvisRadius;
 	ForcedHang.bTryFootholds = ForcedHang.QuietTime >= Settings.RecoveryDelay
 		&& !Wall.bStarting && Gap <= Settings.RecoveryGap;
 }
@@ -308,6 +334,17 @@ bool URogueCharacterMoverComponent::TryCatchForcedHang()
 	return true;
 }
 
+// Share the same release and recovery thresholds on a wall and under a moving roof.
+// Ignore acceleration that presses the climber into the surface.
+double URogueCharacterMoverComponent::HangLoadRatio() const
+{
+	const auto& Settings = Profile().ForcedHang;
+	const FVector Normal = ClimbDominantSurfaceNormalCache.GetSafeNormal();
+	const FVector Load = ForcedHang.Acceleration - Normal * FMath::Max(0.0, ForcedHang.Acceleration | Normal);
+	return FMath::Max(Settings.ReleaseSpeed > 0.f ? ForcedHang.Velocity.Size() / Settings.ReleaseSpeed : 0.0,
+		Settings.ReleaseAcceleration > 0.f ? Load.Size() / Settings.ReleaseAcceleration : 0.0);
+}
+
 /**
  * Decide whether the climber stays braced, hangs from both hands or regains control before processing climb input.
  * 1. Clear the forced hang if the climb is no longer eligible, either grip is lost or the recovery timer finishes.
@@ -329,17 +366,14 @@ void URogueCharacterMoverComponent::RefreshForcedHang()
 	{
 		Wall.bForced = false;
 		State.bRecovering = State.bTryFootholds = false;
-		State.QuietTime = 0.0;
+		if (!Wall.bCeilingCatch)
+		{
+			State.QuietTime = 0.0;
+		}
 		return;
 	}
 
-	// Outward wall acceleration presses the body against the surface. Retain lateral
-	// acceleration and the component that would separate the body from the wall.
-	const FVector Load = State.Acceleration - Normal * FMath::Max(0.0, State.Acceleration | Normal);
-	const double Speed = State.Velocity.Size();
-	const double Acceleration = Load.Size();
-	const double Ratio = FMath::Max(Settings.ReleaseSpeed > 0.f ? Speed / Settings.ReleaseSpeed : 0.0,
-		Settings.ReleaseAcceleration > 0.f ? Acceleration / Settings.ReleaseAcceleration : 0.0);
+	const double Ratio = HangLoadRatio();
 	const bool bWasForced = Wall.bForced;
 	// A curve can reach the braced pose early. Keep input locked for the authored duration.
 	if (Wall.bForced && (!HasForcedHangGrip(LeftHandPin) || !HasForcedHangGrip(RightHandPin)
@@ -371,11 +405,13 @@ void URogueCharacterMoverComponent::RefreshForcedHang()
 		State.RestGripProgress = Settings.RestGripBlendTime > 0.f
 			? FMath::Min(1.f, State.RestGripProgress + LastPreSimDeltaSeconds / Settings.RestGripBlendTime) : 1.f;
 		State.QuietTime = Ratio <= Settings.RecoveryFraction ? State.QuietTime + LastPreSimDeltaSeconds : 0.0;
-		UpdateForcedHangContacts();
+		UpdateHangContacts();
 	}
 
 	if (RogueClimbDebug::IsOn(CVarClimbingDebugRide) && GetWorld())
 	{
+		const double Speed = State.Velocity.Size();
+		const double Acceleration = (State.Acceleration - Normal * FMath::Max(0.0, State.Acceleration | Normal)).Size();
 		const FVector EffectiveGravity = -GetUpDirection() * 980.0 - State.Acceleration;
 		const FColor Color = Wall.bForced ? FColor::Orange : FColor::Green;
 		DrawDebugDirectionalArrow(GetWorld(), Wall.Hip, Wall.Hip + EffectiveGravity.GetClampedToMaxSize(4000.) * 0.06,

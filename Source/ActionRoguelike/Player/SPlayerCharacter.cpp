@@ -13,6 +13,7 @@
 #include "ActionSystem/GameplayAbility/RogueGameplayAbility.h"
 #include "ActionSystem/AttributeSet/RogueAttributeSet.h"
 #include "Player/Movement/RogueCharacterMoverComponent.h"
+#include "Player/Movement/RogueHangConstraintComponent.h"
 #include "Player/Movement/RogueTraversalInputs.h"
 #include "DefaultMovementSet/Settings/CommonLegacyMovementSettings.h"
 #include "Backends/MoverStandaloneLiaison.h"
@@ -43,6 +44,7 @@ ASPlayerCharacter::ASPlayerCharacter()
 	MotionWarpingComp = CreateDefaultSubobject<UMotionWarpingComponent>("MotionWarpingComp");
 
 	FootIKComp = CreateDefaultSubobject<URogueFootIKComponent>("FootIKComp");
+	HangConstraints = CreateDefaultSubobject<URogueHangConstraintComponent>("HangConstraints");
 
 	// The inherited CharacterMovementComponent is neutralized in BeginPlay so it never fights Mover for the capsule.
 	bUseControllerRotationYaw = false;

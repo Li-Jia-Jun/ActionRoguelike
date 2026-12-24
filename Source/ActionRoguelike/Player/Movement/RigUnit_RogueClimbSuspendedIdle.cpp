@@ -1,6 +1,7 @@
 #include "RigUnit_RogueClimbSuspendedIdle.h"
 
 #include "RogueClimbHang.h"
+#include "RogueHangSupport.h"
 #include "RogueHangTrace.h"
 #include "Units/RigUnitContext.h"
 
@@ -125,6 +126,9 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	}
 	const int32 Spine = Bone(TEXT("spine_05"));
 	const bool bSwing = bSimulate && !Heading.IsZero() && Spine != INDEX_NONE;
+	// A planted pair can retract along the swing ray even before the force model
+	// changes. Never replace the entire side swing with the lowest two-arm pose.
+	const bool bRadialReach = bSwing && (bWallHang || HangDrive.Phase == ERogueHangPhase::Idle);
 	const bool bBetweenSteps = Swing.bActive && Swing.PreviousDrive.Phase == ERogueHangPhase::Settle
 		&& HangDrive.Phase == ERogueHangPhase::Idle;
 	FQuat SpineTilt = FQuat::Identity;
@@ -132,6 +136,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	FQuat LegTilt = FQuat::Identity;
 	FVector ChestPush = FVector::ZeroVector;
 	FVector HipPush = FVector::ZeroVector;
+	FVector BeforeReach = Shift;
 	if (bSwing)
 	{
 		// Place a rigid shoulder frame on the same two-arm solution as idle. The reference
@@ -143,6 +148,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		FRogueHangPhysicsModelFrame Frame;
 		Frame.Drive = HangDrive;
 		Frame.Up = World.TransformVectorNoScale(Up);
+		Frame.Forward = World.TransformVectorNoScale(Heading);
 		Frame.RestChest = World.TransformPosition(Chest + Shift);
 		Frame.SpineLength = World.TransformVector(Chest - Pivot).Size();
 		for (int32 Side = 0; Side < 2; ++Side)
@@ -151,7 +157,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			Arm.ShoulderOffset = World.TransformVector(RaisedShoulders[Side] - Chest);
 			Arm.Wrist = World.TransformPosition(RaisedShoulders[Side] + ShoulderToWristGoal[Side]);
 			Arm.RestWrist = Arm.Wrist + World.TransformVector(Offsets[Side]);
-			if (bWallHang)
+			if (bWallHang || HangDrive.Wall.bCeilingCatch)
 			{
 				// The catch blends both palms visually. Only motion of the secured holds drives the swing.
 				Arm.Wrist = Arm.RestWrist;
@@ -197,6 +203,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			return JointDelta + ChestTilt.RotateVector(Point - Joint) - (Point - Joint);
 		};
 		Shift += World.InverseTransformVector(PoseChest - Frame.RestChest) - RotationDelta(Chest);
+		BeforeReach = Shift;
 		for (int32 Side = 0; Side < 2; ++Side)
 		{
 			ShoulderToWristGoal[Side] -= RotationDelta(RaisedShoulders[Side]);
@@ -228,12 +235,22 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 				WristRotation[Side] = (Turn * WristRotation[Side]).GetNormalized();
 				ShoulderToWristGoal[Side] += PalmOffset[Side] - Turn.RotateVector(PalmOffset[Side]);
 			}
+
+		}
+		if (bRadialReach)
+		{
+			// Use the visible wrists here, including the catch blend and palm rotation.
+			// The support model uses the secured holds independently of these offsets.
+			const RogueHangSwing::FRodReach Reach = {
+				{ World.TransformVector(Shift - ShoulderToWristGoal[0]), World.TransformVector(Shift - ShoulderToWristGoal[1]) },
+				{ Frame.Arms[0].Span, Frame.Arms[1].Span }
+			};
+			Shift += World.InverseTransformVector(Reach.PoseCorrection(HangDrive.Wall, PoseChest, PoseHip));
 		}
 	}
-	const FVector BeforeReach = Shift;
-	const TCHAR* Solution = TEXT("direct");
+	const TCHAR* Solution = bRadialReach ? TEXT("rod") : TEXT("direct");
 	const TCHAR* Limit = nullptr;
-	if (bSwing || !LeftHangOffset.IsZero() || !RightHangOffset.IsZero())
+	if (!bRadialReach && (bSwing || !LeftHangOffset.IsZero() || !RightHangOffset.IsZero()))
 	{
 		// An extended free hand can require a little more lift. Keep the weight over the support
 		// and raise just enough for both arm spans. Fall back to the joint solve for a wide split.
@@ -316,7 +333,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			const auto& Plane = HangDrive.Wall.HipContact;
 			auto ClearKnee = [&](int32 Thigh, int32 Calf)
 			{
-				if (Thigh == INDEX_NONE || Calf == INDEX_NONE || Plane.Normal.IsZero())
+				if (Thigh == INDEX_NONE || Calf == INDEX_NONE || !Plane.bConstrain)
 				{
 					return;
 				}

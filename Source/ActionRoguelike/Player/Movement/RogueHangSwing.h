@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "RogueHangConstraintComponent.h"
 #include "RogueHangSwing.generated.h"
 
 UENUM(BlueprintType)
@@ -45,6 +46,10 @@ struct FRogueHangContact
 	FVector Normal = FVector::ZeroVector;
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	float Radius = 0.f;
+
+	// Extrapolated map edges can guide a brace probe but cannot stop the pendulum.
+	UPROPERTY()
+	bool bConstrain = false;
 };
 
 /** The rig receives a copy. Only the first evaluation consumes the pre-release kinematics. */
@@ -59,6 +64,14 @@ struct FRogueHangWallDrive
 
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	bool bForced = false;
+	// A ceiling catch retains the roof facing and hand orientation. Only support changes.
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	bool bCeilingCatch = false;
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	float RodWeight = 0.f;
+
+	UPROPERTY()
+	FRogueHangLimits Limits;
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	bool bStarting = false;
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
@@ -75,6 +88,8 @@ struct FRogueHangWallDrive
 	FVector RightTravel = FVector::ZeroVector;
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	FRogueHangContact ChestContact;
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	FRogueHangContact AbdomenContact;
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	FRogueHangContact HipContact;
 
@@ -171,20 +186,21 @@ struct FRogueHangPhysicsModelDrive
  *                    \               /   rigid shoulder offsets
  *                     \______o______/    Chest (mass and rotation)
  *                            |
- *                            | SpineLength (fixed, free to swing)
+ *                            | SpineLength (fixed, limited shoulder bend)
  *                            |
  *                            o Hip (second mass)
  *                           / \          both thighs
  *                          /   \         follow LegLean
  *
- * Each supporting wrist pulls on its own shoulder, producing both force and torque
- * on the chest. The hip swings from the chest with resistance to bending. The legs
- * follow hip acceleration without applying forces back to either mass.
+ * During ceiling travel each wrist pulls on its own shoulder. A loaded ceiling
+ * blends toward the midpoint spring and differential torque used by a wall catch.
+ * The legs follow hip acceleration without applying forces back to either mass.
  */
 struct FRogueHangPhysicsModelFrame
 {
 	FRogueHangPhysicsModelDrive Drive;
 	FVector Up;         // Unit vector opposite gravity.
+	FVector Forward = FVector::ForwardVector; // Character facing in the gravity plane, including a ceiling turn.
 	FVector RestChest;  // Two-hand reference position, 7.5 cm below the raised shoulder midpoint at unit scale.
 	double SpineLength; // Chest-to-pelvis distance measured from the rig.
 
@@ -235,6 +251,10 @@ struct FRogueHangPhysicsState
 	FRogueHangPhysicsModelDrive PreviousDrive;
 	UPROPERTY()
 	double CatchLength = 0;
+
+	// Initial difference from the resting midpoint distance, in cm. Relaxes after a wall catch.
+	UPROPERTY()
+	double RodCatchOffset = 0;
 
 	// Visual correction is never integrated into chest or pelvis momentum.
 	UPROPERTY()
