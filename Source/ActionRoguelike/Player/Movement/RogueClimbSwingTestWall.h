@@ -14,6 +14,7 @@ public:
 	ARogueClimbSwingTestWall();
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
+	int32 GetActiveCase() const { return ActiveCase; }
 
 private:
 	// Local rigid motion from the starting pose, in centimeters and seconds.

@@ -1,6 +1,7 @@
 #include "RigUnit_RogueClimbSuspendedIdle.h"
 
 #include "RogueClimbHang.h"
+#include "RogueHangTrace.h"
 #include "Units/RigUnitContext.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RigUnit_RogueClimbSuspendedIdle)
@@ -113,6 +114,10 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	};
 	if (!Solve(ShoulderToWristGoal[0] + LeftHangOffset, ShoulderToWristGoal[1] + RightHangOffset))
 	{
+		if (HangDrive.Wall.TraceId)
+		{
+			UE_LOG(LogTemp, Log, TEXT("[HangRig] id=%u evalFrame=%llu solve=noRest"), HangDrive.Wall.TraceId, GFrameCounter);
+		}
 		Swing.bActive = false;
 		return;
 	}
@@ -123,6 +128,8 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	FQuat SpineTilt = FQuat::Identity;
 	FQuat ChestTilt = FQuat::Identity;
 	FQuat LegTilt = FQuat::Identity;
+	FVector ChestPush = FVector::ZeroVector;
+	FVector HipPush = FVector::ZeroVector;
 	if (bSwing)
 	{
 		// Place a rigid shoulder frame on the same two-arm solution as idle. The reference
@@ -155,6 +162,11 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		if (bWallHang)
 		{
 			Swing.ApplyWallClearance(Frame, ExecuteContext.GetDeltaTime<float>(), PoseChest, PoseHip);
+			if (HangDrive.Wall.TraceId)
+			{
+				ChestPush = PoseChest - Swing.Chest;
+				HipPush = PoseHip - Swing.Hip;
+			}
 		}
 		else if (HangDrive.IsReaching())
 		{
@@ -188,6 +200,9 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			Shrug[Side] = ChestTilt * Shrug[Side] * ChestTilt.Inverse();
 		}
 	}
+	const FVector BeforeReach = Shift;
+	const TCHAR* Solution = TEXT("direct");
+	const TCHAR* Limit = nullptr;
 	if (bSwing || !LeftHangOffset.IsZero() || !RightHangOffset.IsZero())
 	{
 		// An extended free hand can require a little more lift. Keep the weight over the support
@@ -200,6 +215,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			const double Remaining = FMath::Square(Spans[Side]) - AcrossSq;
 			if (Remaining < 0.0)
 			{
+				Limit = Side == 0 ? TEXT("leftWidth") : TEXT("rightWidth");
 				Drop = Clearance - 1.0;
 				break;
 			}
@@ -211,7 +227,19 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		}
 		else if (!Solve(ShoulderToWristGoal[0], ShoulderToWristGoal[1]))
 		{
+			if (HangDrive.Wall.TraceId)
+			{
+				UE_LOG(LogTemp, Log, TEXT("[HangRig] id=%u evalFrame=%llu solve=noReach"), HangDrive.Wall.TraceId, GFrameCounter);
+			}
 			return;
+		}
+		else
+		{
+			Solution = TEXT("fallback");
+			if (!Limit)
+			{
+				Limit = TEXT("height");
+			}
 		}
 	}
 
@@ -224,6 +252,17 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	}
 	Body.SetRotation((SpineTilt * Tilt * Body.GetRotation()).GetNormalized());
 	Body.AddToTranslation(Shift * Alpha);
+	if (HangDrive.Wall.TraceId)
+	{
+		using namespace RogueHangTrace;
+		const FTransform& World = ExecuteContext.GetToWorldSpaceTransform();
+		UE_LOG(LogTemp, Log, TEXT("[HangRig] id=%u evalFrame=%llu solve=%s limit=%s rigAlpha=%.5f mesh=%s meshQ=%s chestPush=%s hipPush=%s ")
+			TEXT("beforeReach=%s reachCorrection=%s rigHip=%s"),
+			HangDrive.Wall.TraceId, GFrameCounter, Solution, Limit ? Limit : TEXT("none"), Alpha,
+			*Vec(World.GetLocation()), *Quat(World.GetRotation()),
+			*Vec(ChestPush), *Vec(HipPush), *Vec(World.TransformPosition(Pivot + BeforeReach * Alpha)),
+			*Vec(World.TransformVector((Shift - BeforeReach) * Alpha)), *Vec(World.TransformPosition(Body.GetLocation())));
+	}
 	Rig->SetGlobalTransform(Pelvis, Body, true);
 	if (bSwing)
 	{

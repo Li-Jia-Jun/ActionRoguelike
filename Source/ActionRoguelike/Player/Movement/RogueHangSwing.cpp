@@ -1,13 +1,15 @@
 #include "RogueHangSwing.h"
 
 #include "RogueClimbHang.h"
+#include "RogueHangTrace.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RogueHangSwing)
 
 namespace RogueHangSwing
 {
 	// Centimeters, kilograms and seconds. The equivalent masses include the limbs.
-	constexpr double Step = 1.0 / 240.0;
+	// Match the rig's float delta so a nominal 60 Hz frame takes four substeps.
+	constexpr float MaxStep = 1.0f / 240.0f;
 	constexpr double ChestMass = 31.0, HipMass = 42.0, Total = ChestMass + HipMass;
 	constexpr double Inertia = 16500.0;
 	constexpr double Gravity = 980.0, ArmSpring = 17600.0;
@@ -59,10 +61,10 @@ namespace RogueHangSwing
 		}
 	}
 
-	// Simulate one fixed time step. Apply forces and torques, move the chest and hip,
+	// Simulate one substep. Apply forces and torques, move the chest and hip,
 	// enforce spine and arm lengths, then let the thighs follow the hip.
 	void Integrate(FRogueHangPhysicsState& S, const FRogueHangPhysicsModelFrame& Frame, const FVector* Wrist, const FVector* Speed,
-		const FRogueHangPhysicsModelDrive& Drive)
+		const FRogueHangPhysicsModelDrive& Drive, double Step)
 	{
 		// Brace during the reach, relax through the pull and follow, then damp the remaining swing.
 		const FVector Down = -Frame.Up;
@@ -114,7 +116,10 @@ namespace RogueHangSwing
 			}
 			const auto& Arm = Frame.Arms[Side];
 			const FVector Lever = Rotation.RotateVector(Arm.ShoulderOffset);
-			const FVector Delta = Wrist[Side] - S.Chest - Lever;
+			// Evaluate the spring at the same instant as the chest. The reach constraint
+			// below uses the end wrist after the chest has also advanced.
+			const FVector StartWrist = Wrist[Side] - Speed[Side] * Step;
+			const FVector Delta = StartWrist - S.Chest - Lever;
 			const FVector N = Delta.GetSafeNormal();
 			const FVector RestDelta = Arm.RestWrist - Frame.RestChest - Arm.ShoulderOffset;
 			const bool bLead = (Side == 1) == Drive.bRightLeads;
@@ -286,13 +291,29 @@ void FRogueHangPhysicsState::ApplyWallClearance(const FRogueHangPhysicsModelFram
 }
 
 // Advance the persistent swing state by one rig evaluation. Handle new grips once,
-// then sample the moving supports for each fixed step that Integrate runs.
+// then sample the moving supports through the end of this rig evaluation.
 void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, double DeltaTime)
 {
 	using namespace RogueHangSwing;
 	const FRogueHangPhysicsModelDrive& Drive = Frame.Drive;
 	const FVector Current[] = { Frame.Arms[0].Wrist, Frame.Arms[1].Wrist };
 	const auto& Wall = Drive.Wall;
+	// Log the integrated state before wall clearance or IK can change the visible pose.
+	int32 Steps = 0;
+	double Step = 0.0;
+	auto Trace = [&](const TCHAR* Event)
+	{
+		if (Wall.TraceId)
+		{
+			using namespace RogueHangTrace;
+			// Keep the zero remainder for the trace analyzer's comparison with older captures.
+			UE_LOG(LogTemp, Log, TEXT("[HangSim] id=%u event=%s rigDt=%.7f steps=%d stepDt=%.9f remainder=0 ")
+				TEXT("wristL=%s wristR=%s restChest=%s simChest=%s simHip=%s simChestV=%s simHipV=%s momentum=%s angle=%s spin=%s spinMomentum=%s"),
+				Wall.TraceId, Event, DeltaTime, Steps, Step, *Vec(Current[0]), *Vec(Current[1]), *Vec(Frame.RestChest),
+				*Vec(Chest), *Vec(Hip), *Vec(ChestVelocity), *Vec(HipVelocity), *Vec(ChestVelocity * ChestMass + HipVelocity * HipMass),
+				*Vec(ChestAngle), *Vec(Spin), *Vec(Spin * Inertia));
+		}
+	};
 	if (Wall.bForced && Wall.bStarting && (!bActive || !PreviousDrive.Wall.bForced)
 		&& DeltaTime > UE_SMALL_NUMBER && DeltaTime <= 0.1)
 	{
@@ -324,10 +345,12 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 		PreviousDrive = Drive;
 		PreviousLeft = Current[0];
 		PreviousRight = Current[1];
+		Trace(TEXT("reset"));
 		return;
 	}
-	if (DeltaTime <= UE_SMALL_NUMBER)
+	if (!FMath::IsFinite(DeltaTime) || DeltaTime <= UE_SMALL_NUMBER)
 	{
+		Trace(TEXT("paused"));
 		return;
 	}
 
@@ -361,12 +384,12 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 		}
 	}
 
-	// Run whole fixed steps and carry any leftover time into the next evaluation.
-	Remainder += DeltaTime;
-	while (Remainder >= Step)
+	// Split the full interval evenly so the last substep lands on the current wrists.
+	Steps = FMath::CeilToInt32(DeltaTime / MaxStep);
+	Step = DeltaTime / Steps;
+	for (int32 Index = 1; Index <= Steps; ++Index)
 	{
-		Remainder -= Step;
-		const double T = 1.0 - Remainder / DeltaTime;
+		const double T = static_cast<double>(Index) / Steps;
 		// Interpolate existing supports and phase progress. A new grip starts at its landing point.
 		FVector Wrist[2];
 		for (int32 Side = 0; Side < 2; ++Side)
@@ -375,11 +398,12 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 		}
 		FRogueHangPhysicsModelDrive Sample = Drive;
 		Sample.Progress = FMath::Lerp(PreviousDrive.Phase == Drive.Phase ? PreviousDrive.Progress : 0.f, Drive.Progress, T);
-		Integrate(*this, Frame, Wrist, Speed, Sample);
+		Integrate(*this, Frame, Wrist, Speed, Sample, Step);
 	}
 
 	// Keep the rig inputs for the next velocity estimate and support change.
 	PreviousLeft = Current[0];
 	PreviousRight = Current[1];
 	PreviousDrive = Drive;
+	Trace(Wall.bStarting ? TEXT("catch") : TEXT("step"));
 }

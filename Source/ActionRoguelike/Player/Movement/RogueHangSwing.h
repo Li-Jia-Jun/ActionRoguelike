@@ -53,6 +53,10 @@ struct FRogueHangWallDrive
 {
 	GENERATED_BODY()
 
+	// Assigned on the game thread. The rig can run on a worker and finish before or after other logs.
+	UPROPERTY(Transient)
+	uint32 TraceId = 0;
+
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	bool bForced = false;
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
@@ -225,8 +229,6 @@ struct FRogueHangPhysicsState
 	FRogueHangPhysicsModelDrive PreviousDrive;
 	UPROPERTY()
 	double CatchLength = 0;
-	UPROPERTY()
-	double Remainder = 0;
 
 	// Visual correction is never integrated into chest or pelvis momentum.
 	UPROPERTY()

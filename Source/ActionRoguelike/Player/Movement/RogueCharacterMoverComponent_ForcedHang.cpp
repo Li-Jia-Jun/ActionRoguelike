@@ -2,12 +2,18 @@
 
 #include "RogueClimbDebug.h"
 #include "RogueClimbContactMetaData.h"
+#include "RogueClimbSwingTestWall.h"
+#include "RogueHangTrace.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "DrawDebugHelpers.h"
 #include "GameFramework/Character.h"
 
 namespace
 {
+	TAutoConsoleVariable<bool> DebugHangSwing(TEXT("game.climbing.DebugHangSwing"), false,
+		TEXT("Log ride motion, simulated momentum, rig corrections and evaluated bones for moving-wall hangs. ")
+		TEXT("Use the input id and rig evaluation frame to match samples. Requires game.climbing.DebugDraw."), ECVF_Cheat);
+
 	// Both supports stay loaded while the visible hands move to the rest grips.
 	bool HasForcedHangGrip(const FClimbLimbPin& Pin)
 	{
@@ -46,8 +52,6 @@ void URogueCharacterMoverComponent::SampleClimbRide(const FRogueRideMotion* Moti
 	const FVector Center = GetUpdatedComponent()->GetComponentLocation();
 	const FVector Velocity = (Motion->MovePoint(Center) - Center) / Dt;
 	auto& Wall = State.Wall;
-	Wall.bStarting = false;
-	Wall.LeftTravel = Wall.RightTravel = FVector::ZeroVector;
 	// The mesh still has the last displayed pose. Take its velocity before this tick's
 	// jolt, including any climb motion. These values are only used to seed the rig.
 	const auto& Limbs = Profile().LimbSetup;
@@ -66,6 +70,34 @@ void URogueCharacterMoverComponent::SampleClimbRide(const FRogueRideMotion* Moti
 	{
 		Wall.ChestVelocity = Wall.HipVelocity = Velocity;
 	}
+	// The wall has moved but the capsule and evaluated bones still belong to the last sample.
+	// Pair them with that sample before issuing a new ID for the incoming ride and rig evaluation.
+	if (RogueClimbDebug::IsOn(DebugHangSwing))
+	{
+		using namespace RogueHangTrace;
+		if (Wall.TraceId)
+		{
+			UE_LOG(LogTemp, Log, TEXT("[HangPose] id=%u forced=%d start=%d recovery=%d alpha=%.5f grip=%.5f ")
+				TEXT("capsule=%s capsuleQ=%s chest=%s hip=%s hipQ=%s chestV=%s hipV=%s targetL=%s targetR=%s palmL=%s palmR=%s"),
+				Wall.TraceId, Wall.bForced, Wall.bStarting, State.bRecovering, DeadHangAlpha, State.RestGripProgress,
+				*Vec(Center), *Quat(GetUpdatedComponent()->GetComponentQuat()), *Vec(Chest), *Vec(Hip),
+				*Quat(Mesh->GetSocketQuaternion(Profile().GetUp.GetUpPelvisBoneName)), *Vec(Wall.ChestVelocity), *Vec(Wall.HipVelocity),
+				*Vec(LeftHandPin.DisplayedWorld), *Vec(RightHandPin.DisplayedWorld),
+				*Vec(Mesh->GetSocketLocation(Limbs.LeftHandSocketName)), *Vec(Mesh->GetSocketLocation(Limbs.RightHandSocketName)));
+		}
+		static uint32 NextId = 0;
+		Wall.TraceId = ++NextId;
+		const auto* Station = Cast<ARogueClimbSwingTestWall>(Source->GetOwner());
+		UE_LOG(LogTemp, Log, TEXT("[HangRide] id=%u actor=%u source=%u frame=%llu key=%d dt=%.7f base=%s baseQ=%s rideV=%s rideA=%s"),
+			Wall.TraceId, GetUniqueID(), Source->GetUniqueID(), GFrameCounter, Station ? Station->GetActiveCase() : 0, Dt,
+			*Vec(Source->GetComponentLocation()), *Quat(Source->GetComponentQuat()), *Vec(Velocity), *Vec(State.Acceleration));
+	}
+	else
+	{
+		Wall.TraceId = 0;
+	}
+	Wall.bStarting = false;
+	Wall.LeftTravel = Wall.RightTravel = FVector::ZeroVector;
 	Wall.Chest = Chest;
 	Wall.Hip = Hip;
 	State.Velocity = Velocity;

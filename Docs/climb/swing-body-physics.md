@@ -142,18 +142,18 @@ The rig rebuilds `Frame` each evaluation. [The rig node keeps `Swing`](../../Sou
 Swing.Advance(Frame, ExecuteContext.GetDeltaTime<float>());
 ```
 
-[On a regular ceiling entry](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L313), the hip starts directly below the chest.
+[On a regular ceiling entry](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L334), the hip starts directly below the chest.
 
 ```cpp
 Chest = Frame.RestChest;
 Hip = Chest - Frame.Up * Frame.SpineLength;
 ```
 
-On subsequent evaluations, [`Advance` accumulates elapsed time](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L364) and runs [`Integrate`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L62) in [fixed steps of 1/240 second](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L10). At 60 frames per second that usually means four physics steps per frame.
+On subsequent evaluations, [`Advance`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L387) divides the full frame time into equal substeps of [at most 1/240 second](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L12). At 60 fps, [`Integrate`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L66) runs four times at 4.17 ms each. At 90 fps it runs three times at 3.70 ms each. The solver interpolates the supporting wrists and stride progress so the final substep reaches the current pose every frame. No time carries over to the next evaluation.
 
-1. **Supporting arms pull on the chest.** [Each loaded arm acts like a damped spring](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L105). Its pull can move the chest and turn it because the force acts at the shoulder. A free wrist contributes no force or torque.
-2. **The hip swings below the chest.** [The solver updates velocities from forces, then positions from velocities](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L159). The hip can lag behind a moving chest even if the chest stays level. The solver enforces the spine length and the supporting arms' reach limits.
-3. **The thighs trail the hip.** The hip swinging below the chest is the second pendulum. [Both thighs share a separate angular spring](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L205) driven by hip acceleration. `LegLean` is its rotation in radians and `LegRate` is its rate in radians per second. The thighs exert no force back on the hip.
+1. **Supporting arms pull on the chest.** [Each loaded arm acts like a damped spring](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L107). The solver measures the wrist and shoulder at the start of the substep, then checks reach at the end. Its pull can move the chest and turn it because the force acts at the shoulder. A free wrist contributes no force or torque.
+2. **The hip swings below the chest.** [The solver updates velocities from forces, then positions from velocities](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L165). The hip can lag behind a moving chest even if the chest stays level. The solver enforces the spine length and the supporting arms' reach limits.
+3. **The thighs trail the hip.** The hip swinging below the chest is the second pendulum. [Both thighs share a separate angular spring](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L211) driven by hip acceleration. `LegLean` is its rotation in radians and `LegRate` is its rate in radians per second. The thighs exert no force back on the hip.
 
 ### Moving wall entry
 
@@ -161,11 +161,45 @@ On subsequent evaluations, [`Advance` accumulates elapsed time](../../Source/Act
 
 The mover resolves the rest grips from the braced idle clip and estimates each new hold's first frame of travel from the translation and rotation of the ride. The hold then follows its own surface anchor. During **Rest Grip Blend Time**, the visible palms ease from the interrupted stride to those holds. The rig adds the remaining palm-to-grip offset back to each simulated wrist, so drawing the hands together cannot inject extra momentum into the swing.
 
-On release, [the solver](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L290) initializes from those positions and velocities. It subtracts each hold's travel from the current wrist target to reconstruct where the grip started this step. Both hands stay loaded. The first 1/240 s step can already apply tension at the shoulders while the rendered pose is only beginning to blend. The moving wrists supply force and torque once. Adding the anchor acceleration again as a force would double-count the ride.
+On release, [the solver](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L295) initializes from those positions and velocities. It subtracts each hold's travel from the current wrist target to reconstruct where the grip started this step. Both hands stay loaded. The first substep can already apply tension at the shoulders while the rendered pose is only beginning to blend. The moving wrists supply force and torque once. Adding the anchor acceleration again as a force would double-count the ride.
 
 Imagine the wall moving rapidly to your right. The hands travel right with it. The pelvis initially lags to the left, then swings past the grips when the wall stops. If the wall translates steadily, the body eventually travels at the same speed. The speed threshold can still keep the feet off the wall.
 
 The body is free to swing sideways and away from a flat wall. Its reachable region depends on the spacing of the wrists, both arm spans, torso orientation and spine length. A hemisphere is a useful picture for a single pivot and one fixed length. Here each shoulder has its own reach sphere and the pelvis has a second arc beneath the chest. [Wall clearance](hang.md#wall-clearance-during-giant-swings) corrects the displayed pose while the two masses keep their momentum.
+
+### Why a steady ride jittered at 90 fps
+
+At 6 m/s, the wall moves **6.67 cm per frame** at 90 fps. The old solver ran only whole 1/240 s steps and carried leftover time into the next frame. That produced a repeating **2, 3, 3** step pattern. Even a hip moving at exactly the wall's speed would advance **5, 7.5, 7.5 cm**. It kept up over three frames but visibly slipped back and forth relative to the wall.
+
+The [semi-fixed solver](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L387) takes three equal 3.70 ms steps at 90 fps, so the hip and grips finish each frame at the same time. Within each step, the arm spring also samples the wrist and shoulder at the same instant. Sampling the wrist one step ahead had pulled the body slightly ahead of the wall.
+
+The [HangSwing test](../../Source/ActionRoguelike/Player/Movement/RogueClimbSuspensionTests.cpp#L100) lets the initial swing decay for four seconds, then compares adjacent simulated hip positions before IK. It measures the length of the difference between two displacement vectors, in cm per frame.
+
+```cpp
+const double TravelError = ((Sim.Hip - PreviousHip) - Speed / Rate).Size();
+```
+
+On the 90 fps ride, the **maximum travel error fell from 1.695 cm to 0.046 cm**. The test checks position separately because a constant offset cancels out when subtracting adjacent positions. The log analyzer below uses a different metric, `hipDeviationCm`, to measure jitter when the wall's speed varies.
+
+### Measuring swing jitter and pops
+
+1. In `TestClimbAngles`, turn around at spawn and climb **04 / SWING**. Use the same height and side of the wall when comparing runs. Distance from the pivot changes the acceleration.
+2. Enter `game.climbing.DebugHangSwing 1` in the console. Leave the master `game.climbing.DebugDraw 1` on. Try **1** for sideways travel, **4** for yaw and **5** for roll. Wait for the reset after each run. Disable the trace with `game.climbing.DebugHangSwing 0`. It writes several lines per frame.
+3. From the project root run `python Docs/climb/analyze_hang_swing.py Saved/Logs/ActionRoguelike.log` using Python 3.7 or newer. Substitute the log for your session if different. The [script](analyze_hang_swing.py) prints a summary and writes a sibling `.swing.csv`.
+
+| Log entry | What to inspect |
+| --- | --- |
+| `HangRide` | Source component transform, ride velocity at the capsule, smoothed acceleration, frame duration and station key. |
+| `HangSim` | Wrist positions, substep count (`steps`) and duration (`stepDt`), raw chest and pelvis positions and velocities, total linear momentum, torso rotation vector, spin and its angular momentum about the chest center. |
+| `HangRig` | Mesh transform, wall clearance offsets, pelvis before the arm reach check, reach correction and resulting pelvis. A fallback can be triggered by horizontal reach (`leftWidth` or `rightWidth`) or insufficient vertical space (`height`). |
+| `HangPose` | Capsule transform, evaluated pelvis transform, chest position, bone velocities and palm targets versus evaluated palms. The mover reads these before the next carry. |
+
+The rig can consume an older input. The script joins the simulation to its rig by input ID and matches the rig to the visible pose by actor, source and evaluation frame. Check `lagFrames` and `poseErrorCm` before attributing a jump to a particular stage. A missing rig sample leaves blank fields. Teleports and missing frames break the series.
+
+World-space lengths are in cm, time in seconds, masses in kg and angles in radians. Rotations labeled `Q` are XYZW quaternions. `momentum` is in kg·cm/s and `spinMomentum` in kg·cm²/s. `impulseKgMS` is the magnitude of the change in total linear momentum converted to kg·m/s.
+
+- **Pops.** Compare `simHipStepCm`, `beforeReachStepCm` and `hipStepCm` on the same frame. Each measures travel since the previous frame in the moving wall's local axes. A large increase between the last two points to the final arm reach correction. Check `solve` and `limit` on both sides of the jump.
+- **Jitter.** `hipDeviationCm` measures how far a sample lies from the time-weighted line between its neighbors in wall space. Smooth acceleration contributes too, so compare the same stretch at similar frame rates. For key **1** the script reports RMS deviation over the middle third of the 6 m/s cruise. For older fixed-step captures, `predictedHip` estimates where the simulated hip would be after the leftover time at its current velocity. With semi-fixed steps, `remainder` is zero and `predictedHip` equals `simHip`.
 
 ## 5. Apply the simulated motion to the skeleton
 
@@ -205,7 +239,7 @@ The model mimics muscle contraction by shortening the **rest length of the suppo
 
 ### Two ways to increase tension
 
-[Inside `Integrate()`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L116), `Delta.Size()` is the actual distance from the simulated shoulder to the live wrist. [`ArmLength()`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L32) returns `Length`, the spring's desired rest length for this phase of the stride. The difference is the spring's extension.
+[Inside `Integrate()`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L121), `Delta.Size()` is the actual distance from the simulated shoulder to the live wrist. [`ArmLength()`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L34) returns `Length`, the spring's desired rest length for this phase of the stride. The difference is the spring's extension.
 
 | Example | Actual distance | Spring rest length | Extension |
 | --- | ---: | ---: | ---: |

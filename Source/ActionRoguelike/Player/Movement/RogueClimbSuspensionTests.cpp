@@ -97,12 +97,12 @@ bool FRogueHangSwingTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Arm stiffness preserves the two-hand rest height"), Probe(Tuned).Chest.Equals(Rest.RestChest, 0.01));
 
 	// A steady translation of the holds must carry the body once, even at a different render rate.
-	const FVector Speed(60, -40, 0);
-	for (int32 Rate : { 30, 60, 120 })
+	auto TestRide = [&](int32 Rate, const FVector& Speed, int32 Seconds)
 	{
+		double MaxTravelError = 0;
 		FRogueHangPhysicsState Sim;
 		Sim.Advance(Rest, 0);
-		for (int32 Tick = 1; Tick <= Rate * 5; ++Tick)
+		for (int32 Tick = 1; Tick <= Rate * Seconds; ++Tick)
 		{
 			const FVector Travel = Speed * (double(Tick) / Rate);
 			Frame = Rest;
@@ -112,8 +112,17 @@ bool FRogueHangSwingTest::RunTest(const FString& Parameters)
 				Arm.Wrist += Travel;
 				Arm.RestWrist += Travel;
 			}
+			const FVector PreviousHip = Sim.Hip;
 			Sim.Advance(Frame, 1.0 / Rate);
+			// Let the initial swing decay before measuring frame-to-frame travel.
+			if (Tick > 4 * Rate)
+			{
+				MaxTravelError = FMath::Max(MaxTravelError, (Sim.Hip - PreviousHip - Speed / Rate).Size());
+			}
 		}
+		AddInfo(FString::Printf(TEXT("Steady hip travel at %d Hz, max error %.5f cm per frame, hip offset %.3f cm, velocity error %.3f cm/s"),
+			Rate, MaxTravelError, (Sim.Hip - Frame.RestChest + Frame.Up * Frame.SpineLength).Size(), (Sim.HipVelocity - Speed).Size()));
+		TestTrue(FString::Printf(TEXT("Steady hip travel at %d Hz"), Rate), MaxTravelError < 0.05);
 		TestTrue(FString::Printf(TEXT("Steady anchors carry once and the hip settles at %d Hz"), Rate),
 			Sim.Chest.Equals(Frame.RestChest, 0.75) && Sim.HipVelocity.Equals(Speed, 1.0)
 			&& Sim.Hip.Equals(Frame.RestChest - Frame.Up * Frame.SpineLength, 0.75));
@@ -127,7 +136,13 @@ bool FRogueHangSwingTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Beginning the next stride preserves incoming swing"), Sim.ChestVelocity.Y > 1.0);
 		Sim.Advance(Frame, 0.3);
 		TestTrue(TEXT("Skipping a long gap clears stale motion"), Sim.ChestVelocity.IsZero() && Sim.LegRate.IsZero());
+	};
+	for (int32 Rate : { 30, 60, 120, 144 })
+	{
+		TestRide(Rate, FVector(60, -40, 0), 5);
 	}
+	// The 6 m/s sideways ride exposes uneven travel at 90 Hz. Allow the stronger launch another second to settle.
+	TestRide(90, FVector(0, 600, 0), 6);
 	return true;
 }
 
