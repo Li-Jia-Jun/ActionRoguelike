@@ -14,6 +14,9 @@ enum class ERogueSwingTestMove : uint8
 	Roll UMETA(DisplayName = "5 Roll"),
 	Up UMETA(DisplayName = "6 Up"),
 	Down UMETA(DisplayName = "7 Down"),
+	CeilingTurn UMETA(DisplayName = "8 Wall to ceiling"),
+	GroundTurn UMETA(DisplayName = "9 Wall to floor"),
+	Invert UMETA(DisplayName = "I Invert"),
 	Count UMETA(Hidden)
 };
 
@@ -39,6 +42,12 @@ public:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Swing Test")
 	TObjectPtr<UStaticMeshComponent> Ceiling;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Swing Test")
+	TObjectPtr<UStaticMeshComponent> CornerBlock;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Swing Test")
+	TObjectPtr<UStaticMeshComponent> HangingLedge;
 
 	// Playback rates preserve the path, including the original acceleration and braking profiles.
 	// 1x travels 12 m sideways with a 600 cm/s peak.
@@ -68,6 +77,15 @@ public:
 	// Start 12 m above the origin, then descend with a 900 cm/s peak at 1x.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swing Test|Speed", meta = (DisplayName = "7 Down Speed Scale", ClampMin = "0.01", UIMax = "3"))
 	float DownSpeedScale = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swing Test|Speed", meta = (DisplayName = "8 Ceiling Speed Scale", ClampMin = "0.01", UIMax = "3"))
+	float CeilingSpeedScale = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swing Test|Speed", meta = (DisplayName = "9 Ground Speed Scale", ClampMin = "0.01", UIMax = "3"))
+	float GroundSpeedScale = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swing Test|Speed", meta = (DisplayName = "I Invert Speed Scale", ClampMin = "0.01", UIMax = "3"))
+	float InvertSpeedScale = 1.f;
 
 	// Seconds to hold at the top after teleporting. Independent of the descent speed.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swing Test|Timing", meta = (DisplayName = "7 Down Start Delay", ForceUnits = "s", ClampMin = "0"))

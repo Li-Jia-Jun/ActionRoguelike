@@ -44,7 +44,7 @@ void URogueCharacterMoverComponent::RefreshGetUpGround()
 	// (Mid's pose faces into it). Anywhere else - a strike, a mantle, the get-up itself, off the climb - nothing lies. With no get-up
 	// clip there's no lying at all: a walkable climb frame ends the climb, as before.
 	FVector Normal = FVector::ZeroVector;
-	if (GetUpSettings.GetUpMontage)
+	if (GetUpSettings.GetUpMontage && !HasForcedHangCatch())
 	{
 		if (IsClimbing() && bClimbFrameValid)
 		{

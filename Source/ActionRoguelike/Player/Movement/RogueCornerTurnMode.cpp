@@ -42,8 +42,8 @@ void URogueCornerTurnMode::SimulationTick_Implementation(const FSimulationTickPa
 		return;
 	}
 
-	const FMoverDefaultSyncState* StartingSyncState = Params.StartState.SyncState.SyncStateCollection.FindDataByType<FMoverDefaultSyncState>();
-	check(StartingSyncState);
+	// Pre-simulation may already have carried or teleported the capsule to the current rest.
+	// Measure the clip's remaining motion against that live position.
 	FMoverDefaultSyncState& OutputSyncState = OutputState.SyncState.SyncStateCollection.FindOrAddMutableDataByType<FMoverDefaultSyncState>();
 	OutputSyncState.MoveDirectionIntent = FVector::ZeroVector;
 
@@ -60,14 +60,14 @@ void URogueCornerTurnMode::SimulationTick_Implementation(const FSimulationTickPa
 	// Move straight to the evaluated pose, unswept: the path wraps a corner (outer) or tucks into it (inner), and both the Mid and
 	// End poses were fit-tested by the probe, so the clip path is trusted rather than slid against the faces. The capsule keeps its
 	// collision (it isn't switched off for the turn): it stays in its triggers and can be hit; only its own move isn't blocked.
-	const FVector StartLocation = StartingSyncState->GetLocation_WorldSpace();
+	const FVector StartLocation = UpdatedComponent->GetComponentLocation();
 	const FVector MoveDelta = Target.GetLocation() - StartLocation;
 	const FQuat TargetQuat = Target.GetRotation();
 
 	FHitResult Hit(1.0f);
 	FMovementRecord MoveRecord;
 	MoveRecord.SetDeltaSeconds(DeltaSeconds);
-	if (!MoveDelta.IsNearlyZero() || !StartingSyncState->GetOrientation_WorldSpace().Quaternion().Equals(TargetQuat, KINDA_SMALL_NUMBER))
+	if (!MoveDelta.IsNearlyZero() || !UpdatedComponent->GetComponentQuat().Equals(TargetQuat, KINDA_SMALL_NUMBER))
 	{
 		UMovementUtils::TrySafeMoveUpdatedComponent(Params.MovingComps, MoveDelta, TargetQuat, /*bSweep*/ false, Hit, ETeleportType::None, MoveRecord);
 	}

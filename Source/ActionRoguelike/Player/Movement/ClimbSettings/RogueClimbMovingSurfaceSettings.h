@@ -130,6 +130,10 @@ struct ACTIONROGUELIKE_API FClimbForcedHangSettings
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "s", ClampMin = "0"))
 	float RecoveryDelay = 0.55f;
 
+	// Limit tangential chest and hip speed relative to the grips before recovery. Zero skips this check.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm/s", ClampMin = "0"))
+	float RecoverySwingSpeed = 120.f;
+
 	// Seconds from finding a foothold to full bracing and control. Zero snaps to the brace.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "s", ClampMin = "0"))
 	float RecoveryDuration = 1.f;

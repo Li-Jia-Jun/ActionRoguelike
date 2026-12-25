@@ -314,9 +314,24 @@ struct FRogueCornerTurnState
 	float Side = 1.0f;                           // +1 right / -1 left (stick Y sign that drives forward)
 
 	double Playhead = 0.0;
+
+	// Use the same forward-inclusive commitment thresholds for stick release and a forced catch.
+	RogueCornerRide::Type CommittedRest() const
+	{
+		if (Playhead < RestTimes[1] && Playhead < CommitTimes[0])
+		{
+			return RogueCornerRide::Start;
+		}
+		return bEndReady && Playhead > RestTimes[1] && Playhead >= CommitTimes[1]
+			? RogueCornerRide::NewFace : RogueCornerRide::Crease;
+	}
 	double RestTimes[3] = { 0.0, 0.0, 0.0 };     // clip start / the 4-limb corner rest / clip end
 	double CommitTimes[2] = { 0.0, 0.0 };        // per strike: released before -> settle back, after -> settle forward
 	bool bHolding = false;                       // stopped at the corner rest (Rest1) with no input - drives the breathing additive
+	const FTransform& RestPose(RogueCornerRide::Type Spot) const
+	{
+		return Spot == RogueCornerRide::Start ? StrikeStart[0] : StrikeTarget[Spot == RogueCornerRide::Crease ? 0 : 1];
+	}
 
 	// Per strike: capsule pose at the strike start, the warp target, and where the UNWARPED clip would end (cached at commit).
 	FTransform StrikeStart[2];
@@ -588,6 +603,7 @@ public:
 	// Pre-sim prepares the next pose before Mover evaluates transitions. Use that
 	// decision for the pins, solver and input gates, even on the hand-off frame.
 	bool HasForcedHangCatch() const { return ForcedHang.Phase != EForcedHangPhase::Inactive; }
+	bool IsReturningToCorner() const { return ForcedHang.bReturningToCorner; }
 
 	// A ceiling stride may pull the capsule. A forced hang just rides the wall.
 	bool IsHangControllingMove() const { return bHangControlsMove || HasForcedHangCatch(); }
@@ -769,6 +785,11 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Corner")
 	bool IsCornerTurning() const;
 
+	// Select the corner clip during the turn and while suspension fades onto its middle rest.
+	// Movement stays in ForcedHang until recovery finishes.
+	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Corner")
+	bool ShouldUseCornerPose() const;
+
 	// The corner clip being played and its playhead (seconds). Feed BOTH to a Sequence Evaluator (explicit time) in the
 	// AnimBP: the capsule is already at the clip's (warped) root pose for this exact time, so pose and body stay locked.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Corner")
@@ -891,7 +912,7 @@ protected:
 	void AnchorCornerTurnEnd();
 	// The carry, from CarryClimbWithSkin while corner turning: the spots' motions applied to the turn's state and the limbs, then
 	// the capsule moved to the strike's pose at the playhead with its ends where the skin took them.
-	void CarryCornerTurnWithSkin();
+	void CarryCornerTurnWithSkin(const USceneComponent* TeleportedBase);
 	// The turn ends on a face (FinishCornerTurn): that face's spot becomes the climb's body anchor (no tick without a ride), and the
 	// climber's own up starts as the capsule's - a roll the skin gave the turn is kept, not stood upright in one tick.
 	void HandCornerTurnRideToClimb(bool bOntoNewFace);
@@ -1175,6 +1196,11 @@ protected:
 	void SampleClimbRide(const FRogueRideMotion* Motion);
 	void RefreshForcedHang();
 	void BeginForcedHang(bool bCeiling);
+	bool PrepareForcedHangRecovery();
+	bool CatchCornerRest(RogueCornerRide::Type Spot);
+	void RefreshForcedCornerFrame();
+	void PlaceForcedHangFrame(const FTransform& Pose, const FVector& Surface);
+	void SecureForcedHangGrips(const FClimbHandGrip* Grips);
 	bool TrySecureWallGrips();
 	bool FindForcedHangGrip(int32 Limb, FClimbHandGrip& OutGrip) const;
 	void UpdateHangContacts();
@@ -1536,6 +1562,7 @@ protected:
 	float ClimbTurnInPlaceBend = 0.0f;
 	bool bClimbOnCeiling = false;
 	enum class EForcedHangPhase : uint8 { Inactive, Catching, Swinging, Settling, Recovering };
+	enum class EHangReturn : uint8 { None, Wall, LowerBody, Ceiling, Ground, Corner };
 	struct FForcedHangState
 	{
 		TWeakObjectPtr<USceneComponent> Source;
@@ -1543,6 +1570,13 @@ protected:
 		FVector Acceleration = FVector::ZeroVector;
 		double PreviousDt = 0.0;
 		double QuietTime = 0.0;
+		double SwingSpeed = 0.0;
+		double SettledTime = 0.0;
+		EHangReturn Destination = EHangReturn::None;
+		bool bCornerRest = false;
+		bool bReturningToCorner = false;
+		bool bCornerFootHanging[2] = {};
+		bool bWaitForGroundRelease = false;
 		float CeilingBlend = 0.f;
 		float RestGripProgress = 1.f; // Shared by both palms. Physics always uses the final holds.
 		EForcedHangPhase Phase = EForcedHangPhase::Inactive;
@@ -1559,9 +1593,12 @@ protected:
 			float StartWeight = 0.f;
 			float JoinedAt = 0.f;
 			float Progress = 0.f;
+
+			// Let the returning leg carry the foot most of the way before IK takes over.
+			float BlendWeight(float Stance) const { return FMath::Lerp(StartWeight, Stance, FMath::Square(Progress)); }
 		};
 		FFootRecovery Feet[2];
-		bool bTryFootholds = false;
+		bool bPelvisNearWall = false;
 		FRogueHangWallDrive Wall;
 	};
 	FForcedHangState ForcedHang;
@@ -1770,6 +1807,8 @@ protected:
 	// THE EASED ROOT OFFSET (AddClimbVisualEase): the mesh's in the capsule's local space (its relative transform = the base
 	// visual transform x this), the camera boom origin's in world space. Both ease to nothing (HandlePostFinalize).
 	FTransform ClimbMeshEase = FTransform::Identity;
+	// Keep the last evaluated pose in its original frame until the rig consumes the rebased grips.
+	TOptional<FTransform> HangVisualBeforeRebase;
 	FVector ClimbCameraEase = FVector::ZeroVector;
 	double ClimbVisualEaseLastTime = -1.0;
 	// The capsule's rotation and climb state at the last finalize: the orientation snap's "before".

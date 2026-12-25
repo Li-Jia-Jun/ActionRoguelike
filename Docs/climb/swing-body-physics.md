@@ -8,14 +8,14 @@ This guide starts with the [mode lifecycle](#mode-lifecycle), [corner commitment
 
 ## Mode lifecycle
 
-**Implemented in step A.** `ForcedHang` is a dedicated Mover mode. Today it interrupts a braced wall climb or a suspended ceiling climb and hands control back to `Climbing`. The [playable scenarios](hang.md#forced-hang-on-a-moving-wall) cover both. A normal lower-body hang or ordinary ceiling travel stays in `Climbing`.
+`ForcedHang` is a dedicated Mover mode. It can interrupt braced climbing, an idle lower-body hang, ceiling travel or a corner turn. The [moving station](hang.md#forced-hang-on-a-moving-wall) lets you try each entry and change the surface orientation before the climber recovers.
 
-**Planned extensions.** The corner paths in the diagram, catches from an idle lower-body hang and choosing a fresh recovery pose come after step A. Mantles remain outside this mode.
+Ordinary dead hangs and ceiling travel stay in `Climbing`. Mantles have their own movement modes and cannot be interrupted by this catch.
 
 ```mermaid
 stateDiagram-v2
     state "Sustained climb" as Climb
-    state "Corner turn (planned)" as Corner
+    state "Corner turn" as Corner
     state ForcedHang {
         [*] --> Catching
         Catching --> Swinging : Palms reach rest grips
@@ -37,21 +37,21 @@ stateDiagram-v2
 | Interrupted action | Where to catch | What carries into the swing |
 | --- | --- | --- |
 | Braced idle, stride or one foot hanging | Resolve the idle hand pair on the current face. | Seed chest and pelvis from the displayed pose and world velocities. |
-| Idle lower-body hang (planned) | Keep the existing grips if they can support the catch. | Start from the already lowered body, so it does not drop a second time. |
+| Idle lower-body hang | Keep the existing grips if they can support the catch. | Start from the already lowered body, so it does not drop a second time. |
 | Ceiling idle, step or turn | Secure both hands and cancel the pending pull or turn. | Keep the running simulation and [blend from the arm springs to the rod](#switching-support-under-a-moving-ceiling). |
-| Corner turn (planned) | Use the [committed rest](#corner-commitment) on the moving geometry. | Preserve body momentum and the selected rest's moving anchor. |
+| Corner turn | Use the [committed rest](#corner-commitment) on the moving geometry. | Preserve body momentum and the selected rest's moving anchor. |
 
 **Swinging.** The surface carries the capsule and the anchors carry the grips. Control Rig advances the chest and pelvis. Normal climbing input cannot advance a stride, a ceiling reach or a corner strike. A second jolt during recovery resumes the swing with the current momentum.
 
-**Settling.** The quiet timer runs while the ride load is below **Recovery Fraction**. On a wall, **Recovery Delay** and the pelvis gap gate the foot probes. On a ceiling, the hands must have finished closing before the rod can unload. A sudden stop can leave the pelvis swinging quickly even after the ride has stopped. Checking [relative swing speed](#damping-fast-swings) as an additional condition belongs to the planned recovery work.
+**Settling.** Speed and filtered acceleration must fall below **Recovery Fraction** of their release thresholds for **Recovery Delay**. The climber can still swing after the ride stops. Subtract the velocity of the grip midpoint from each body's measured velocity, then remove the component along the line from the grip midpoint to that body. Both the chest and pelvis must stay below **Recovery Swing Speed** for 0.08 s. This uses the [same tangential motion](#damping-fast-swings) that the solver damps. The quiet periods can overlap.
 
-**Recovering.** On a wall, one foothold starts the existing **Recovery Duration** and **Recovery Curve**. Losing both feet interrupts the blend. On a ceiling the rod transfers support back to the arms over 0.15 s. The hand anchors keep moving throughout both blends. A new jolt can interrupt either one. The mover returns to `Climbing` once the blend finishes.
+**Recovering.** Validate the destination before releasing the rod. Wall, lower-body, ground and corner returns use **Recovery Duration** and **Recovery Curve**. If all footholds disappear mid-brace, re-evaluate the pose. A ceiling transfers support back to the arms over 0.15 s, even if the catch began on a wall. The hand anchors keep moving throughout both blends. A new jolt can interrupt either one.
 
 Use `game.climbing.DebugClimbRide 1` to watch the phase. In a [swing trace](#measuring-swing-jitter-and-pops), follow `mode` and `phase` on `HangPose`. The older `forced` and `recovery` fields specifically describe the wall solver and the wall recovery curve.
 
 ### Corner commitment
 
-**Planned for corner interruption.** Only a catch at the middle rest preserves the turn itself.
+Only a catch at the middle rest preserves the turn itself. While suspended there, the three corner anchors keep moving and the playhead stays at R1. The crease bisector supplies the capsule frame because the two palms can lie on different faces. For each body sphere the solver uses the more restrictive face at an inside corner or the exposed face at an outside corner. This approximates both sides as planes near the crease. The ordinary wall map takes over again when the turn ends.
 
 At the instant the load crosses the threshold, ask **where would the turn settle if the player released the stick now?** Use the same playhead and commit times as [`AdvanceCornerTurn`](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent.cpp). Choose once, before advancing the animation again. The same rule works while reversing.
 
@@ -73,9 +73,11 @@ Equality commits forward. A blocked second strike stays at R1 until the endpoint
 
 ### Choosing a recovery pose
 
-**Planned after step A.** This replaces the current assumption that a wall catch returns to a brace and a ceiling catch returns to arm support.
+The destination depends on where the grips ended up. For example, a wall can pitch down into a ceiling during a swing, or roll upside down and leave the climber on the same face with the opposite orientation.
 
 Start at the live grip midpoint. For a wall, project gravity's up direction onto the current surface and normalize it. Use that direction and the idle grip offsets to place the candidate capsule. Rebuild the surface map there and check capsule clearance, reachable grips and foot purchase. Close to horizontal, the projected direction becomes unreliable, so use the ceiling or ground rules instead.
+
+**Keeping the displayed pose steady.** After a 180° roll, putting the capsule upright can move its center by twice the idle hand height. The rig may still be evaluating a pose in the previous mesh frame. Publish the next grip targets in the new frame, but keep the mesh in its previous world transform until that pose has been sampled. Then restore the normal mesh transform before the next foot probes. This keeps the capsule adjustment out of the measured body velocity. The camera boom uses the usual climb easing.
 
 | Supported pose | Hand-off |
 | --- | --- |
@@ -85,6 +87,8 @@ Start at the live grip midpoint. For a wall, project gravity's up direction onto
 | Ceiling | Preserve the transported heading and return to arm support without planting the feet. |
 | Walkable ground supporting the body | Hold the lying pose until the next input triggers [get-up](get-up.md). |
 
+**Returning to R1.** When the crease passes validation, `ShouldUseCornerPose()` selects the corner clip at its frozen middle frame while suspension still has full weight. As the recovery curve reduces suspension, the corner pose becomes visible directly. The limb IK uses both wall planes at an inside corner and drops the single wall plane at an outside corner. `ForcedHang` controls movement throughout the blend. When `CornerTurning` takes over, the animation stays on the same frame and the player can continue or reverse.
+
 The pelvis gap is relevant when returning to a brace. Requiring a nearby wall or a valid foot for every destination would leave a climber over a gap stuck in forced hang. If a corner has deformed too far to hold R1, evaluate the reachable faces before giving up support.
 
 ### Mode responsibilities
@@ -92,7 +96,7 @@ The pelvis gap is relevant when returning to a brace. Requiring a nearby wall or
 | Owner | Decision |
 | --- | --- |
 | [`URogueCharacterMoverComponent`](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_ForcedHang.cpp) | Sample the ride before carry. In pre-simulation, resolve the catch and advance the phase once. The [ceiling sequencer](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_HangTraverse.cpp) knows which hands to secure during a step or turn. Foot probes start the wall recovery blend. |
-| [`URogueForcedHangTransition`](../../Source/ActionRoguelike/Player/Movement/RogueForcedHangTransition.cpp) | Read the prepared catch to switch between `Climbing` and `ForcedHang`. Mover may evaluate transitions again in the same tick, so this decision never moves a grip or advances a clock. |
+| [`URogueForcedHangTransition`](../../Source/ActionRoguelike/Player/Movement/RogueForcedHangTransition.cpp) | Read the prepared catch to switch between `ForcedHang` and either `Climbing` or the corner turn. Mover may evaluate transitions again in the same tick, so this decision never moves a grip or advances a clock. |
 | [`URogueForcedHangMode`](../../Source/ActionRoguelike/Player/Movement/RogueForcedHangMode.cpp) | Hold the capsule at its surface standoff. Reuse the climb's swept motion and orientation without adding travel from the stick, an interrupted stride or the swinging pelvis. |
 | [`URogueClimbTransition`](../../Source/ActionRoguelike/Player/Movement/RogueClimbTransition.cpp) | Jump and surface loss take priority in both modes. The internal hand-off never restarts grab entry or triggers a re-grab cooldown. |
 | [Swing solver](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp) and [Control Rig](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.cpp) | Advance the shared physics state and pose the skeleton. Neither chooses which movement mode runs next. |
@@ -299,7 +303,7 @@ force  = (1 − w) × arm force  + w × rod force
 torque = (1 − w) × arm torque
 ```
 
-The solver integrates the two masses **once**. The support weight also blends the original wrist separation toward the configured spacing and the shoulder rotation toward the rod. After the ride stays quiet for **Recovery Delay** and the hands finish landing, the weight eases back to zero. The hands return to their original anchors. The climber stays suspended and can resume movement without finding footholds.
+The solver integrates the two masses **once**. The support weight also blends the original wrist separation toward the configured spacing and the shoulder rotation toward the rod. When [recovery](#choosing-a-recovery-pose) selects a ceiling, the weight eases back to zero. The hands return to their original anchors and travel can resume without footholds. If the roof has rotated into a wall, the rod stays loaded while the body blends toward the new idle.
 
 ### Swing profiles
 

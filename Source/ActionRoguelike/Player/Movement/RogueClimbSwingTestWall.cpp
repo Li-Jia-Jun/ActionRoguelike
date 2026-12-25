@@ -26,7 +26,24 @@ namespace
 		FTurningRide(int32 Number, const FVector& HalfSize)
 			: Pivot(Number == 4 ? FVector(0., HalfSize.Y, 0.) : FVector(0., -HalfSize.Y, -HalfSize.Z)),
 			  Axis(Number == 4 ? FVector::UpVector : FVector::ForwardVector),
-			  Angle(FMath::DegreesToRadians(Number == 4 ? 90.0 : 45.0)), Duration(Number == 4 ? 1.1 : 0.7) {}
+			  Angle(FMath::DegreesToRadians(Number == 4 ? 90.0 : 45.0)), Duration(Number == 4 ? 1.1 : 0.7)
+		{
+			// The front face points along local -X. Keep the rear roof clear of
+			// the deck when pitching the front upward.
+			if (Number == 8 || Number == 9)
+			{
+				Pivot = FVector(Number == 9 ? 700.0 : 0.0, 0., HalfSize.Z);
+				Axis = Number == 8 ? -FVector::RightVector : FVector::RightVector;
+				Angle = UE_HALF_PI;
+				Duration = Number == 8 ? 1.0 : 1.75;
+			}
+			else if (Number == 10)
+			{
+				Pivot = FVector(0., 0., HalfSize.Z);
+				Angle = UE_DOUBLE_PI;
+				Duration = 2.05;
+			}
+		}
 	};
 }
 
@@ -38,7 +55,9 @@ ARogueClimbSwingTestWall::ARogueClimbSwingTestWall()
 	GetStaticMeshComponent()->SetCollisionProfileName(TEXT("BlockAllDynamic"));
 	CurvedEntry = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("CurvedEntry"));
 	Ceiling = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Ceiling"));
-	for (UStaticMeshComponent* Part : { CurvedEntry.Get(), Ceiling.Get() })
+	CornerBlock = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("CornerBlock"));
+	HangingLedge = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("HangingLedge"));
+	for (UStaticMeshComponent* Part : { CurvedEntry.Get(), Ceiling.Get(), CornerBlock.Get(), HangingLedge.Get() })
 	{
 		Part->SetupAttachment(GetStaticMeshComponent());
 		Part->SetMobility(EComponentMobility::Movable);
@@ -49,7 +68,8 @@ ARogueClimbSwingTestWall::ARogueClimbSwingTestWall()
 
 double ARogueClimbSwingTestWall::SpeedScale(int32 Number) const
 {
-	const float Scales[] = { SideSpeedScale, AwaySpeedScale, CruiseSpeedScale, YawSpeedScale, RollSpeedScale, UpSpeedScale, DownSpeedScale };
+	const float Scales[] = { SideSpeedScale, AwaySpeedScale, CruiseSpeedScale, YawSpeedScale, RollSpeedScale, UpSpeedScale, DownSpeedScale,
+		CeilingSpeedScale, GroundSpeedScale, InvertSpeedScale };
 	static_assert(UE_ARRAY_COUNT(Scales) == static_cast<int32>(ERogueSwingTestMove::Count));
 	return FMath::Max(0.01f, Scales[Number - 1]);
 }
@@ -62,7 +82,7 @@ void ARogueClimbSwingTestWall::RefreshMotionPeaks()
 	{
 		const double Scale = SpeedScale(Number);
 		FString& Text = PeakMotion[Number - 1];
-		if (Number == 4 || Number == 5)
+		if (Number == 4 || Number == 5 || Number >= 8)
 		{
 			const FTurningRide Ride(Number, HalfSize);
 			const double Frequency = UE_DOUBLE_PI * Scale / Ride.Duration;
@@ -186,7 +206,8 @@ void ARogueClimbSwingTestWall::Tick(float DeltaSeconds)
 		{
 			return;
 		}
-		const FKey Keys[] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven };
+		const FKey Keys[] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven,
+			EKeys::Eight, EKeys::Nine, EKeys::I };
 		static_assert(UE_ARRAY_COUNT(Keys) == static_cast<int32>(ERogueSwingTestMove::Count));
 		for (int32 Index = 0; Index < UE_ARRAY_COUNT(Keys); ++Index)
 		{

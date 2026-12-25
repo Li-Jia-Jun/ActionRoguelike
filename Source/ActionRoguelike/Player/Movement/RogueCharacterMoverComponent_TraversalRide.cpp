@@ -118,7 +118,7 @@ void URogueCharacterMoverComponent::AnchorCornerTurnEnd()
 	// A miss keeps the search point's: the same face, the end offset away.
 }
 
-void URogueCharacterMoverComponent::CarryCornerTurnWithSkin()
+void URogueCharacterMoverComponent::CarryCornerTurnWithSkin(const USceneComponent* TeleportedBase)
 {
 	using namespace RogueTraversalRide;
 
@@ -138,7 +138,9 @@ void URogueCharacterMoverComponent::CarryCornerTurnWithSkin()
 	{
 		if (CornerTurnAnchors[Spot].Ride.IsSet())
 		{
-			bMoves[Spot] = AdvanceRideAnchor(CornerTurnAnchors[Spot].Ride, Motion[Spot], RogueTraversalRide::SpotName(Spot, State.bEndReady));
+			auto& Ride = CornerTurnAnchors[Spot].Ride;
+			bMoves[Spot] = TeleportedBase ? Ride.Advance(Motion[Spot])
+				: AdvanceRideAnchor(Ride, Motion[Spot], RogueTraversalRide::SpotName(Spot, State.bEndReady));
 		}
 	}
 	for (int32 Spot = RogueCornerRide::Start + 1; Spot < RogueCornerRide::Count; ++Spot)
@@ -151,8 +153,22 @@ void URogueCharacterMoverComponent::CarryCornerTurnWithSkin()
 		}
 	}
 
-	// THE LIMBS: each by its own hold, as in the climb (a hold with no skin found under it rides the crease, the turn's middle).
-	CarryClimbLimbsWithSkin(bMoves[RogueCornerRide::Crease] ? &Motion[RogueCornerRide::Crease] : nullptr);
+	// For a station reset during the swing, return directly to the carried middle rest.
+	const bool bResetAtCrease = TeleportedBase && ForcedHang.bCornerRest;
+
+	// Measure the rigid motion at the committed rest before the animation advances.
+	// The distance between two rests must never appear in the acceleration sample.
+	const int32 Rest = State.CommittedRest();
+	const auto& Anchor = CornerTurnAnchors[Rest];
+	ClimbBodyAnchor = Anchor.Ride.IsSet() || Anchor.bStatic ? Anchor : CornerTurnAnchors[RogueCornerRide::Start];
+	if (!ForcedHang.bReturningToCorner)
+	{
+		SampleClimbRide(bMoves[Rest] && !TeleportedBase ? &Motion[Rest] : nullptr);
+		ForcedHang.bReturningToCorner = bResetAtCrease;
+	}
+
+	// Each limb rides its own anchor or falls back to the crease.
+	CarryClimbLimbsWithSkin(bMoves[RogueCornerRide::Crease] ? &Motion[RogueCornerRide::Crease] : nullptr, TeleportedBase);
 
 	bool bAnyMoved = false;
 	for (int32 Spot = 0; Spot < RogueCornerRide::Count; ++Spot)
@@ -222,7 +238,7 @@ void URogueCharacterMoverComponent::CarryCornerTurnWithSkin()
 		Pose.GetRotation(), /*bSweep*/ false, Hit, ETeleportType::None);
 	bClimbCarriedThisTick = true; // also tells the corner pins the corner moved (ResolveCornerPinPredicted maps their holds again)
 	ClimbCarryRotation = (Updated->GetComponentQuat() * OldRotation.Inverse()).GetNormalized();
-	if (LastPreSimDeltaSeconds > 0.0f)
+	if (!TeleportedBase && LastPreSimDeltaSeconds > 0.0f)
 	{
 		ClimbCarryVelocity = (Updated->GetComponentLocation() - OldLocation) / LastPreSimDeltaSeconds;
 	}

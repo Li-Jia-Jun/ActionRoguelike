@@ -508,6 +508,10 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	const FVector Up = GetUpDirection();
 	FVector Facing = ForcedHang.Wall.bForced ? FVector::VectorPlaneProject(-ClimbDominantSurfaceNormalCache, Up).GetSafeNormal()
 		: (GetHangRight() ^ Up).GetSafeNormal();
+	if (Facing.IsZero())
+	{
+		Facing = (GetHangRight() ^ Up).GetSafeNormal();
+	}
 	float LookYaw = 0.f;
 	if (HangStep.bTurning)
 	{

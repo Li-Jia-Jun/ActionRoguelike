@@ -350,7 +350,7 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 		PreviousDrive.Wall.HipContact.bConstrain = false;
 		FRodSupport::BeginCatch(*this, Frame);
 	}
-	const bool bCeilingEntry = bActive && Wall.bCeilingCatch && !PreviousDrive.Wall.bCeilingCatch;
+	const bool bCeilingEntry = bActive && Wall.bCeilingCatch && !PreviousDrive.Wall.bCeilingCatch && !PreviousDrive.Wall.bForced;
 	if (bCeilingEntry)
 	{
 		// Reconstruct the two secured grips before this carry. A hand returning
