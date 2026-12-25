@@ -112,7 +112,12 @@ struct ACTIONROGUELIKE_API FClimbForcedHangSettings
 		return FMath::Lerp(Previous, Raw, Alpha);
 	}
 
-	// Seconds for both visible palms to move from the interrupted stride to the idle holds.
+	// Palm center separation during a forced wall or ceiling swing. Zero shares the pivot.
+	// The original holds remain available for recovery and ordinary ceiling travel.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm", ClampMin = "0", UIMax = "48"))
+	float GripSpacing = 10.f;
+
+	// Seconds for both visible palms to move from the interrupted stride to the catch.
 	// The swing loads the holds immediately. Zero snaps the hands into place.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "s", ClampMin = "0"))
 	float RestGripBlendTime = 0.12f;

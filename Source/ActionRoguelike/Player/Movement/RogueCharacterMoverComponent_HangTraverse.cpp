@@ -1,5 +1,6 @@
 #include "RogueCharacterMoverComponent.h"
 
+#include "RogueClimbDebug.h"
 #include "RogueGameTypes.h"
 #include "RogueSurfaceQuery.h"
 #include "Components/PrimitiveComponent.h"
@@ -16,6 +17,8 @@ namespace RogueHang
 	constexpr float TurnSeatTime = 0.15f;
 	static TAutoConsoleVariable<int32> Nudge(TEXT("game.climbing.HangNudge"), 0,
 		TEXT("Change to a new positive or negative integer to nudge the hanging chest right or left once."));
+	static TAutoConsoleVariable<bool> DebugDamping(TEXT("game.climbing.DebugHangDamping"), false,
+		TEXT("Show grip-relative speed, swing speed, extra damping and spring damping during a hang. Requires game.climbing.DebugDraw."), ECVF_Cheat);
 
 	// Heading is already expressed in surface map coordinates.
 	FVector StepDirection(const FVector& Normal, const FVector& Forward, const FVector2D& Heading)
@@ -577,6 +580,9 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	// Publish only. This runs both before and after the swept move. The rig advances once, in world space.
 	FRogueHangPhysicsModelDrive& Drive = LeftHandPin.HangDrive;
 	Drive.bEnabled = IsHangControllingMove();
+	Drive.bHasGripFrame = Drive.bEnabled;
+	Drive.GripToWorld = MeshTransform;
+	Drive.DampingDebugId = Drive.bEnabled && RogueClimbDebug::IsOn(RogueHang::DebugDamping) ? GetUniqueID() : 0;
 	Drive.Wall = Drive.bEnabled ? ForcedHang.Wall : FRogueHangWallDrive();
 	if (Drive.Wall.bForced)
 	{
@@ -590,15 +596,25 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	Drive.LookYawDegrees = LookYaw;
 	Drive.HeadLook = Settings.HeadLook;
 	Drive.ReachDelta = FVector::ZeroVector;
-	Drive.BodySwingDamping = FMath::Clamp(Swing.BodySwingDamping, 0.f, 1.f);
-	Drive.TorsoAngularStiffness = FMath::Clamp(Swing.TorsoAngularStiffness, 0.f, 1.f);
-	Drive.SpineStiffness = FMath::Clamp(Swing.SpineStiffness, 0.f, 1.f);
-	Drive.ArmStiffness = FMath::Clamp(Swing.ArmStiffness, 0.25f, 2.f);
-	Drive.ArmContraction = FMath::Clamp(Swing.ArmContraction, 0.f, 2.f);
+	// Use the same blend as the support forces. A wall release starts at full
+	// forced weight, while a ceiling catch keeps the running simulation intact.
+	const auto& Forced = Profile().ForcedHangBodySwing;
+	const float Weight = static_cast<float>(Drive.Wall.SupportWeight());
+	Drive.ChestMass = FMath::Max(10.f, FMath::Lerp(Swing.ChestMass, Forced.ChestMass, Weight));
+	Drive.HipMass = FMath::Max(10.f, FMath::Lerp(Swing.HipMass, Forced.HipMass, Weight));
+	Drive.BodySwingDamping = FMath::Clamp(FMath::Lerp(Swing.BodySwingDamping, Forced.BodySwingDamping, Weight), 0.f, 1.f);
+	Drive.SwingSpeedDampingThreshold = FMath::Max(1.f, FMath::Lerp(Swing.SwingSpeedDampingThreshold, Forced.SwingSpeedDampingThreshold, Weight));
+	Drive.HighSpeedDampingStrength = FMath::Clamp(FMath::Lerp(Swing.HighSpeedDampingStrength, Forced.HighSpeedDampingStrength, Weight), 0.f, 60.f);
+	Drive.TorsoAngularStiffness = FMath::Clamp(FMath::Lerp(Swing.TorsoAngularStiffness, Forced.TorsoAngularStiffness, Weight), 0.f, 1.f);
+	Drive.SpineStiffness = FMath::Clamp(FMath::Lerp(Swing.SpineStiffness, Forced.SpineStiffness, Weight), 0.f, 1.f);
+	Drive.ArmStiffness = FMath::Clamp(FMath::Lerp(Swing.ArmStiffness, Forced.ArmStiffness, Weight), 0.25f, 2.f);
+	Drive.ArmDampingScale = FMath::Clamp(FMath::Lerp(Swing.ArmDampingScale, Forced.ArmDampingScale, Weight), 0.f, 2.f);
+	Drive.ArmContraction = FMath::Clamp(FMath::Lerp(Swing.ArmContraction, Forced.ArmContraction, Weight), 0.f, 2.f);
 	Drive.Nudge = RogueHang::Nudge.GetValueOnGameThread();
-	if ((IsForcedHanging() || Drive.Wall.bCeilingCatch) && ForcedHang.RestGripProgress < 1.f)
+	if (Drive.Wall.bForced || Drive.Wall.bCeilingCatch)
 	{
-		// Send the rig the difference between the visual palm and its load-bearing grip.
+		// Reconstruct the original anchors throughout the catch. Closing or opening
+		// the hands must never count as surface velocity or a new arm impulse.
 		for (FClimbLimbPin* Pin : { &LeftHandPin, &RightHandPin })
 		{
 			const FVector Rest = Pin->Location + Pin->Normal * LimbIKSettings.LimbPinSurfaceOffset;

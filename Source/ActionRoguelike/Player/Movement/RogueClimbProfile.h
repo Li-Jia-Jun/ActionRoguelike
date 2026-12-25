@@ -73,8 +73,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Procedural Animation")
 	FClimbDeadHangSettings DeadHang;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Procedural Animation")
+	// Ordinary suspended idle, ceiling travel and turns. Keep the serialized name for existing profiles.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Procedural Animation", meta = (DisplayName = "Ceiling Body Swing"))
 	FClimbBodySwingSettings BodySwing;
+
+	// A wall catch uses this immediately. On a moving ceiling, blend with the support transfer in both directions.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Procedural Animation")
+	FClimbBodySwingSettings ForcedHangBodySwing;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Traversal")
 	FClimbMantleUpSettings MantleUp;

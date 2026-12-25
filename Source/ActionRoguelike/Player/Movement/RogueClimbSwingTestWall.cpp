@@ -9,6 +9,27 @@
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
 
+namespace
+{
+	// Share the path parameters between the readout and the actual ride.
+	struct FLinearRide
+	{
+		double Travel, Speed, Ramp;
+		explicit FLinearRide(int32 Number)
+			: Travel(Number == 3 ? 3600.0 : 1200.0), Speed(Number <= 2 ? 600.0 : 900.0), Ramp(Number == 3 ? 1.6 : 0.28) {}
+	};
+
+	struct FTurningRide
+	{
+		FVector Pivot, Axis;
+		double Angle, Duration;
+		FTurningRide(int32 Number, const FVector& HalfSize)
+			: Pivot(Number == 4 ? FVector(0., HalfSize.Y, 0.) : FVector(0., -HalfSize.Y, -HalfSize.Z)),
+			  Axis(Number == 4 ? FVector::UpVector : FVector::ForwardVector),
+			  Angle(FMath::DegreesToRadians(Number == 4 ? 90.0 : 45.0)), Duration(Number == 4 ? 1.1 : 0.7) {}
+	};
+}
+
 ARogueClimbSwingTestWall::ARogueClimbSwingTestWall()
 {
 	PrimaryActorTick.bCanEverTick = true;
@@ -26,26 +47,78 @@ ARogueClimbSwingTestWall::ARogueClimbSwingTestWall()
 	Tags.AddUnique(FRogueRideAnchor::RideableMoverTag);
 }
 
+double ARogueClimbSwingTestWall::SpeedScale(int32 Number) const
+{
+	const float Scales[] = { SideSpeedScale, AwaySpeedScale, CruiseSpeedScale, YawSpeedScale, RollSpeedScale, UpSpeedScale, DownSpeedScale };
+	static_assert(UE_ARRAY_COUNT(Scales) == static_cast<int32>(ERogueSwingTestMove::Count));
+	return FMath::Max(0.01f, Scales[Number - 1]);
+}
+
+void ARogueClimbSwingTestWall::RefreshMotionPeaks()
+{
+	const UStaticMesh* Mesh = GetStaticMeshComponent() ? GetStaticMeshComponent()->GetStaticMesh() : nullptr;
+	HalfSize = Mesh ? Mesh->GetBounds().BoxExtent * GetActorScale3D().GetAbs() : FVector::ZeroVector;
+	for (int32 Number = 1; Number <= UE_ARRAY_COUNT(PeakMotion); ++Number)
+	{
+		const double Scale = SpeedScale(Number);
+		FString& Text = PeakMotion[Number - 1];
+		if (Number == 4 || Number == 5)
+		{
+			const FTurningRide Ride(Number, HalfSize);
+			const double Frequency = UE_DOUBLE_PI * Scale / Ride.Duration;
+			const double Omega = Ride.Angle * 0.5 * Frequency;
+			const double Alpha = Omega * Frequency;
+			// For this cosine turn the maximum is at an endpoint (tangential)
+			// or halfway through the turn (centripetal).
+			const double Radius = Ride.Pivot.Size();
+			Text = Radius > 0.0 ? FString::Printf(TEXT("%.0f cm/s   %.0f cm/s²   "), Radius * Omega,
+				Radius * FMath::Max(Alpha, Omega * Omega)) : FString();
+			Text += FString::Printf(TEXT("%.1f°/s   %.1f°/s²"), FMath::RadiansToDegrees(Omega), FMath::RadiansToDegrees(Alpha));
+		}
+		else
+		{
+			const FLinearRide Ride(Number);
+			Text = FString::Printf(TEXT("%.0f cm/s   %.0f cm/s²"), Ride.Speed * Scale,
+				Ride.Speed * UE_DOUBLE_PI * Scale * Scale / (2.0 * Ride.Ramp));
+		}
+	}
+}
+
+void ARogueClimbSwingTestWall::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+	RefreshMotionPeaks();
+}
+
+void ARogueClimbSwingTestWall::PostLoad()
+{
+	Super::PostLoad();
+	RefreshMotionPeaks();
+}
+
+#if WITH_EDITOR
+void ARogueClimbSwingTestWall::PostEditChangeProperty(FPropertyChangedEvent& Event)
+{
+	Super::PostEditChangeProperty(Event);
+	RefreshMotionPeaks();
+}
+#endif
+
 void ARogueClimbSwingTestWall::BeginPlay()
 {
 	Super::BeginPlay();
 	Origin = FTransform(GetActorQuat(), GetActorLocation());
-	if (const UStaticMesh* Mesh = GetStaticMeshComponent()->GetStaticMesh())
-	{
-		HalfSize = Mesh->GetBounds().BoxExtent * GetActorScale3D().GetAbs();
-	}
+	RefreshMotionPeaks();
 }
 
 FTransform ARogueClimbSwingTestWall::MotionAt(double Time, double& OutDuration) const
 {
-	if (ActiveCase <= 3)
+	const bool bVertical = ActiveCase == 6 || ActiveCase == 7;
+	if (ActiveCase <= 3 || bVertical)
 	{
 		// Cosine velocity ramps isolate the two triggers. 1/2 peak at 600 cm/s and
 		// 3366 cm/s². 3 reaches 900 cm/s while acceleration stays below 884 cm/s².
-		const bool bSpeed = ActiveCase == 3;
-		const double Travel = bSpeed ? 3600.0 : 1200.0;
-		const double Speed = bSpeed ? 900.0 : 600.0;
-		const double Ramp = bSpeed ? 1.6 : 0.28;
+		const auto [Travel, Speed, Ramp] = FLinearRide(ActiveCase);
 		OutDuration = Travel / Speed + Ramp;
 		auto RampDistance = [Ramp, Speed](double T)
 		{
@@ -54,22 +127,28 @@ FTransform ARogueClimbSwingTestWall::MotionAt(double Time, double& OutDuration) 
 		const double Distance = Time < Ramp ? RampDistance(Time)
 			: Time < OutDuration - Ramp ? Speed * (Time - Ramp * 0.5)
 			: Travel - RampDistance(FMath::Max(0.0, OutDuration - Time));
+		if (bVertical)
+		{
+			const double Height = ActiveCase == 7 ? Travel - Distance : Distance;
+			return FTransform(Origin.InverseTransformVectorNoScale(FVector::UpVector * Height));
+		}
 		return FTransform((ActiveCase == 1 ? FVector::RightVector : FVector::ForwardVector) * Distance);
 	}
 
 	// Yaw about the right edge like a door, or roll up around the bottom left corner.
 	// The offset pivots give the center of the face a substantial arc in both cases.
-	const bool bYaw = ActiveCase == 4;
-	OutDuration = bYaw ? 1.1 : 0.7;
-	const FVector Pivot = bYaw ? FVector(0., HalfSize.Y, 0.) : FVector(0., -HalfSize.Y, -HalfSize.Z);
+	const FTurningRide Ride(ActiveCase, HalfSize);
+	OutDuration = Ride.Duration;
 	const double Alpha = 0.5 - 0.5 * FMath::Cos(UE_DOUBLE_PI * FMath::Min(Time / OutDuration, 1.0));
-	const FQuat Turn(bYaw ? FVector::UpVector : FVector::ForwardVector, FMath::DegreesToRadians(bYaw ? 90.0 : 45.0) * Alpha);
-	return FTransform(Turn, Pivot - Turn.RotateVector(Pivot));
+	const FQuat Turn(Ride.Axis, Ride.Angle * Alpha);
+	return FTransform(Turn, Ride.Pivot - Turn.RotateVector(Ride.Pivot));
 }
 
-void ARogueClimbSwingTestWall::ResetStation()
+void ARogueClimbSwingTestWall::TeleportStation(const FTransform& Pose)
 {
-	SetActorLocationAndRotation(Origin.GetLocation(), Origin.GetRotation(), false, nullptr, ETeleportType::TeleportPhysics);
+	MotionVelocity = MotionAcceleration = FVector::ZeroVector;
+	PreviousDt = 0.0;
+	SetActorLocationAndRotation(Pose.GetLocation(), Pose.GetRotation(), false, nullptr, ETeleportType::TeleportPhysics);
 	APlayerController* PC = GetWorld()->GetFirstPlayerController();
 	if (APawn* Pawn = PC ? PC->GetPawn() : nullptr)
 	{
@@ -78,9 +157,6 @@ void ARogueClimbSwingTestWall::ResetStation()
 			Mover->TeleportWithClimbBase(GetStaticMeshComponent());
 		}
 	}
-	ActiveCase = 0;
-	Elapsed = 0.0;
-	bAtDestination = false;
 }
 
 void ARogueClimbSwingTestWall::Tick(float DeltaSeconds)
@@ -90,23 +166,19 @@ void ARogueClimbSwingTestWall::Tick(float DeltaSeconds)
 	// Reset remains available even after the rider drops off or the wall travels out of range.
 	if (ActiveCase && PC && PC->WasInputKeyJustPressed(EKeys::Zero))
 	{
-		ResetStation();
+		TeleportStation(Origin);
+		ActiveCase = 0;
+		Elapsed = 0.0;
+		DelayRemaining = 0.0;
+		bAtDestination = false;
 		return;
 	}
 	if (bAtDestination)
 	{
+		MotionVelocity = MotionAcceleration = FVector::ZeroVector;
 		return;
 	}
 
-	struct FTestMove
-	{
-		const FKey& Key;
-		float SpeedScale;
-	};
-	const FTestMove Moves[] = {
-		{ EKeys::One, SideSpeedScale }, { EKeys::Two, AwaySpeedScale }, { EKeys::Three, CruiseSpeedScale },
-		{ EKeys::Four, YawSpeedScale }, { EKeys::Five, RollSpeedScale }
-	};
 	if (!ActiveCase)
 	{
 		const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
@@ -114,13 +186,23 @@ void ARogueClimbSwingTestWall::Tick(float DeltaSeconds)
 		{
 			return;
 		}
-		for (int32 Index = 0; Index < UE_ARRAY_COUNT(Moves); ++Index)
+		const FKey Keys[] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven };
+		static_assert(UE_ARRAY_COUNT(Keys) == static_cast<int32>(ERogueSwingTestMove::Count));
+		for (int32 Index = 0; Index < UE_ARRAY_COUNT(Keys); ++Index)
 		{
-			if (PC->WasInputKeyJustPressed(Moves[Index].Key)
+			if (PC->WasInputKeyJustPressed(Keys[Index])
 				&& GetComponentsBoundingBox().ComputeSquaredDistanceToPoint(Pawn->GetActorLocation()) <= FMath::Square(750.0))
 			{
 				ActiveCase = Index + 1;
 				Elapsed = 0.0;
+				if (ActiveCase == 7)
+				{
+					// Carry the rider and clear velocity history exactly as on reset.
+					DelayRemaining = FMath::Max(0.f, DownStartDelay);
+					double Duration;
+					TeleportStation(MotionAt(0.0, Duration) * Origin);
+					return;
+				}
 				break;
 			}
 		}
@@ -129,9 +211,21 @@ void ARogueClimbSwingTestWall::Tick(float DeltaSeconds)
 			return;
 		}
 	}
-	Elapsed += DeltaSeconds * FMath::Max(0.01f, Moves[ActiveCase - 1].SpeedScale);
+	// Count the pause in game seconds. Only scale the part of the frame after it ends.
+	const double Hold = FMath::Min(DelayRemaining, static_cast<double>(DeltaSeconds));
+	DelayRemaining -= Hold;
+	if (Hold >= DeltaSeconds)
+	{
+		return;
+	}
+	Elapsed += (DeltaSeconds - Hold) * SpeedScale(ActiveCase);
 	double Duration;
 	const FTransform Pose = MotionAt(Elapsed, Duration) * Origin;
+	const FVector Before = GetActorLocation();
 	SetActorLocationAndRotation(Pose.GetLocation(), Pose.GetRotation());
+	const FVector Velocity = (GetActorLocation() - Before) / DeltaSeconds;
+	MotionAcceleration = (Velocity - MotionVelocity) / (0.5 * (PreviousDt + DeltaSeconds));
+	MotionVelocity = Velocity;
+	PreviousDt = DeltaSeconds;
 	bAtDestination = Elapsed >= Duration;
 }

@@ -87,7 +87,11 @@ Tune arm contraction (desired length), stiffness (resistance to extension) and a
 
 Use the flat part of **03 / Sharp 90** for a clean view. Let both hands settle before nudging, then hold D for several steps and reverse with A.
 
-Open [the player profile](README.md#tuning-a-character) `DA_Climb_Default`. Use **Locomotion → Ceiling → Hang Climb** for reach, timing, palm lift and head look. Use **Procedural Animation → Body Swing** for damping, stiffness and contraction. Suspended travel requires **Procedural Animation → Dead Hang**. Swing is always active during suspended travel.
+Open [the player profile](README.md#tuning-a-character) `DA_Climb_Default`. Use **Locomotion → Ceiling → Hang Climb** for reach, timing, palm lift and head look. Suspended travel requires **Procedural Animation → Dead Hang**. Swing is always active during suspended travel.
+
+Under **Procedural Animation**, tune **Ceiling Body Swing** for ordinary hanging, travel and turns. Tune **Forced Hang Body Swing** for a jolt on a wall or ceiling. The two [swing profiles](swing-body-physics.md#swing-profiles) can be edited independently. Use Body Swing Damping for general sideways motion, Arm Damping Scale for bouncing along the rod and Spine Stiffness for hip lag.
+
+To calm only the fastest swings, adjust [High Speed Damping Strength](swing-body-physics.md#damping-fast-swings). Set it to **0** to compare against the original response. Lower **Swing Speed Damping Threshold** to start resisting smaller swings. The threshold applies to motion around the hands. The speed displayed by the giant's ClimberRide readout measures surface travel and can be high even when the body hangs still relative to the hands.
 
 A planned stride keeps its settings through landing. The next stride reads the profile again. The table lists the native defaults. The player's saved profile has its own tuning.
 
@@ -95,16 +99,20 @@ A planned stride keeps its settings through landing. The next stride reads the p
 | --- | --- | --- |
 | Side Reach Distance | 33 cm | Step length for A/D. |
 | Forward Reach Distance | 30 cm | Step length for W, including after a turn. Shorten it to reduce forward arm travel. |
+| Chest Mass, Hip Mass | 31 kg, 42 kg | Effective masses of the upper body and lower body. Both contribute to the load on the grips. |
 | Body Swing Damping | 0.30 | 0 to 1. Higher values slow horizontal swing relative to the grips. |
+| Swing Speed Damping Threshold | 300 cm/s | Extra resistance begins at this tangential speed and reaches full strength at twice this speed. |
+| High Speed Damping Strength | 60 per second | Maximum extra damping rate along the swing arc. Zero disables the extra resistance. |
 | Arm Contraction | 1.0× | 0 to 2×. Lower values reduce how far the loaded arm actively pulls the torso up. |
 | Arm Stiffness | 1.0× | 0.25 to 2×. Higher values make the loaded arm respond faster to changes in its target length. |
+| Arm Damping Scale | 1.0× | 0 to 2×. Resists changes in arm or rod length. |
 | Torso Angular Stiffness | 0.30 | 0 to 1. Higher values keep the shoulders more level during one-handed support. |
 | Spine Stiffness | 0.30 | 0 to 1. Higher values keep the hips closer under the chest as it moves. |
 | Prepare, Reach, Pull and Follow Time | 0.10, 0.30, 0.20 and 0.18 s | Durations of the phases above. |
 | Settle Time | 0.20 s | Time on both hands between strides. Compare 0.08 with 0.34. |
 | Reach Lift and Follow Lift | 7 and 4 cm | Peak palm clearance during each hand's arc. |
 | Match Time | 0.16 s | Time per hand to align staggered grips. |
-| Head Look → Upward Pitch | 20° | Angle above horizontal during idle and travel, from 0° to 40°. |
+| Head Look → Upward Pitch | 20° | Angle above horizontal during idle and travel, from 0° to 40°. During a forced wall or ceiling swing, the same pitch is relative to the tilted torso. |
 | Head Look → Max Yaw | 70° | Maximum look to either side, from 0° to 90°. Also limits turn lead. |
 | Head Look → Turn Lead | 25° | How far the head leads the shoulders during an S turn. Set to 0° to turn together. |
 | Head Look → Smoothing Time | 0.14 s | Higher values slow side glances and the return to center. Zero snaps to the target. |
@@ -133,9 +141,11 @@ Open **BP_PlayerCharacter → Viewport** and select **Hang Constraints** in the 
 
 In `TestClimbAngles`, turn around at Player Start to face **04 / SWING** on its own row. Climb near the middle of the broad face. Try **1** at rest, then repeat while climbing up, down and sideways. Trigger it partway through a reach. Travel along the wall should stop on the jolt even if you hold the stick.
 
-For the **moving ceiling**, walk around either side of the wall and under the roof. Face the back of the wall, jump toward it and hold **W** up the curve. Once the feet release, let go of **W**, tap **S** to turn, then hold **W** to move out onto the flat underside. The same five keys move the whole station. A jolt interrupts a step and [blends support to the virtual rod](swing-body-physics.md#switching-support-under-a-moving-ceiling). The climber keeps the roof facing. After the quiet period and the return to arm support, a rolled roof outside the ceiling band can hand control back to a brace.
+For the **moving ceiling**, walk around either side of the wall and under the roof. Face the back of the wall, jump toward it and hold **W** up the curve. Once the feet release, let go of **W**, tap **S** to turn, then hold **W** to move out onto the flat underside. The same seven keys move the whole station. A jolt interrupts a step and [blends support to the virtual rod](swing-body-physics.md#switching-support-under-a-moving-ceiling). The climber keeps the roof facing. After the quiet period and the return to arm support, a rolled roof outside the ceiling band can hand control back to a brace.
 
 Select **Swing Wall → Details → Swing Test → Speed** to set the speed scale for each key independently. The times below use **1.0**. A scale of **0.5** doubles the duration and **2.0** halves it. Both endpoints stay fixed. Peak speed scales with this value and peak acceleration with its square, so changing the speed can change which release threshold fires.
+
+On the placed `BP_Swing_Wall`, expand **Swing Test → Peak Speed and Acceleration** to see calculated peaks for all seven keys. Select the playing instance during PIE to see **Swing Test → Live Motion**. These read-only vectors measure world velocity (cm/s) and acceleration (cm/s²) at the wall origin, excluding teleports. The measured peaks can be slightly lower because each sample spans a frame. Yaw and roll also list angular peaks. Linear speed depends on distance from the hinge, so the placed wall, the Blueprint defaults and a grip near the edge can give different readings.
 
 | Key | Wall motion | Expected response with native thresholds |
 | --- | --- | --- |
@@ -144,17 +154,22 @@ Select **Swing Wall → Details → Swing Test → Speed** to set the speed scal
 | **3** | Away 36 m in 5.6 s, cruising at 9 m/s | Speed alone triggers a release. This models loss of footing in wind. There is no continuous wind force. |
 | **4** | Yaw 90° in 1.1 s around the right edge | The wall swings away like a door. Try the center, then climb closer to the hinge to reduce the acceleration. |
 | **5** | Roll 45° in 0.7 s around the bottom left corner | The holds tilt and lift. The body swings under gravity. Try a higher grip for a wider arc. |
+| **6** | Up 12 m in 1.61 s | The grips lift the climber. Watch how the elbows bend as the wall brakes. |
+| **7** | Teleport up 12 m, wait 1 s, then descend to the origin in 1.61 s | The rider travels with the teleport. Watch the arms unload on descent and catch the body during braking. |
 
-The station holds its final pose until you press **0**. Keys **1–5** stay locked until reset. You can also press **0** during a move to return early. A climber attached to the front, the curve or the ceiling returns with the station. The reset clears ride velocity and acceleration. A player who let go stays where they landed.
+Adjust **Swing Test → Timing → 7 Down Start Delay** on `BP_Swing_Wall` to change the pause. **7 Down Speed Scale** affects only the descent. Press **0** during the pause to cancel and return immediately.
+
+The station holds its final pose until you press **0**. Keys **1–7** stay locked until reset, even after **7** returns to the origin. You can also press **0** during a move to return early. A climber attached to the front, the curve or the ceiling returns with the station. The reset clears ride velocity and acceleration. A player who let go stays where they landed.
 
 Use **Moving Surface → Forced Hang** in the climb profile. `game.climbing.DebugClimbRide 1` shows measured speed and acceleration beside their thresholds, a state label and the apparent gravity vector. `game.climbing.DebugDraw` must be enabled. The arrow includes the full acceleration. The release threshold ignores the part that presses the climber into the wall.
 
 - **Entry** requires **Dead Hang** and a climber braced or moving on the wall. Native thresholds are 800 cm/s or 1450 cm/s² after acceleration smoothing. Set either threshold to zero to disable that trigger. A new anchor source, a hitch or a rejected teleport clears the motion history.
 - **Mid-stride catch** uses the same pair of holds as a release from rest. The mover projects both hand contacts from the braced idle clip onto the wall at the current capsule position. If one falls over a gap, that hand tries a nearby hold or its last reachable grip. Once both targets are valid, the mover stops the stride, releases the feet and loads the two grips immediately. If either hand has no hold, both pins keep their previous state.
-- **Rest Grip Blend Time** controls how long the visible palms take to reach those grips. Both start at their actual positions in the interrupted pose and ease in and out together. The default is 0.12 s. Zero snaps the palms onto the grips. This setting leaves swing timing and incoming momentum unchanged.
+- **Grip Spacing** sets the distance in centimeters between palm centers at full rod support. Try 0 for a shared pivot, 5 for a narrow split and 10 for the default. The targets lie along the line between the two original holds. Both anchors continue riding the surface so the hands can return to them during recovery. On a curved or broken surface the midpoint can lie off the mesh. At a nonzero spacing, a fully inverted side swing can still cross the forearms.
+- **Rest Grip Blend Time** eases the visible palms out of the interrupted pose. The default is 0.12 s. Zero snaps the palms to the current targets. On a ceiling, the spacing also follows the 0.15 s transfer to rod support. Neither motion enters the estimated anchor speed.
 - **Wrist rotation** aligns both hands with the line from the pelvis to the midpoint of the shoulders. Each hand follows that line projected onto its own grip plane, so the fingers stay parallel on a flat wall. The turn blends with the hang pose and has no separate smoothing or angle limit. The rig pivots each wrist around the planted palm before checking arm reach. The simulation keeps using the original grips.
 - **Suspension** starts the [world-space solver](swing-body-physics.md#moving-wall-entry) on the release frame. The capsule and camera follow the surface. Climb input, turns and traversal pause. **Dead Hang Blend In Speed** controls how quickly the body drops. The ceiling hand sequencer stays idle.
-- **Support** switches immediately to a [virtual rod](swing-body-physics.md#virtual-rod-for-forced-hangs) between the wrist and shoulder midpoints. The first arm to straighten limits its length. If the pose reaches that limit, the body moves closer to the grips along its swing direction. Ceiling travel keeps its separate arm springs.
+- **Support** switches immediately to a [virtual rod](swing-body-physics.md#virtual-rod-for-forced-hangs) between the wrist and shoulder midpoints. The shoulder line stays perpendicular to the rod at full support. The first arm to straighten limits its length. If the pose reaches that limit, the body moves closer to the grips along its swing direction. Ceiling travel keeps its separate arm springs.
 - **Recovery Delay** sets the quiet time before the feet look for purchase. By default, speed and acceleration must both stay at or below 55% of their release thresholds for 0.55 s. The pelvis must be within 30 cm of the surface after subtracting its radius.
 - **Recovery Duration** sets the time from the first valid foothold to full control. The default is 1.0 s. Zero snaps to the brace. Losing both footholds or another jolt interrupts the blend. The next recovery starts from the current hang weight.
 - **Recovery Curve** shapes the body's return. Edit it inline or assign a float curve. X runs from 0 to 1 over the duration. Y runs from 0 at the current hanging pose to 1 at the braced pose. The default eases in and out. Keep both endpoints and move the middle of the curve lower to hold the hang longer. An empty curve uses the default easing. Regular dead hangs and ceiling exits still use **Dead Hang Blend Out Speed**.

@@ -70,6 +70,13 @@ struct FRogueHangWallDrive
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	float RodWeight = 0.f;
 
+	// From the support midpoint to the right grip at full rod weight, in world space.
+	// Both real anchors keep riding the surface independently during the catch.
+	UPROPERTY()
+	FVector RodHalfGrip = FVector::ZeroVector;
+
+	double SupportWeight() const { return bForced ? 1.0 : RodWeight; }
+
 	UPROPERTY()
 	FRogueHangLimits Limits;
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
@@ -110,6 +117,17 @@ struct FRogueHangPhysicsModelDrive
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	bool bEnabled = false;
 
+	// Local pins, normals and offsets must use the transform from the same Mover sample.
+	// A standalone rig can still supply its own execution transform.
+	UPROPERTY(Transient)
+	bool bHasGripFrame = false;
+	UPROPERTY(Transient)
+	FTransform GripToWorld = FTransform::Identity;
+
+	// Stable, per-climber screen message key. Zero skips the damping readout.
+	UPROPERTY(Transient)
+	uint32 DampingDebugId = 0;
+
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	FRogueHangWallDrive Wall;
 
@@ -138,7 +156,23 @@ struct FRogueHangPhysicsModelDrive
 	FClimbHangLookSettings HeadLook;
 
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	float ChestMass = 31.f;
+
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	float HipMass = 42.f;
+
+	double TotalMass() const { return static_cast<double>(ChestMass) + HipMass; }
+	// Keep the same radius of gyration as the original 31 kg chest (kg cm²).
+	double ChestInertia() const { return 16500.0 * ChestMass / 31.0; }
+
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	float BodySwingDamping = 0.3f;
+
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	float SwingSpeedDampingThreshold = 300.f;
+
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	float HighSpeedDampingStrength = 60.f;
 
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	float TorsoAngularStiffness = 0.3f;
@@ -148,6 +182,9 @@ struct FRogueHangPhysicsModelDrive
 
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	float ArmStiffness = 1.f;
+
+	UPROPERTY(BlueprintReadOnly, Category="Climbing")
+	float ArmDampingScale = 1.f;
 
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	float ArmContraction = 1.f;
@@ -172,6 +209,12 @@ struct FRogueHangPhysicsModelDrive
 		if (IsReaching()) { return !bLead; }
 		return bLead || !IsFollowing();
 	}
+
+	// Use identical weights for the support position and its velocity. A reaching hand carries no load.
+	FVector AtSupport(const FVector* Pair) const
+	{
+		return Supports(0) && Supports(1) ? (Pair[0] + Pair[1]) * 0.5 : Pair[Supports(0) ? 0 : 1];
+	}
 };
 
 /**
@@ -193,7 +236,7 @@ struct FRogueHangPhysicsModelDrive
  *                          /   \         follow LegLean
  *
  * During ceiling travel each wrist pulls on its own shoulder. A loaded ceiling
- * blends toward the midpoint spring and differential torque used by a wall catch.
+ * blends toward the midpoint spring and perpendicular shoulders used by a wall catch.
  * The legs follow hip acceleration without applying forces back to either mass.
  */
 struct FRogueHangPhysicsModelFrame

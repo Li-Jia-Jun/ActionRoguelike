@@ -428,11 +428,28 @@ struct ACTIONROGUELIKE_API FClimbBodySwingSettings
 {
 	GENERATED_BODY()
 
+	// Effective upper-body mass, including the arms. Chest inertia scales with this mass.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Body Swing", meta = (ForceUnits = "kg", ClampMin = "10", UIMax = "80"))
+	float ChestMass = 31.f;
+
+	// Effective pelvis and leg mass. Both masses contribute to the load at the grips.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Body Swing", meta = (ForceUnits = "kg", ClampMin = "10", UIMax = "100"))
+	float HipMass = 42.f;
+
 	// Resistance to horizontal motion relative to the loaded grips. Leaves vertical damping unchanged.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Body Swing", meta = (ClampMin = "0", ClampMax = "1"))
 	float BodySwingDamping = 0.30f;
 
-	// Resistance to tilting the shoulder line. Lower values let one shoulder rise into a reach.
+	// Extra resistance starts at this swing speed around the loaded grip(s) and peaks at twice this speed.
+	// Measured separately for the chest and pelvis, excluding motion shared with the grips.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Body Swing", meta = (ForceUnits = "cm/s", ClampMin = "1", UIMax = "1500"))
+	float SwingSpeedDampingThreshold = 300.f;
+
+	// Maximum extra damping rate (1/s) along the swing arc. Zero disables it. Leaves arm extension to the support springs.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Body Swing", meta = (ClampMin = "0", ClampMax = "60"))
+	float HighSpeedDampingStrength = 60.f;
+
+	// Resistance to shoulder roll during arm support. At full rod support the shoulders follow the rod.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Body Swing", meta = (ClampMin = "0", ClampMax = "1"))
 	float TorsoAngularStiffness = 0.30f;
 
@@ -443,6 +460,10 @@ struct ACTIONROGUELIKE_API FClimbBodySwingSettings
 	// Multiplier on the grip-to-shoulder spring. Higher values make the shoulder follow the loaded hand more tightly.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Body Swing", meta = (ClampMin = "0.25", ClampMax = "2"))
 	float ArmStiffness = 1.f;
+
+	// Multiplier on damping along each arm or the virtual rod. Higher values resist changes in length.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Body Swing", meta = (ClampMin = "0", ClampMax = "2"))
+	float ArmDampingScale = 1.f;
 
 	// Multiplier on active shortening of the arms. Zero removes the voluntary pull-up but still respects wrist reach.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Body Swing", meta = (ClampMin = "0", ClampMax = "2"))

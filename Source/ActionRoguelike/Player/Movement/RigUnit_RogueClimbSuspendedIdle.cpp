@@ -134,16 +134,24 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	FQuat SpineTilt = FQuat::Identity;
 	FQuat ChestTilt = FQuat::Identity;
 	FQuat LegTilt = FQuat::Identity;
+	FVector SwingUp = FVector::ZeroVector;
 	FVector ChestPush = FVector::ZeroVector;
 	FVector HipPush = FVector::ZeroVector;
 	FVector BeforeReach = Shift;
+	// The worker can run before or after the mesh's next carry. Mixing that
+	// transform with older local pins creates a false stop followed by a double step.
+	const FTransform& World = HangDrive.bHasGripFrame ? HangDrive.GripToWorld : ExecuteContext.GetToWorldSpaceTransform();
 	if (bSwing)
 	{
 		// Place a rigid shoulder frame on the same two-arm solution as idle. The reference
 		// travels with the capsule pull, but only the attached wrists can accelerate the masses.
-		const FTransform& World = ExecuteContext.GetToWorldSpaceTransform();
 		const FVector ShoulderMidpoint = (RaisedShoulders[0] + RaisedShoulders[1]) * 0.5;
-		const FVector Chest = ShoulderMidpoint - Up * 7.5;
+		// The shrug can put one shoulder slightly higher. Build the rod's reference
+		// from the actual shoulder line so swinging that reference keeps the bar square.
+		const double RodWeight = HangDrive.Wall.SupportWeight();
+		const FVector ShoulderRight = (RaisedShoulders[1] - RaisedShoulders[0]).GetSafeNormal();
+		const FVector ShoulderUp = FVector::VectorPlaneProject(Up, ShoulderRight).GetSafeNormal(UE_SMALL_NUMBER, Up);
+		const FVector Chest = ShoulderMidpoint - FMath::Lerp(Up, ShoulderUp, RodWeight).GetSafeNormal() * 7.5;
 		const FVector Offsets[] = { LeftHangOffset, RightHangOffset };
 		FRogueHangPhysicsModelFrame Frame;
 		Frame.Drive = HangDrive;
@@ -165,7 +173,6 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			Arm.Span = Spans[Side] * World.GetScale3D().GetAbsMax();
 		}
 		Swing.Advance(Frame, ExecuteContext.GetDeltaTime<float>());
-		ChestTilt = FQuat::MakeFromRotationVector(World.InverseTransformVectorNoScale(Swing.ChestAngle));
 		LegTilt = FQuat::MakeFromRotationVector(World.InverseTransformVectorNoScale(Swing.LegLean));
 		FVector PoseChest = Swing.Chest, PoseHip = Swing.Hip;
 		if (bWallHang)
@@ -202,19 +209,23 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		{
 			return JointDelta + ChestTilt.RotateVector(Point - Joint) - (Point - Joint);
 		};
-		Shift += World.InverseTransformVector(PoseChest - Frame.RestChest) - RotationDelta(Chest);
-		BeforeReach = Shift;
-		for (int32 Side = 0; Side < 2; ++Side)
-		{
-			ShoulderToWristGoal[Side] -= RotationDelta(RaisedShoulders[Side]);
-			Shrug[Side] = ChestTilt * Shrug[Side] * ChestTilt.Inverse();
-		}
 
+		// Aim at the visible wrist midpoint. Rotating a palm around a fixed contact
+		// can move its wrist several centimeters, especially in a sideways swing.
+		auto AlignShoulders = [&]()
+		{
+			const FVector WristMid = ShoulderMidpoint + (ShoulderToWristGoal[0] + ShoulderToWristGoal[1]) * 0.5;
+			const FVector ToPivot = World.TransformPosition(WristMid) - PoseChest;
+			const FQuat WorldTilt = RogueHangSwing::FRodSupport::ShoulderRotation(Swing, Frame, ToPivot, RodWeight);
+			ChestTilt = World.GetRotation().Inverse() * WorldTilt * World.GetRotation();
+			if (RodWeight > 0.0)
+			{
+				SwingUp = ShoulderMidpoint + RotationDelta(ShoulderMidpoint) - Pivot;
+			}
+		};
+		AlignShoulders();
 		if (bWallHang)
 		{
-			// Both hands follow the same pelvis-to-shoulders axis. The final reach correction
-			// translates the entire torso, so it cannot change this direction.
-			const FVector BodyUp = ShoulderMidpoint + RotationDelta(ShoulderMidpoint) - Pivot;
 			const FVector Normals[] = { HangDrive.Wall.LeftPalmNormal, HangDrive.Wall.RightPalmNormal };
 			for (int32 Side = 0; Side < 2; ++Side)
 			{
@@ -222,7 +233,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 				const int32 Knuckle = Bone(Side == 0 ? TEXT("middle_01_l") : TEXT("middle_01_r"));
 				const FVector Hand = Knuckle != INDEX_NONE ? Location(Knuckle) - Location(Arms[Side].Wrist) : PalmOffset[Side];
 				const FVector FromHand = FVector::VectorPlaneProject(Hand, Normal);
-				const FVector ToBodyUp = FVector::VectorPlaneProject(BodyUp, Normal);
+				const FVector ToBodyUp = FVector::VectorPlaneProject(SwingUp, Normal);
 				if (Normal.IsZero() || FromHand.IsNearlyZero() || ToBodyUp.IsNearlyZero())
 				{
 					continue;
@@ -235,7 +246,14 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 				WristRotation[Side] = (Turn * WristRotation[Side]).GetNormalized();
 				ShoulderToWristGoal[Side] += PalmOffset[Side] - Turn.RotateVector(PalmOffset[Side]);
 			}
-
+			AlignShoulders();
+		}
+		Shift += World.InverseTransformVector(PoseChest - Frame.RestChest) - RotationDelta(Chest);
+		BeforeReach = Shift;
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			ShoulderToWristGoal[Side] -= RotationDelta(RaisedShoulders[Side]);
+			Shrug[Side] = ChestTilt * Shrug[Side] * ChestTilt.Inverse();
 		}
 		if (bRadialReach)
 		{
@@ -302,13 +320,13 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	if (HangDrive.Wall.TraceId)
 	{
 		using namespace RogueHangTrace;
-		const FTransform& World = ExecuteContext.GetToWorldSpaceTransform();
 		UE_LOG(LogTemp, Log, TEXT("[HangRig] id=%u evalFrame=%llu solve=%s limit=%s rigAlpha=%.5f mesh=%s meshQ=%s chestPush=%s hipPush=%s ")
-			TEXT("beforeReach=%s reachCorrection=%s rigHip=%s"),
+			TEXT("beforeReach=%s reachCorrection=%s rigHip=%s rigHipCS=%s"),
 			HangDrive.Wall.TraceId, GFrameCounter, Solution, Limit ? Limit : TEXT("none"), Alpha,
 			*Vec(World.GetLocation()), *Quat(World.GetRotation()),
 			*Vec(ChestPush), *Vec(HipPush), *Vec(World.TransformPosition(Pivot + BeforeReach * Alpha)),
-			*Vec(World.TransformVector((Shift - BeforeReach) * Alpha)), *Vec(World.TransformPosition(Body.GetLocation())));
+			*Vec(World.TransformVector((Shift - BeforeReach) * Alpha)), *Vec(World.TransformPosition(Body.GetLocation())),
+			*Vec(Body.GetLocation() * World.GetScale3D()));
 	}
 	Rig->SetGlobalTransform(Pelvis, Body, true);
 	if (bSwing)
@@ -329,7 +347,6 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		{
 			// The hanging clip bends the knees forward. Rotate a thigh away from the
 			// pelvis plane only as far as necessary, keeping the authored knee bend.
-			const FTransform& World = ExecuteContext.GetToWorldSpaceTransform();
 			const auto& Plane = HangDrive.Wall.HipContact;
 			auto ClearKnee = [&](int32 Thigh, int32 Calf)
 			{
@@ -377,10 +394,19 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	const FVector RefRight = Rig->GetInitialGlobalTransform(Arms[1].Shoulder).GetLocation()
 		- Rig->GetInitialGlobalTransform(Arms[0].Shoulder).GetLocation();
 	const FQuat RefInverse = FRotationMatrix::MakeFromZY(FVector::UpVector, RefRight).ToQuat().Inverse();
-	const FQuat BodyFrame = Tilt * From;
+	FQuat LookFrame = Tilt * From;
+	FQuat NeckFrame = ChestTilt * LookFrame;
+	if (!SwingUp.IsNearlyZero())
+	{
+		// Carry the whole neck with the torso. Only the local look offsets are
+		// distributed across the bones. AimBone already blends wall entry and recovery.
+		const FQuat SwingFrame = FQuat::FindBetweenNormals(Up, SwingUp.GetSafeNormal()) * To;
+		const double Follow = bWallHang ? 1.0 : HangDrive.Wall.RodWeight;
+		LookFrame = FQuat::Slerp(LookFrame, SwingFrame, Follow);
+		NeckFrame = FQuat::Slerp(NeckFrame, SwingFrame, Follow);
+	}
 	const float Pitch = HangDrive.bEnabled ? Look.UpwardPitch : HeadLift;
-	const FQuat Gaze = BodyFrame * FRotator(FMath::Clamp(Pitch, 0.f, 40.f), LookYaw, 0.f).Quaternion();
-	const FQuat ShoulderFrame = ChestTilt * BodyFrame;
+	const FQuat Gaze = LookFrame * FRotator(FMath::Clamp(Pitch, 0.f, 40.f), LookYaw, 0.f).Quaternion();
 	auto AimBone = [&](FName Name, double Fraction)
 	{
 		const int32 Index = Bone(Name);
@@ -390,7 +416,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		}
 		FTransform Pose = Rig->GetGlobalTransform(Index);
 		const FQuat Neutral = RefInverse * Rig->GetInitialGlobalTransform(Index).GetRotation();
-		const FQuat Desired = FQuat::Slerp(ShoulderFrame, Gaze, Fraction) * Neutral;
+		const FQuat Desired = FQuat::Slerp(NeckFrame, Gaze, Fraction) * Neutral;
 		Pose.SetRotation(FQuat::Slerp(Pose.GetRotation(), Desired, Alpha).GetNormalized());
 		Rig->SetGlobalTransform(Index, Pose, true);
 	};

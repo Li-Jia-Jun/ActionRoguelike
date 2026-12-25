@@ -42,7 +42,7 @@ namespace RogueHangSwing
 		FSupportForces Result;
 		// Each supporting arm pulls at its shoulder, so it can both move and rotate the chest.
 		// Scale damping with the square root of stiffness to keep the damping ratio stable.
-		const double Damping = ArmDamping * FMath::Sqrt(Drive.ArmStiffness);
+		const double Damping = Sample.ArmSpringDamping();
 		const FQuat Rotation = FQuat::MakeFromRotationVector(S.ChestAngle);
 		for (int32 Side = 0; Side < 2; ++Side)
 		{
@@ -70,7 +70,7 @@ namespace RogueHangSwing
 			}
 			const double Stiffness = ArmSpring * Drive.ArmStiffness * (1.0 + 0.15 * Support);
 			// Preload the spring with half the weight at rest, allowing for the arm's inclination.
-			const double Preload = Total * Gravity * 0.5 / (Stiffness * FMath::Max(0.5, RestDelta.GetSafeNormal() | Frame.Up));
+			const double Preload = Drive.TotalMass() * Gravity * 0.5 / (Stiffness * FMath::Max(0.5, RestDelta.GetSafeNormal() | Frame.Up));
 			// The forward catch starts under full load. An unloaded spring would let
 			// the chest drop until the elbow hit its hard limit.
 			const bool bTransfer = Drive.bForwardTransfer && Drive.Phase == ERogueHangPhase::Pull;
@@ -90,6 +90,8 @@ namespace RogueHangSwing
 	// of the shoulder's relative velocity and share the correction with chest rotation.
 	void FArmSupport::SolveConstraint(FRogueHangPhysicsState& S, const FSupportStep& Sample)
 	{
+		const double ChestMass = Sample.Drive.ChestMass;
+		const double Inertia = Sample.Drive.ChestInertia();
 		for (int32 Side = 0; Side < 2; ++Side)
 		{
 			if (!Sample.Drive.Supports(Side))

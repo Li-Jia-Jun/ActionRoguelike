@@ -4,9 +4,7 @@
 
 namespace RogueHangSwing
 {
-	// Kilograms, centimeters and seconds. The equivalent masses include the limbs.
-	constexpr double ChestMass = 31.0, HipMass = 42.0, Total = ChestMass + HipMass;
-	constexpr double Inertia = 16500.0;
+	// Kilograms, centimeters and seconds. The current drive supplies the two effective masses.
 	constexpr double Gravity = 980.0, ArmSpring = 17600.0;
 	constexpr double ArmDamping = 680.0, MaxArmPull = 210000.0;
 	constexpr double MinWallGap = -1.0; // Allow one centimeter of visual overlap.
@@ -20,13 +18,12 @@ namespace RogueHangSwing
 		const FVector* Wrist;
 		const FVector* Speed;
 		double Dt;
+		FVector RodHalfSpeed; // Rotation of the compact grip pair, excluding the hand closing animation.
 
 		FVector StartWrist(int32 Side) const { return Wrist[Side] - Speed[Side] * Dt; }
-		FVector SupportVelocity() const
-		{
-			return Drive.Supports(0) && Drive.Supports(1)
-				? (Speed[0] + Speed[1]) * 0.5 : Speed[Drive.Supports(0) ? 0 : 1];
-		}
+		FVector SupportVelocity() const { return Drive.AtSupport(Speed); }
+		double ArmSpringDamping() const { return ArmDamping * FMath::Sqrt(Drive.ArmStiffness) * Drive.ArmDampingScale; }
+		double RodSpringDamping() const { return 2.0 * ArmSpringDamping(); }
 	};
 
 	struct FSupportForces
@@ -62,6 +59,9 @@ namespace RogueHangSwing
 	// Two secured grips on a moving wall support a single spring at the shoulder midpoint.
 	struct FRodSupport
 	{
+		static FQuat ShoulderRotation(const FRogueHangPhysicsState& S, const FRogueHangPhysicsModelFrame& Frame,
+			const FVector& ToPivot, double Weight);
+		static FVector ShoulderSpin(const FRogueHangPhysicsState& S, const FVector& ToPivot, const FSupportStep& Sample);
 		static FVector RodVector(const FRogueHangPhysicsState& S, const FRogueHangPhysicsModelFrame& Frame);
 		static void BeginCatch(FRogueHangPhysicsState& S, const FRogueHangPhysicsModelFrame& Frame);
 		static FSupportForces ComputeForces(const FRogueHangPhysicsState& S, const FSupportStep& Sample);

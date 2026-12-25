@@ -14,7 +14,7 @@ namespace
 		TEXT("Log ride motion, simulated momentum, rig corrections and evaluated bones for moving-wall hangs. ")
 		TEXT("Use the input id and rig evaluation frame to match samples. Requires game.climbing.DebugDraw."), ECVF_Cheat);
 
-	// Both supports stay loaded while the visible hands move to the rest grips.
+	// Both supports stay loaded while the visible hands move toward the midpoint.
 	bool HasForcedHangGrip(const FClimbLimbPin& Pin)
 	{
 		return Pin.bPinned && !Pin.bApproaching && !Pin.bRegripSwing;
@@ -90,12 +90,13 @@ void URogueCharacterMoverComponent::SampleClimbRide(const FRogueRideMotion* Moti
 		if (Wall.TraceId)
 		{
 			UE_LOG(LogTemp, Log, TEXT("[HangPose] id=%u forced=%d start=%d recovery=%d alpha=%.5f grip=%.5f ")
-				TEXT("capsule=%s capsuleQ=%s chest=%s hip=%s hipQ=%s chestV=%s hipV=%s targetL=%s targetR=%s palmL=%s palmR=%s"),
+				TEXT("capsule=%s capsuleQ=%s chest=%s hip=%s hipQ=%s chestV=%s hipV=%s targetL=%s targetR=%s palmL=%s palmR=%s poseHipCS=%s"),
 				Wall.TraceId, Wall.bForced, Wall.bStarting, State.bRecovering, DeadHangAlpha, State.RestGripProgress,
 				*Vec(Center), *Quat(GetUpdatedComponent()->GetComponentQuat()), *Vec(Chest), *Vec(Hip),
 				*Quat(Mesh->GetSocketQuaternion(Profile().GetUp.GetUpPelvisBoneName)), *Vec(Wall.ChestVelocity), *Vec(Wall.HipVelocity),
 				*Vec(LeftHandPin.DisplayedWorld), *Vec(RightHandPin.DisplayedWorld),
-				*Vec(Mesh->GetSocketLocation(Limbs.LeftHandSocketName)), *Vec(Mesh->GetSocketLocation(Limbs.RightHandSocketName)));
+				*Vec(Mesh->GetSocketLocation(Limbs.LeftHandSocketName)), *Vec(Mesh->GetSocketLocation(Limbs.RightHandSocketName)),
+				*Vec(Mesh->GetComponentTransform().InverseTransformPositionNoScale(Hip)));
 		}
 		static uint32 NextId = 0;
 		Wall.TraceId = ++NextId;
@@ -178,6 +179,19 @@ void URogueCharacterMoverComponent::UpdateHangContacts()
 		&& !Wall.bStarting && Gap <= Settings.RecoveryGap;
 }
 
+// The hands have already started spreading back to the brace. Close them from
+// their carried positions on a second jolt or lost foothold, keeping both anchors.
+void URogueCharacterMoverComponent::InterruptForcedHangRecovery()
+{
+	if (ForcedHang.bRecovering)
+	{
+		ForcedHang.bRecovering = false;
+		LeftHandPin.RegripSwingFrom = LeftHandPin.DisplayedWorld;
+		RightHandPin.RegripSwingFrom = RightHandPin.DisplayedWorld;
+		ForcedHang.RestGripProgress = 0.f;
+	}
+}
+
 /**
  * Coordinate the return to braced climbing after RefreshFootProbes checks both feet.
  * 1. Cancel recovery if neither foot has purchase. The first valid hold starts the blend from the current hang pose.
@@ -190,7 +204,7 @@ void URogueCharacterMoverComponent::UpdateForcedHangRecovery(bool bLeftWasHangin
 	auto& State = ForcedHang;
 	if (bLowerBodyHanging)
 	{
-		State.bRecovering = false;
+		InterruptForcedHangRecovery();
 		return;
 	}
 
@@ -410,7 +424,7 @@ void URogueCharacterMoverComponent::RefreshForcedHang()
 			ResetIdleRetreat();
 			bClimbWaitingForTurn = false;
 		}
-		State.bRecovering = false;
+		InterruptForcedHangRecovery();
 	}
 	if (Wall.bForced)
 	{

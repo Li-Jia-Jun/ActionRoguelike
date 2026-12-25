@@ -32,7 +32,7 @@ def samples(path):
                    else rig[sample])
             row.update((k, parse(v)) for k, v in re.findall(r'(\w+)=(\S+)', fields))
 
-    # The AnimBP can consume an earlier mover sample. Evaluated hip and rigHip should agree.
+    # The AnimBP can consume an earlier mover sample. Match output poses by evaluation frame.
     def identity(row, frame):
         return row['actor'], row['source'], frame
 
@@ -66,7 +66,10 @@ def local(row, point):
 def measure(rows):
     """Separate one-frame travel from deviation about a locally straight path."""
     for row in rows:
-        if 'rigHip' in row:
+        if 'poseHipCS' in row and 'rigHipCS' in row:
+            # Compare in scaled mesh axes. An intervening carry moves the mesh in world space.
+            row['poseErrorCm'] = norm(sub(row['poseHipCS'], row['rigHipCS']))
+        elif 'rigHip' in row:
             row['poseErrorCm'] = norm(sub(row['hip'], row['rigHip']))
         if 'simHip' in row:
             # Offline estimate only. This never changes the integrator or the recorded pose.
@@ -98,6 +101,11 @@ def report(rows):
     active = [r for r in rows if 'rigHip' in r and 'hipStepCm' in r]
     if not active:
         return
+    for field in ('chestSwingSpeed', 'hipSwingSpeed'):
+        speeds = sorted(r[field] for r in rows if field in r and r.get('steps', 0) > 0)
+        if speeds:
+            print('  {} (cm/s)  p95 {:.1f}  peak {:.1f}'.format(
+                field, speeds[math.ceil(.95 * len(speeds)) - 1], speeds[-1]))
     peak = max(active, key=lambda r: r['hipStepCm'])
     print('Key {}  frame {}  peak pelvis step {:.2f} cm  fallback frames {}  max pose mismatch {:.4f} cm'.format(
         peak['key'], peak['frame'], peak['hipStepCm'], sum(r.get('solve') == 'fallback' for r in rows),

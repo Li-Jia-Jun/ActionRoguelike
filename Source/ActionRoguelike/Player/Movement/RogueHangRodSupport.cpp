@@ -9,50 +9,83 @@ namespace RogueHangSwing
 
 	static FVector RestRod(const FRogueHangPhysicsModelFrame& Frame)
 	{
-		return Frame.RestChest + ShoulderMidpoint(Frame) - (Frame.Arms[0].RestWrist + Frame.Arms[1].RestWrist) * 0.5;
+		// A narrower pair needs more sideways reach even when hanging straight down.
+		const auto& L = Frame.Arms[0];
+		const auto& R = Frame.Arms[1];
+		const FVector Rest = Frame.RestChest + ShoulderMidpoint(Frame) - (L.RestWrist + R.RestWrist) * 0.5;
+		const FVector Half = (R.ShoulderOffset - L.ShoulderOffset) * 0.5 - Frame.Drive.Wall.RodHalfGrip;
+		const FRodReach Reach = { { Rest - Half, Rest + Half }, { L.Span, R.Span } };
+		return Rest + Reach.Correction();
+	}
+
+	// Tilt the chest-to-shoulders offset toward the pivot. This places the shoulder
+	// line perpendicular to the rod, even beyond the free chest spring's roll limit.
+	// The free spring stays available throughout a ceiling handover.
+	FQuat FRodSupport::ShoulderRotation(const FRogueHangPhysicsState& S, const FRogueHangPhysicsModelFrame& Frame,
+		const FVector& ToPivot, double Weight)
+	{
+		if (Weight <= 0.0 || ToPivot.IsNearlyZero())
+		{
+			return FQuat::MakeFromRotationVector(S.ChestAngle);
+		}
+		const FVector Reference = ShoulderMidpoint(Frame).GetSafeNormal(UE_SMALL_NUMBER, Frame.Up);
+		const FQuat Tilt = FQuat::FindBetweenNormals(Reference, ToPivot.GetSafeNormal());
+		return Weight >= 1.0 ? Tilt : FQuat::Slerp(FQuat::MakeFromRotationVector(S.ChestAngle), Tilt, Weight);
+	}
+
+	// Only motion of the support and chest turns the rod. Closing the palms is
+	// an animation and must not inject angular momentum into the constraint.
+	FVector FRodSupport::ShoulderSpin(const FRogueHangPhysicsState& S, const FVector& ToPivot, const FSupportStep& Sample)
+	{
+		if (Sample.Drive.Wall.SupportWeight() <= 0.0)
+		{
+			return S.Spin;
+		}
+		const FVector Rate = (ToPivot ^ (Sample.SupportVelocity() - S.ChestVelocity)) / FMath::Max(1.0, ToPivot.SizeSquared());
+		return FMath::Lerp(S.Spin, Rate, Sample.Drive.Wall.SupportWeight());
 	}
 
 	FVector FRodSupport::RodVector(const FRogueHangPhysicsState& S, const FRogueHangPhysicsModelFrame& Frame)
 	{
-		const FVector Lever = FQuat::MakeFromRotationVector(S.ChestAngle).RotateVector(ShoulderMidpoint(Frame));
-		return S.Chest + Lever - (Frame.Arms[0].Wrist + Frame.Arms[1].Wrist) * 0.5;
+		const FVector ToPivot = (Frame.Arms[0].Wrist + Frame.Arms[1].Wrist) * 0.5 - S.Chest;
+		return ShoulderRotation(S, Frame, ToPivot, Frame.Drive.Wall.SupportWeight()).RotateVector(ShoulderMidpoint(Frame)) - ToPivot;
 	}
 
 	// Measure the braced length against the pre-carry grips. The first physics step
 	// sees the wall's real motion without an impulse from changing the rest pose.
 	void FRodSupport::BeginCatch(FRogueHangPhysicsState& S, const FRogueHangPhysicsModelFrame& Frame)
 	{
-		const FVector Pivot = (S.PreviousLeft + S.PreviousRight) * 0.5;
-		const FVector Lever = FQuat::MakeFromRotationVector(S.ChestAngle).RotateVector(ShoulderMidpoint(Frame));
-		S.RodCatchOffset = (S.Chest + Lever - Pivot).Size() - RestRod(Frame).Size();
+		const FVector ToPivot = (S.PreviousLeft + S.PreviousRight) * 0.5 - S.Chest;
+		const FVector Lever = ShoulderRotation(S, Frame, ToPivot, Frame.Drive.Wall.SupportWeight()).RotateVector(ShoulderMidpoint(Frame));
+		S.RodCatchOffset = (Lever - ToPivot).Size() - RestRod(Frame).Size();
 	}
 
-	// The midpoint spring replaces the combined arm pull. Keep the torque due
-	// to unequal loads at the two shoulders and apply the new load at their center.
+	// At full weight the spring pulls through the chest center. The shoulders
+	// follow its axis kinematically, so there is no differential arm torque.
 	FSupportForces FRodSupport::ComputeForces(const FRogueHangPhysicsState& S, const FSupportStep& Sample)
 	{
-		const FVector Lever = FQuat::MakeFromRotationVector(S.ChestAngle).RotateVector(ShoulderMidpoint(Sample.Frame));
-		const FVector Pivot = (Sample.StartWrist(0) + Sample.StartWrist(1)) * 0.5;
-		const FVector Rod = S.Chest + Lever - Pivot;
+		const double Weight = Sample.Drive.Wall.SupportWeight();
+		const FVector ToPivot = (Sample.StartWrist(0) + Sample.StartWrist(1)) * 0.5 - S.Chest;
+		const FVector Lever = ShoulderRotation(S, Sample.Frame, ToPivot, Weight).RotateVector(ShoulderMidpoint(Sample.Frame));
+		const FVector Rod = Lever - ToPivot;
 		const FVector Axis = Rod.GetSafeNormal();
-		const FVector Velocity = S.ChestVelocity + (S.Spin ^ Lever) - Sample.SupportVelocity();
+		const FVector Velocity = S.ChestVelocity + (ShoulderSpin(S, ToPivot, Sample) ^ Lever) - Sample.SupportVelocity();
 		const FVector Rest = RestRod(Sample.Frame);
 		const double Length = Rest.Size() + S.RodCatchOffset;
 
 		// Two springs in parallel. Preload once for the full weight at the rest inclination.
 		const double Stiffness = 2.0 * ArmSpring * Sample.Drive.ArmStiffness;
-		const double Damping = 2.0 * ArmDamping * FMath::Sqrt(Sample.Drive.ArmStiffness);
-		const double Load = Total * Gravity / FMath::Max(0.5, -(Rest.GetSafeNormal() | Sample.Frame.Up));
+		const double Damping = Sample.RodSpringDamping();
+		const double Load = Sample.Drive.TotalMass() * Gravity / FMath::Max(0.5, -(Rest.GetSafeNormal() | Sample.Frame.Up));
 		const double Tension = Load + Stiffness * (Rod.Size() - Length) + Damping * (Velocity | Axis);
 		const FVector Pull = -Axis * FMath::Clamp(Tension, 0.0, 2.0 * MaxArmPull);
 
+		if (Weight >= 1.0)
+		{
+			return { Pull, FVector::ZeroVector };
+		}
 		const FSupportForces Arms = FArmSupport::ComputeForces(S, Sample);
-		const FVector DifferentialTorque = Arms.Torque - (Lever ^ Arms.Force);
-		const FVector Torque = DifferentialTorque + (Lever ^ Pull);
-		// One load and one reach constraint per substep. A ceiling catch keeps
-		// integrating the same masses as their support changes in either direction.
-		const double Weight = Sample.Drive.Wall.bForced ? 1.0 : Sample.Drive.Wall.RodWeight;
-		return { FMath::Lerp(Arms.Force, Pull, Weight), FMath::Lerp(Arms.Torque, Torque, Weight) };
+		return { FMath::Lerp(Arms.Force, Pull, Weight), Arms.Torque * (1.0 - Weight) };
 	}
 
 	// Retract along the current swing direction. The limiting wrist may be moving
@@ -60,14 +93,22 @@ namespace RogueHangSwing
 	// At full reach, remove only enough radial speed to stop that arm from extending.
 	void FRodSupport::SolveConstraint(FRogueHangPhysicsState& S, const FSupportStep& Sample)
 	{
-		const FQuat Rotation = FQuat::MakeFromRotationVector(S.ChestAngle);
+		const auto& Wall = Sample.Drive.Wall;
+		const double Weight = Wall.SupportWeight();
+		const FVector ToPivot = (Sample.Wrist[0] + Sample.Wrist[1]) * 0.5 - S.Chest;
+		const FQuat Rotation = ShoulderRotation(S, Sample.Frame, ToPivot, Weight);
+		const FVector Spin = ShoulderSpin(S, ToPivot, Sample);
+		// Keep sampling the original holds for carry. Interpolate only their offsets
+		// from the pivot and exclude changes in blend weight from the grip velocities.
+		const FVector Half = FMath::Lerp((Sample.Wrist[1] - Sample.Wrist[0]) * 0.5, Wall.RodHalfGrip, Weight);
+		const FVector HalfSpeed = FMath::Lerp((Sample.Speed[1] - Sample.Speed[0]) * 0.5, Sample.RodHalfSpeed, Weight);
 		FVector Lever[2];
 		FRodReach Reach;
 		for (int32 Side = 0; Side < 2; ++Side)
 		{
 			const auto& Arm = Sample.Frame.Arms[Side];
 			Lever[Side] = Rotation.RotateVector(Arm.ShoulderOffset);
-			Reach.Arm[Side] = S.Chest + Lever[Side] - Sample.Wrist[Side];
+			Reach.Arm[Side] = Lever[Side] - ToPivot + (Side == 0 ? Half : -Half);
 			Reach.Span[Side] = Arm.Span;
 		}
 
@@ -82,7 +123,8 @@ namespace RogueHangSwing
 			{
 				continue;
 			}
-			const FVector Relative = S.ChestVelocity + (S.Spin ^ Lever[Side]) - Sample.Speed[Side];
+			const FVector GripSpeed = Sample.SupportVelocity() + (Side == 0 ? -HalfSpeed : HalfSpeed);
+			const FVector Relative = S.ChestVelocity + (Spin ^ Lever[Side]) - GripSpeed;
 			const double Along = Arm | Axis;
 			// At a grazing intersection a purely radial correction becomes
 			// ill-conditioned. Bound its leverage for unusually wide catches.

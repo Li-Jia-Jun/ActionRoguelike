@@ -61,15 +61,18 @@ namespace RogueHangSwing
 		const int32 First = Sample.Drive.Supports(0) ? 0 : 1;
 		const int32 Last = Sample.Drive.Supports(1) ? 1 : 0;
 		const FVector Offset = (Frame.Arms[First].ShoulderOffset + Frame.Arms[Last].ShoulderOffset) * 0.5;
-		const FVector Lever = FQuat::MakeFromRotationVector(S.ChestAngle).RotateVector(Offset);
-		const FVector Rod = S.Chest + Lever - (Sample.Wrist[First] + Sample.Wrist[Last]) * 0.5;
+		const FVector ToPivot = (Sample.Wrist[First] + Sample.Wrist[Last]) * 0.5 - S.Chest;
+		const FQuat Rotation = FRodSupport::ShoulderRotation(S, Frame, ToPivot, Sample.Drive.Wall.SupportWeight());
+		const FVector Lever = Rotation.RotateVector(Offset);
+		const FVector Rod = Lever - ToPivot;
 		const FVector Spine = S.Hip - S.Chest;
 		const FBend Bend(Frame, Sample.Drive.Wall.Limits.Shoulder, Rod.GetSafeNormal(), Spine.GetSafeNormal());
 		if (Bend.Axis.IsZero())
 		{
 			return;
 		}
-		const FVector RodVelocity = S.ChestVelocity + (S.Spin ^ Lever) - Sample.SupportVelocity();
+		const FVector Spin = FRodSupport::ShoulderSpin(S, ToPivot, Sample);
+		const FVector RodVelocity = S.ChestVelocity + (Spin ^ Lever) - Sample.SupportVelocity();
 		const FVector ParentRate = (Rod ^ RodVelocity) / FMath::Max(1.0, Rod.SizeSquared());
 		const FVector ChildRate = (Spine ^ (S.HipVelocity - S.ChestVelocity)) / FMath::Max(1.0, Spine.SizeSquared());
 		const double Brake = Bend.Brake((ChildRate - ParentRate) | Bend.Axis, bApplySpring ? Sample.Dt : 0.0);

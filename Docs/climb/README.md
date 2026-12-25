@@ -84,6 +84,7 @@ One switch per feature, **all off by default**, under one master (`RogueClimbDeb
 - `game.climbing.DebugLeash` only logs; it draws nothing.
 - `game.climbing.DebugShake` only logs: one line per tick while climbing, with the body's motion in the climb frame, to find a jitter ([Grab & hold](climb-enter-detection.md#debug)).
 - `game.climbing.DebugHangSwing` records the ride, physics, arm reach correction and final pose. See [measuring swing jitter and pops](swing-body-physics.md#measuring-swing-jitter-and-pops) for CSV export.
+- `game.climbing.DebugHangDamping 1` shows grip-relative speeds and [live damping](swing-body-physics.md#damping-fast-swings) for the chest and pelvis on screen. It works independently of the swing log.
 - The giant's own: `game.climbing.DebugClimbSurface` and `game.climbing.DebugClimbFloor` (levels).
 - Not under the master: the Control Rig nodes' `DebugSettings` (in PIE they need `ControlRig.EnableDrawInterfaceInGame 1`), and the ground's `game.anim.DebugFootIK`, which isn't the climb's.
 

@@ -2832,6 +2832,20 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		const FTransform MeshXform = Mesh->GetComponentTransform();
 		const float Dt = LastPreSimDeltaSeconds;
 		const float FollowSpeed = GetLimbIKFollowSpeed();
+		auto& Wall = ForcedHang.Wall;
+		const bool bCatching = Wall.bForced || Wall.bCeilingCatch;
+		FVector Inset = FVector::ZeroVector;
+		if (bCatching)
+		{
+			// Keep both surface anchors intact. A zero-width catch must still be able to
+			// recover the original pair, including the hand order after a ceiling turn.
+			const FVector Across = RightHandPin.Location - LeftHandPin.Location
+				+ (RightHandPin.Normal - LeftHandPin.Normal) * Profile().LimbIK.LimbPinSurfaceOffset;
+			const FVector Right = Across.GetSafeNormal(UE_SMALL_NUMBER, GetHangRight());
+			Wall.RodHalfGrip = Right * (0.5 * FMath::Max(0.f, Profile().ForcedHang.GripSpacing));
+			const double Close = ForcedHang.bRecovering ? 1.0 - ForcedHang.RecoveryProgress : Wall.SupportWeight();
+			Inset = (Across * 0.5 - Wall.RodHalfGrip) * Close;
+		}
 		for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
 		{
 			FClimbLimbPin* Pin = AllPins[Limb];
@@ -2842,11 +2856,12 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 
 			FVector SmoothWorld;
 			FVector SmoothNormal = Pin->Normal;
-			if ((IsForcedHanging() || ForcedHang.Wall.bCeilingCatch) && (Limb == RogueClimbLimb::LeftHand || Limb == RogueClimbLimb::RightHand))
+			if (bCatching && (Limb == RogueClimbLimb::LeftHand || Limb == RogueClimbLimb::RightHand))
 			{
-				// The support is already locked. Only the visible palm travels from the interrupted pose.
+				// The swing follows the anchors. Ease the visible hands to the narrower grip.
 				const float Alpha = FMath::SmoothStep(0.f, 1.f, ForcedHang.RestGripProgress);
-				SmoothWorld = FMath::Lerp(Pin->RegripSwingFrom, RawWorld, Alpha);
+				const FVector Grip = RawWorld + (Limb == RogueClimbLimb::LeftHand ? Inset : -Inset);
+				SmoothWorld = FMath::Lerp(Pin->RegripSwingFrom, Grip, Alpha);
 			}
 			else if (Pin->bRegripSwing && (Profile().Regrip.bRegripArc || HangStep.Phase != EHangPhase::Idle) && Pin->Weight > KINDA_SMALL_NUMBER)
 			{

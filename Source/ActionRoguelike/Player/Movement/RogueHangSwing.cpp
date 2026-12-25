@@ -3,6 +3,7 @@
 #include "RogueClimbHang.h"
 #include "RogueHangSupport.h"
 #include "RogueHangTrace.h"
+#include "Engine/Engine.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RogueHangSwing)
 
@@ -26,9 +27,65 @@ namespace RogueHangSwing
 	constexpr double CentimetersPerMeter = 100.0;
 	constexpr double NewtonMetersToSolverTorque = CentimetersPerMeter * CentimetersPerMeter;
 
-	// Keep the chest and pelvis the same distance apart without adding net momentum.
-	static void SolveSpineConstraint(FRogueHangPhysicsState& S, double SpineLength)
+	// Velocity along the body's arc about the loaded grip(s). The arm springs
+	// already handle motion toward or away from the pivot.
+	static FVector SwingVelocity(const FVector& Radius, const FVector& RelativeVelocity)
 	{
+		const FVector Axis = Radius.GetSafeNormal();
+		return Axis.IsZero() ? FVector::ZeroVector : FVector::VectorPlaneProject(RelativeVelocity, Axis);
+	}
+
+	struct FSwingDrag
+	{
+		FVector Acceleration;
+		double SwingSpeed;
+		double Rate;
+	};
+
+	// Add a smooth, bounded damping rate during fast swings. Even at the maximum
+	// setting (60/s) this term removes at most 25% of tangential speed per substep.
+	static FSwingDrag HighSpeedDrag(const FVector& Radius, const FVector& RelativeVelocity, const FRogueHangPhysicsModelDrive& Drive)
+	{
+		const double Threshold = Drive.SwingSpeedDampingThreshold;
+		// The readout still needs the swing speed below the threshold or with damping disabled.
+		if (!Drive.DampingDebugId && (Drive.HighSpeedDampingStrength <= 0.f || RelativeVelocity.SizeSquared() <= Threshold * Threshold))
+		{
+			return { FVector::ZeroVector, 0.0, 0.0 };
+		}
+		const FVector Tangent = SwingVelocity(Radius, RelativeVelocity);
+		const double Speed = Tangent.Size();
+		const double Rate = Drive.HighSpeedDampingStrength * FMath::SmoothStep(Threshold, 2.0 * Threshold, Speed);
+		return { Tangent * Rate, Speed, Rate };
+	}
+
+	// Display the speeds and coefficients used together in the last force evaluation.
+	// The final constrained pose can already have a different velocity.
+	static void ShowDamping(const FSupportStep& Sample, double ChestSpeed, const FSwingDrag& Chest, double HipSpeed, const FSwingDrag& Hip)
+	{
+		const auto& Drive = Sample.Drive;
+		const double RodWeight = Drive.Wall.SupportWeight();
+		FString Text = FString::Printf(TEXT("Hang    Extra damping %.0f-%.0f cm/s    Max %.1f/s\n")
+			TEXT("Chest    %.0f cm/s relative    %.0f cm/s swing    %.1f/s extra\n")
+			TEXT("Pelvis   %.0f cm/s relative    %.0f cm/s swing    %.1f/s extra\nSpring damping"),
+			Drive.SwingSpeedDampingThreshold, Drive.SwingSpeedDampingThreshold * 2.0, Drive.HighSpeedDampingStrength,
+			ChestSpeed, Chest.SwingSpeed, Chest.Rate, HipSpeed, Hip.SwingSpeed, Hip.Rate);
+		if (RodWeight < 1.0)
+		{
+			Text += FString::Printf(TEXT("    %.0f kg/s per arm"), Sample.ArmSpringDamping());
+		}
+		if (RodWeight > 0.0)
+		{
+			Text += FString::Printf(TEXT("    %.0f kg/s rod (%.0f%%)"), Sample.RodSpringDamping(), RodWeight * 100.0);
+		}
+		const FColor Color = Chest.Rate > 0.0 || Hip.Rate > 0.0 ? FColor::Orange : FColor::Cyan;
+		// The engine synchronizes keyed screen messages from parallel animation workers.
+		GEngine->AddOnScreenDebugMessage(static_cast<uint64>(Drive.DampingDebugId), 0.1f, Color, Text);
+	}
+
+	// Keep the chest and pelvis the same distance apart without adding net momentum.
+	static void SolveSpineConstraint(FRogueHangPhysicsState& S, double SpineLength, const FRogueHangPhysicsModelDrive& Drive)
+	{
+		const double ChestMass = Drive.ChestMass, HipMass = Drive.HipMass, Total = Drive.TotalMass();
 		const FVector Spine = S.Hip - S.Chest;
 		const FVector Along = Spine.GetSafeNormal();
 		const FVector Error = Spine - Along * SpineLength;
@@ -54,6 +111,7 @@ namespace RogueHangSwing
 	{
 		const auto& Drive = Sample.Drive;
 		const auto& Frame = Sample.Frame;
+		const double ChestMass = Drive.ChestMass, HipMass = Drive.HipMass, Inertia = Drive.ChestInertia();
 		const double Step = Sample.Dt;
 		// Brace during the reach, relax through the pull and follow, then damp the remaining swing.
 		const FVector Down = -Frame.Up;
@@ -77,12 +135,14 @@ namespace RogueHangSwing
 
 		// Damp motion relative to the loaded grips so a moving ceiling can carry the body.
 		const FVector SupportVelocity = Sample.SupportVelocity();
+		const FVector Pivot = Drive.AtSupport(Sample.Wrist) - SupportVelocity * Step;
 		const FVector RelativeChestVelocity = S.ChestVelocity - SupportVelocity;
 		const double DownSpeed = FVector::DotProduct(RelativeChestVelocity, Down);
 		const FVector HorizontalVelocity = FVector::VectorPlaneProject(RelativeChestVelocity, Down);
 		const double DownAcceleration = Gravity - ChestVerticalDampingRate * DownSpeed;
 		const FVector HorizontalAcceleration = -HorizontalVelocity * (ChestHorizontalDampingRate * SwingDamping);
-		FVector Force = ChestMass * (Down * DownAcceleration + HorizontalAcceleration);
+		const FSwingDrag ChestDrag = HighSpeedDrag(S.Chest - Pivot, RelativeChestVelocity, Drive);
+		FVector Force = ChestMass * (Down * DownAcceleration + HorizontalAcceleration - ChestDrag.Acceleration);
 
 		// The spring restores the neutral chest orientation. Damping opposes rotation.
 		const double AngularStiffness = BaseAngularStiffness
@@ -103,8 +163,14 @@ namespace RogueHangSwing
 		const FVector PrevHipVelocity = S.HipVelocity;
 		const FVector HipRelative = S.HipVelocity - SupportVelocity;
 		const FVector HipVertical = Down * (HipRelative | Down);
+		const FSwingDrag HipSwingDrag = HighSpeedDrag(S.Hip - Pivot, HipRelative, Drive);
 		const FVector HipDrag = HipRelative * (0.18 + 1.8 * Brake)
-			+ 1.28 * ((HipRelative - HipVertical) * SwingDamping + HipVertical * VerticalDamping);
+			+ 1.28 * ((HipRelative - HipVertical) * SwingDamping + HipVertical * VerticalDamping)
+			+ HipSwingDrag.Acceleration;
+		if (Drive.DampingDebugId && GEngine)
+		{
+			ShowDamping(Sample, RelativeChestVelocity.Size(), ChestDrag, HipRelative.Size(), HipSwingDrag);
+		}
 
 		// Update velocities first, then use them to advance positions and chest rotation.
 		S.ChestVelocity += (Force - Bend) * (Step / ChestMass);
@@ -118,7 +184,7 @@ namespace RogueHangSwing
 		// At full reach, stop further extension without turning the correction into a kick.
 		for (int32 Iteration = 0; Iteration < 5; ++Iteration)
 		{
-			SolveSpineConstraint(S, Frame.SpineLength);
+			SolveSpineConstraint(S, Frame.SpineLength, Drive);
 			LimitShoulder(S, Sample, Iteration == 0);
 			Surface.Solve(S, Step, Iteration == 0);
 			TSupport::SolveConstraint(S, Sample);
@@ -236,6 +302,7 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 	using namespace RogueHangSwing;
 	const FRogueHangPhysicsModelDrive& Drive = Frame.Drive;
 	const FVector Current[] = { Frame.Arms[0].Wrist, Frame.Arms[1].Wrist };
+	FVector Speed[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	const auto& Wall = Drive.Wall;
 	// Log the integrated state before wall clearance or IK can change the visible pose.
 	int32 Steps = 0;
@@ -245,14 +312,21 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 		if (Wall.TraceId)
 		{
 			using namespace RogueHangTrace;
+			const FVector Pivot = Drive.AtSupport(Current);
+			const FVector SupportVelocity = Drive.AtSupport(Speed);
+			const FVector ChestRelative = ChestVelocity - SupportVelocity;
+			const FVector HipRelative = HipVelocity - SupportVelocity;
 			// Keep the zero remainder for the trace analyzer's comparison with older captures.
 			UE_LOG(LogTemp, Log, TEXT("[HangSim] id=%u event=%s rigDt=%.7f steps=%d stepDt=%.9f remainder=0 ")
 				TEXT("wristL=%s wristR=%s restChest=%s simChest=%s simHip=%s simChestV=%s simHipV=%s momentum=%s angle=%s spin=%s spinMomentum=%s ")
-				TEXT("rodWeight=%.4f chestPlane=%d abdomenPlane=%d hipPlane=%d"),
+				TEXT("rodWeight=%.4f chestPlane=%d abdomenPlane=%d hipPlane=%d ")
+				TEXT("supportV=%s chestRelV=%s hipRelV=%s chestSwingSpeed=%.3f hipSwingSpeed=%.3f"),
 				Wall.TraceId, Event, DeltaTime, Steps, Step, *Vec(Current[0]), *Vec(Current[1]), *Vec(Frame.RestChest),
-				*Vec(Chest), *Vec(Hip), *Vec(ChestVelocity), *Vec(HipVelocity), *Vec(ChestVelocity * ChestMass + HipVelocity * HipMass),
-				*Vec(ChestAngle), *Vec(Spin), *Vec(Spin * Inertia), Wall.bForced ? 1.f : Wall.RodWeight,
-				Wall.ChestContact.bConstrain, Wall.AbdomenContact.bConstrain, Wall.HipContact.bConstrain);
+				*Vec(Chest), *Vec(Hip), *Vec(ChestVelocity), *Vec(HipVelocity), *Vec(ChestVelocity * Drive.ChestMass + HipVelocity * Drive.HipMass),
+				*Vec(ChestAngle), *Vec(Spin), *Vec(Spin * Drive.ChestInertia()), Wall.SupportWeight(),
+				Wall.ChestContact.bConstrain, Wall.AbdomenContact.bConstrain, Wall.HipContact.bConstrain,
+				*Vec(SupportVelocity), *Vec(ChestRelative), *Vec(HipRelative),
+				SwingVelocity(Chest - Pivot, ChestRelative).Size(), SwingVelocity(Hip - Pivot, HipRelative).Size());
 		}
 	};
 	if (Wall.bForced && Wall.bStarting && (!bActive || !PreviousDrive.Wall.bForced)
@@ -283,6 +357,7 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 		// from an interrupted arc must not launch the body or run the landing lift.
 		PreviousLeft = Current[0] - Wall.LeftTravel;
 		PreviousRight = Current[1] - Wall.RightTravel;
+		PreviousDrive.Wall.RodHalfGrip = Wall.RodHalfGrip;
 		PreviousDrive.Phase = ERogueHangPhase::Idle;
 		PreviousDrive.bForwardTransfer = false;
 		FRodSupport::BeginCatch(*this, Frame);
@@ -320,7 +395,6 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 	}
 
 	// Estimate grip velocities and capture each newly loaded arm's length at contact.
-	FVector Speed[2];
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
 		const bool bLanding = Drive.Supports(Side) && !PreviousDrive.Supports(Side);
@@ -345,6 +419,7 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 	// Split the full interval evenly so the last substep lands on the current wrists.
 	Steps = FMath::CeilToInt32(DeltaTime / MaxStep);
 	Step = DeltaTime / Steps;
+	const FVector HalfSpeed = (Wall.RodHalfGrip - PreviousDrive.Wall.RodHalfGrip) / DeltaTime;
 	for (int32 Index = 1; Index <= Steps; ++Index)
 	{
 		const double T = static_cast<double>(Index) / Steps;
@@ -355,9 +430,26 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 			Wrist[Side] = PreviousDrive.Supports(Side) ? FMath::Lerp(Old[Side], Current[Side], T) : Current[Side];
 		}
 		FRogueHangPhysicsModelDrive Sample = Drive;
+		Sample.DampingDebugId = Index == Steps ? Drive.DampingDebugId : 0;
 		Sample.Progress = FMath::Lerp(PreviousDrive.Phase == Drive.Phase ? PreviousDrive.Progress : 0.f, Drive.Progress, T);
 		Sample.Wall.RodWeight = FMath::Lerp(PreviousDrive.Wall.RodWeight, Wall.RodWeight, T);
-		const FSupportStep SupportStep{ Frame, Sample, Wrist, Speed, Step };
+		if (Wall.RodWeight != PreviousDrive.Wall.RodWeight && !Wall.bForced)
+		{
+			// The two frame endpoints already contain the blended tuning. Interpolate
+			// between them with the same substep clock as the support transfer.
+			Sample.ChestMass = FMath::Lerp(PreviousDrive.ChestMass, Drive.ChestMass, T);
+			Sample.HipMass = FMath::Lerp(PreviousDrive.HipMass, Drive.HipMass, T);
+			Sample.BodySwingDamping = FMath::Lerp(PreviousDrive.BodySwingDamping, Drive.BodySwingDamping, T);
+			Sample.SwingSpeedDampingThreshold = FMath::Lerp(PreviousDrive.SwingSpeedDampingThreshold, Drive.SwingSpeedDampingThreshold, T);
+			Sample.HighSpeedDampingStrength = FMath::Lerp(PreviousDrive.HighSpeedDampingStrength, Drive.HighSpeedDampingStrength, T);
+			Sample.TorsoAngularStiffness = FMath::Lerp(PreviousDrive.TorsoAngularStiffness, Drive.TorsoAngularStiffness, T);
+			Sample.SpineStiffness = FMath::Lerp(PreviousDrive.SpineStiffness, Drive.SpineStiffness, T);
+			Sample.ArmStiffness = FMath::Lerp(PreviousDrive.ArmStiffness, Drive.ArmStiffness, T);
+			Sample.ArmDampingScale = FMath::Lerp(PreviousDrive.ArmDampingScale, Drive.ArmDampingScale, T);
+			Sample.ArmContraction = FMath::Lerp(PreviousDrive.ArmContraction, Drive.ArmContraction, T);
+		}
+		Sample.Wall.RodHalfGrip = FMath::Lerp(PreviousDrive.Wall.RodHalfGrip, Wall.RodHalfGrip, T);
+		const FSupportStep SupportStep{ Frame, Sample, Wrist, Speed, Step, HalfSpeed };
 		const FSurfaceStep Surface(*this, SupportStep, T, DeltaTime);
 		if (Wall.bForced || Wall.bCeilingCatch)
 		{

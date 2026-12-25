@@ -1174,6 +1174,7 @@ protected:
 	bool TryCatchForcedHang();
 	bool FindForcedHangGrip(int32 Limb, FClimbHandGrip& OutGrip) const;
 	void UpdateHangContacts();
+	void InterruptForcedHangRecovery();
 	void UpdateForcedHangRecovery(bool bLeftWasHanging, bool bRightWasHanging);
 	FVector GetHangRight() const;
 	bool PlanHangStep(const FVector2D& Heading);

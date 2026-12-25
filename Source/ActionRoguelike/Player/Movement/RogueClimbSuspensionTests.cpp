@@ -952,18 +952,21 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 	const FVector RigUp = ToRig.RotateVector(FVector::UpVector);
 	const FVector RigOrigin = Pose.Location(TEXT("pelvis")) + RigUp * 40 + FVector::UpVector * 65;
 	const FVector PalmCenter = (OldLeft + OldRight) * 0.5 + FVector::DownVector * TestProfile->LimbIK.LimbPinSurfaceOffset;
+	// The copied pins use Manny's basis. Supply its matching mesh transform so
+	// world-space drive inputs (including ReachDelta) stay in the fixture world.
+	const FTransform RigToWorld(ToRig.Inverse(), PalmCenter - ToRig.UnrotateVector(RigOrigin));
 	auto EvaluateTurn = [&](double Time)
 	{
 		const FTransform Mesh = Body->GetMesh()->GetComponentTransform();
 		auto CopyPin = [&](const FClimbLimbPin& From, FClimbLimbPin& To)
 		{
 			To = From;
-			To.LocalLocation = RigOrigin + ToRig.RotateVector(Mesh.TransformPosition(From.LocalLocation) - PalmCenter);
+			To.LocalLocation = RigToWorld.InverseTransformPosition(Mesh.TransformPosition(From.LocalLocation));
 			To.LocalNormal = ToRig.RotateVector(Mesh.TransformVectorNoScale(From.LocalNormal));
 			To.LocalGravityUp = RigUp;
 			To.LocalHangForward = ToRig.RotateVector(Mesh.TransformVectorNoScale(From.LocalHangForward));
 			To.LocalHangOffset = ToRig.RotateVector(Mesh.TransformVector(From.LocalHangOffset));
-			To.HangDrive.ReachDelta = ToRig.RotateVector(From.HangDrive.ReachDelta);
+			To.HangDrive.GripToWorld = RigToWorld;
 		};
 		CopyPin(L, *Pose.Left);
 		CopyPin(R, *Pose.Right);
