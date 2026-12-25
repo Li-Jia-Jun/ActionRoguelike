@@ -94,7 +94,6 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 	// standoff), so it can't linger and brake slowly (the jump's speed toward the wall slammed the body in), nor leak into the
 	// direction the clip's speed then scales.
 	const FVector PriorVelocity = StartingSyncState->GetVelocity_WorldSpace();
-	const float PriorIntoWall = -FVector::DotProduct(PriorVelocity, WallNormal); // > 0 = toward the wall
 	// A turn can interrupt an ongoing stride on a moving surface or as the climb leaves a ceiling.
 	// Stop existing travel too. The surface carry, turn about the hips and standoff still run.
 	FVector PriorAlongWall = MoverComp->IsClimbWaitingForTurn() ? FVector::ZeroVector : FVector::VectorPlaneProject(PriorVelocity, WallNormal);
@@ -140,6 +139,14 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 		OutProposedMove.LinearVelocity = OutProposedMove.LinearVelocity.GetSafeNormal() * FMath::Min(DistanceSpeed, Braced.ClimbMaxSpeed);
 	}
 
+	OutProposedMove.LinearVelocity += SurfaceContactVelocity(*MoverComp, *StartingSyncState, DeltaSeconds, bEntryApproach);
+}
+
+FVector URogueClimbMode::SurfaceContactVelocity(const URogueCharacterMoverComponent& Mover, const FMoverDefaultSyncState& Sync,
+	float DeltaSeconds, bool bEntryApproach)
+{
+	const FVector WallNormal = Mover.GetClimbDominantSurfaceNormal();
+	const auto& Braced = Mover.Profile().BracedClimbing;
 	// Keep wall contact by REGULATING the standoff, not bulldozing. Pull toward the wall when farther than the target
 	// standoff and ease to a stop as we arrive (and nudge back out if we've sunk past it). A constant press had nothing
 	// to brace against on a hang - where the body hangs over a void and only the hands are on wall - so it crept the
@@ -149,33 +156,29 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 	// distance every climb system places the body at - not the capsule radius, which shrinks while climbing - plus the step
 	// clearance (GetClimbBodyStandoff): over a step the map climbs over, the body is held out far enough to clear it, moving out
 	// (and back in) at ClimbIntoWallSpeed like any standoff change.
+	if (DeltaSeconds <= 0.f || WallNormal.IsNearlyZero())
 	{
-		const float Standoff = MoverComp->GetClimbBodyStandoff();
-
-		const FVector PlaneLoc = MoverComp->GetClimbDominantSurfaceLocation();
-		const FVector CapsuleLoc = StartingSyncState->GetLocation_WorldSpace();
-		const float Gap = FVector::DotProduct(CapsuleLoc - PlaneLoc, WallNormal); // perpendicular standoff (>0 = in front of the wall)
-		const float StandoffError = Gap - Standoff;                              // >0 too far (pull in), <0 too close (push out)
-		float CorrectionSpeed = (DeltaSeconds > 0.0f)
-			? FMath::Clamp(StandoffError / DeltaSeconds, -Braced.ClimbIntoWallSpeed, Braced.ClimbIntoWallSpeed)
-			: 0.0f;
-		if (bEntryApproach && StandoffError > 0.0f && DeltaSeconds > 0.0f)
-		{
-			// THE GRAB'S APPROACH: the jump's own speed toward the wall carries on - at least ClimbEntryMinApproachSpeed (a slow,
-			// sideways or backing-off grab is pushed in), at most ClimbEntryMaxApproachSpeed (0 = no cap) - and lands exactly on
-			// the standoff (never past it). The standoff controller takes over once the component sees it arrive.
-			float MinApproach = 0.0f;
-			float MaxApproach = 0.0f;
-			MoverComp->GetClimbEntryApproachSpeeds(MinApproach, MaxApproach);
-			float Approach = FMath::Max(PriorIntoWall, MinApproach);
-			if (MaxApproach > 0.0f)
-			{
-				Approach = FMath::Min(Approach, MaxApproach);
-			}
-			CorrectionSpeed = FMath::Min(Approach, StandoffError / DeltaSeconds);
-		}
-		OutProposedMove.LinearVelocity += -WallNormal * CorrectionSpeed;
+		return FVector::ZeroVector;
 	}
+	const FVector PlaneLoc = Mover.GetClimbDominantSurfaceLocation();
+	const float Gap = FVector::DotProduct(Sync.GetLocation_WorldSpace() - PlaneLoc, WallNormal);
+	const float StandoffError = Gap - Mover.GetClimbBodyStandoff();
+	float CorrectionSpeed = FMath::Clamp(StandoffError / DeltaSeconds, -Braced.ClimbIntoWallSpeed, Braced.ClimbIntoWallSpeed);
+	if (bEntryApproach && StandoffError > 0.0f)
+	{
+		// Preserve the incoming grab speed within the approach limits and land exactly on the standoff.
+		const float PriorIntoWall = -FVector::DotProduct(Sync.GetVelocity_WorldSpace(), WallNormal);
+		float MinApproach = 0.0f;
+		float MaxApproach = 0.0f;
+		Mover.GetClimbEntryApproachSpeeds(MinApproach, MaxApproach);
+		float Approach = FMath::Max(PriorIntoWall, MinApproach);
+		if (MaxApproach > 0.0f)
+		{
+			Approach = FMath::Min(Approach, MaxApproach);
+		}
+		CorrectionSpeed = FMath::Min(Approach, StandoffError / DeltaSeconds);
+	}
+	return -WallNormal * CorrectionSpeed;
 }
 
 void URogueClimbMode::SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
@@ -237,7 +240,7 @@ void URogueClimbMode::SimulationTick_Implementation(const FSimulationTickParams&
 		// On contact with the wall, slide the remaining move along it (this is what keeps us tracking the surface).
 		if (Hit.IsValidBlockingHit())
 		{
-			FMoverOnImpactParams ImpactParams(URogueClimbMode::ModeName, Hit, MoveDelta);
+			FMoverOnImpactParams ImpactParams(StartState.SyncState.MovementMode, Hit, MoveDelta);
 			MoverComp->HandleImpact(ImpactParams);
 			UMovementUtils::TryMoveToSlideAlongSurface(FMovingComponentSet(MoverComp), MoveDelta, 1.0f - Hit.Time, TargetOrientQuat, Hit.Normal, Hit, true, MoveRecord);
 		}

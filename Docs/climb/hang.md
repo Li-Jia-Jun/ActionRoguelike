@@ -139,6 +139,8 @@ Open **BP_PlayerCharacter → Viewport** and select **Hang Constraints** in the 
 
 ## Forced hang on a moving wall
 
+Wall and ceiling catches switch Mover from `Climbing` to `ForcedHang` and back. The [mode lifecycle](swing-body-physics.md#mode-lifecycle) explains the four phases and how a new jolt interrupts recovery. Ordinary lower-body hang and ceiling movement remain in `Climbing`.
+
 In `TestClimbAngles`, turn around at Player Start to face **04 / SWING** on its own row. Climb near the middle of the broad face. Try **1** at rest, then repeat while climbing up, down and sideways. Trigger it partway through a reach. Travel along the wall should stop on the jolt even if you hold the stick.
 
 For the **moving ceiling**, walk around either side of the wall and under the roof. Face the back of the wall, jump toward it and hold **W** up the curve. Once the feet release, let go of **W**, tap **S** to turn, then hold **W** to move out onto the flat underside. The same seven keys move the whole station. A jolt interrupts a step and [blends support to the virtual rod](swing-body-physics.md#switching-support-under-a-moving-ceiling). The climber keeps the roof facing. After the quiet period and the return to arm support, a rolled roof outside the ceiling band can hand control back to a brace.

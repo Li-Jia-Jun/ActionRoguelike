@@ -218,78 +218,45 @@ bool URogueCharacterMoverComponent::PlanHangTurn()
 	return true;
 }
 
-// A jolt interrupts the exchange at the current capsule position. Both physics
-// holds land now, while the visible palms and the support forces ease over.
-bool URogueCharacterMoverComponent::RefreshCeilingCatch()
+// Lock both real grips before a ceiling catch. RefreshForcedHang owns the
+// support transfer and recovery, while the sequencer knows the exchange in flight.
+void URogueCharacterMoverComponent::SecureCeilingCatch()
 {
-	auto& State = ForcedHang;
-	auto& Wall = State.Wall;
-	if (!State.Source.IsValid() || !bDeadHangSuspended || DeadHangAlpha < 0.95f)
+	// The extra hold beside the left palm is temporary. Restore the original
+	// pair through the first half of a turn, or finish the swap in the second.
+	if (HangStep.Phase == EHangPhase::TurnTransfer)
 	{
-		Wall.bCeilingCatch = false;
-		State.CeilingBlend = Wall.RodWeight = 0.f;
-		return false;
+		RightHandPin.Location = LeftHandPin.Location + HangStep.Left.Delta;
+		RightHandPin.Normal = HangStep.Left.ToNormal;
 	}
-
-	const auto& Settings = Profile().ForcedHang;
-	const double Ratio = HangLoadRatio();
-	if (!Wall.bCeilingCatch)
+	else if (HangStep.Phase == EHangPhase::TurnFollow || HangStep.Phase == EHangPhase::TurnSeat)
 	{
-		if (Ratio < 1.0)
+		if (HangStep.Phase == EHangPhase::TurnFollow)
 		{
-			return false;
+			RightHandPin.Location = LeftHandPin.LastPinLocation;
+			RightHandPin.Normal = LeftHandPin.LastPinNormal;
 		}
-
-		// The extra hold beside the left palm is temporary. Restore the original
-		// pair through the first half of a turn, or finish the swap in the second.
-		if (HangStep.Phase == EHangPhase::TurnTransfer)
-		{
-			RightHandPin.Location = LeftHandPin.Location + HangStep.Left.Delta;
-			RightHandPin.Normal = HangStep.Left.ToNormal;
-		}
-		else if (HangStep.Phase == EHangPhase::TurnFollow || HangStep.Phase == EHangPhase::TurnSeat)
-		{
-			if (HangStep.Phase == EHangPhase::TurnFollow)
-			{
-				RightHandPin.Location = LeftHandPin.LastPinLocation;
-				RightHandPin.Normal = LeftHandPin.LastPinNormal;
-			}
-			bHangFacingReversed = !bHangFacingReversed;
-		}
-		for (FClimbLimbPin* Pin : { &LeftHandPin, &RightHandPin })
-		{
-			// During a reach the capsule is still over the old pair. During
-			// follow the landing already belongs to the new row.
-			if (!Pin->bPinned && (HangStep.Phase == EHangPhase::Reach || HangStep.Phase == EHangPhase::TurnReach
-				|| (HangStep.Phase == EHangPhase::Pull && HangStep.Progress < 0.5f)))
-			{
-				Pin->Location = Pin->LastPinLocation;
-				Pin->Normal = Pin->LastPinNormal;
-			}
-			// CarryClimbLimbsWithSkin already advanced the displayed palm.
-			Pin->RegripSwingFrom = Pin->DisplayedWorld;
-			Pin->Weight = 1.f;
-			Pin->bApproaching = false;
-			RogueHang::Land(*Pin);
-		}
-		HangStep = FHangStep();
-		PendingHangHeading = FVector2D::ZeroVector;
-		bHangTurnQueued = false;
-		Wall.bCeilingCatch = true;
-		State.QuietTime = 0.0;
-		State.RestGripProgress = 0.f;
+		bHangFacingReversed = !bHangFacingReversed;
 	}
-	const float Dt = LastPreSimDeltaSeconds;
-	State.RestGripProgress = Settings.RestGripBlendTime > 0.f
-		? FMath::Min(1.f, State.RestGripProgress + Dt / Settings.RestGripBlendTime) : 1.f;
-	State.QuietTime = Ratio <= Settings.RecoveryFraction ? State.QuietTime + Dt : 0.0;
-	const bool bRelease = Ratio < 1.0 && Ratio <= Settings.RecoveryFraction
-		&& State.QuietTime >= Settings.RecoveryDelay && State.RestGripProgress >= 1.f;
-	constexpr float BlendSeconds = 0.15f;
-	State.CeilingBlend = FMath::Clamp(State.CeilingBlend + (bRelease ? -Dt : Dt) / BlendSeconds, 0.f, 1.f);
-	Wall.RodWeight = FMath::SmoothStep(0.f, 1.f, State.CeilingBlend);
-	Wall.bCeilingCatch = !bRelease || State.CeilingBlend > 0.f;
-	return Wall.bCeilingCatch;
+	for (FClimbLimbPin* Pin : { &LeftHandPin, &RightHandPin })
+	{
+		// During a reach the capsule is still over the old pair. During
+		// follow the landing already belongs to the new row.
+		if (!Pin->bPinned && (HangStep.Phase == EHangPhase::Reach || HangStep.Phase == EHangPhase::TurnReach
+			|| (HangStep.Phase == EHangPhase::Pull && HangStep.Progress < 0.5f)))
+		{
+			Pin->Location = Pin->LastPinLocation;
+			Pin->Normal = Pin->LastPinNormal;
+		}
+		// CarryClimbLimbsWithSkin already advanced the displayed palm.
+		Pin->RegripSwingFrom = Pin->DisplayedWorld;
+		Pin->Weight = 1.f;
+		Pin->bApproaching = false;
+		RogueHang::Land(*Pin);
+	}
+	HangStep = FHangStep();
+	PendingHangHeading = FVector2D::ZeroVector;
+	bHangTurnQueued = false;
 }
 
 void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdContext& InputCmd)
@@ -302,10 +269,11 @@ void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdCont
 	auto HasGrip = [](const FClimbLimbPin& Pin) { return Pin.bPinned || Pin.bHasLastPin; };
 	bHangControlsMove = IsClimbing() && bClimbOnCeiling && bCanClimb && bClimbPinsArmed && Profile().Ceiling.bClimbSuspendedIdle
 		&& Profile().DeadHang.bDeadHang && HasGrip(LeftHandPin) && HasGrip(RightHandPin);
+	// Decide once with this tick's ceiling eligibility. A catch owns both hands
+	// before a new step can consume input or the feet can begin to plant.
+	RefreshForcedHang();
 	if (!bHangControlsMove)
 	{
-		ForcedHang.Wall.bCeilingCatch = false;
-		ForcedHang.CeilingBlend = ForcedHang.Wall.RodWeight = 0.f;
 		if (bStepping)
 		{
 			for (FClimbLimbPin* Pin : { &LeftHandPin, &RightHandPin })
@@ -324,8 +292,7 @@ void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdCont
 		return;
 	}
 
-	UpdateHangContacts();
-	if (RefreshCeilingCatch())
+	if (HasForcedHangCatch())
 	{
 		return;
 	}
@@ -539,7 +506,7 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	const auto& Settings = HangStep.Phase == EHangPhase::Idle ? Profile().Ceiling.HangClimb : HangStep.Settings;
 	const auto& Swing = HangStep.Phase == EHangPhase::Idle ? Profile().BodySwing : HangStep.BodySwing;
 	const FVector Up = GetUpDirection();
-	FVector Facing = IsForcedHanging() ? FVector::VectorPlaneProject(-ClimbDominantSurfaceNormalCache, Up).GetSafeNormal()
+	FVector Facing = ForcedHang.Wall.bForced ? FVector::VectorPlaneProject(-ClimbDominantSurfaceNormalCache, Up).GetSafeNormal()
 		: (GetHangRight() ^ Up).GetSafeNormal();
 	float LookYaw = 0.f;
 	if (HangStep.bTurning)

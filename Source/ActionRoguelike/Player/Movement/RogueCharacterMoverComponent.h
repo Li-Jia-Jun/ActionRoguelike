@@ -487,7 +487,8 @@ public:
 	// By RogueClimbLimb id: that foot's probe found no foothold (false for the hands).
 	bool IsFootHanging(int32 Limb) const;
 
-	// True while the climb movement mode is the active movement mode (the sustained climb ONLY - see IsInClimbState).
+	// The sustained climb and forced hang share a surface frame, pins and AnimBP pose.
+	// Traversals are separate (see IsInClimbState).
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool IsClimbing() const;
 
@@ -498,10 +499,7 @@ public:
 	// Actual carried motion at the capsule for a test report, excluding the climber's own movement.
 	bool GetClimbRideMotion(const USceneComponent* Source, FVector& Velocity, FVector& FilteredAcceleration) const;
 
-	// True in ANY climb-family mode: climb, mantle up, mantle down, corner turn. Each of those modes carries one child of
-	// the Mover.Climb gameplay tag (Mover.Climb.Sustained/MantleUp/MantleDown/CornerTurn) - the same mechanism as Mover's own
-	// IsOnGround()/IsAirborne() - and this matches the parent, so a future climb mode joins by adding its own child tag in
-	// its constructor, and callers (AnimBP, gameplay) never need updating. The per-mode Is* queries match their child exact.
+	// All climb-family modes, including traversals. Matches the parent Mover.Climb tag.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool IsInClimbState() const;
 	
@@ -572,7 +570,7 @@ public:
 	// ClimbUpTraversalMaxRollDegrees from gravity's up. The mantle heads for gravity-upright poses, the corner turn for its corner
 	// line's; their first strike eases the rest.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Moving Surface")
-	bool IsClimbUpUpright() const { return !IsForcedHanging() && !bClimbOnCeiling && !bClimbWaitingForTurn && FMath::Abs(GetClimbUpRollDegrees()) <= Profile().Orientation.ClimbUpTraversalMaxRollDegrees; }
+	bool IsClimbUpUpright() const { return !HasForcedHangCatch() && !bClimbOnCeiling && !bClimbWaitingForTurn && FMath::Abs(GetClimbUpRollDegrees()) <= Profile().Orientation.ClimbUpTraversalMaxRollDegrees; }
 
 	// The climber rides a fast-spinning rigid mover as its world: the settle and the turn in place work toward the mover's own up,
 	// not gravity's (RefreshClimbUp).
@@ -583,11 +581,16 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool IsClimbingCeiling() const { return bClimbOnCeiling; }
 
+	// Committed Mover mode, including a forced catch under a ceiling.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Moving Surface")
-	bool IsForcedHanging() const { return ForcedHang.Wall.bForced; }
+	bool IsForcedHanging() const;
+
+	// Pre-sim prepares the next pose before Mover evaluates transitions. Use that
+	// decision for the pins, solver and input gates, even on the hand-off frame.
+	bool HasForcedHangCatch() const { return ForcedHang.Phase != EForcedHangPhase::Inactive; }
 
 	// A ceiling stride may pull the capsule. A forced hang just rides the wall.
-	bool IsHangControllingMove() const { return bHangControlsMove || IsForcedHanging(); }
+	bool IsHangControllingMove() const { return bHangControlsMove || HasForcedHangCatch(); }
 	FVector GetHangMoveDelta() const { return HangMoveDelta; }
 
 	// Includes the tick before the limb sequencer lifts a hand.
@@ -1167,11 +1170,12 @@ protected:
 	void RefreshClimbStrideCheck(const FMoverInputCmdContext& InputCmd);
 
 	void RefreshHangTraverse(const FMoverInputCmdContext& InputCmd);
-	bool RefreshCeilingCatch();
+	void SecureCeilingCatch();
 	double HangLoadRatio() const;
 	void SampleClimbRide(const FRogueRideMotion* Motion);
 	void RefreshForcedHang();
-	bool TryCatchForcedHang();
+	void BeginForcedHang(bool bCeiling);
+	bool TrySecureWallGrips();
 	bool FindForcedHangGrip(int32 Limb, FClimbHandGrip& OutGrip) const;
 	void UpdateHangContacts();
 	void InterruptForcedHangRecovery();
@@ -1531,6 +1535,7 @@ protected:
 	// The spine's bend, published with the chest rotation (eased out after a cancel).
 	float ClimbTurnInPlaceBend = 0.0f;
 	bool bClimbOnCeiling = false;
+	enum class EForcedHangPhase : uint8 { Inactive, Catching, Swinging, Settling, Recovering };
 	struct FForcedHangState
 	{
 		TWeakObjectPtr<USceneComponent> Source;
@@ -1540,7 +1545,11 @@ protected:
 		double QuietTime = 0.0;
 		float CeilingBlend = 0.f;
 		float RestGripProgress = 1.f; // Shared by both palms. Physics always uses the final holds.
-		bool bRecovering = false;
+		EForcedHangPhase Phase = EForcedHangPhase::Inactive;
+		bool IsWallRecovery() const { return Wall.bForced && Phase == EForcedHangPhase::Recovering; }
+		void Advance(float Dt, double LoadRatio, const FClimbForcedHangSettings& Settings);
+		void EndCatch();
+		const TCHAR* PhaseName() const;
 		double RecoveryTime = 0.0; // Normalized time, independent of the curve's output.
 		float RecoveryStartAlpha = 0.f;
 		float RecoveryProgress = 0.f;

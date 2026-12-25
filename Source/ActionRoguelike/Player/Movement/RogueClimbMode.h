@@ -6,6 +6,7 @@
 #include "RogueClimbMode.generated.h"
 
 class UCommonLegacyMovementSettings;
+class URogueCharacterMoverComponent;
 
 /**
  * URogueClimbMode: a Mover movement mode for climbing a wall surface.
@@ -30,6 +31,10 @@ public:
 	virtual void SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState) override;
 
 protected:
+	// The same normal correction keeps the capsule against the surface during a forced hang.
+	static FVector SurfaceContactVelocity(const URogueCharacterMoverComponent& Mover, const FMoverDefaultSyncState& Sync,
+		float DeltaSeconds, bool bEntryApproach = false);
+
 	virtual void OnRegistered(const FName ModeName) override;
 	virtual void OnUnregistered() override;
 
