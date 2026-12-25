@@ -105,6 +105,13 @@ struct ACTIONROGUELIKE_API FClimbForcedHangSettings
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "s", ClampMin = "0"))
 	float AccelerationSmoothingTime = 0.055f;
 
+	// The giant test report uses the same filter as the ride that triggers a catch.
+	FVector FilterAcceleration(const FVector& Previous, const FVector& Raw, double Dt) const
+	{
+		const double Alpha = AccelerationSmoothingTime > 0.f ? 1.0 - FMath::Exp(-Dt / AccelerationSmoothingTime) : 1.0;
+		return FMath::Lerp(Previous, Raw, Alpha);
+	}
+
 	// Seconds for both visible palms to move from the interrupted stride to the idle holds.
 	// The swing loads the holds immediately. Zero snaps the hands into place.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "s", ClampMin = "0"))

@@ -495,6 +495,9 @@ public:
 	// Unannounced jumps still drop the ride through the normal teleport guard.
 	void TeleportWithClimbBase(const USceneComponent* Base);
 
+	// Actual carried motion at the capsule for a test report, excluding the climber's own movement.
+	bool GetClimbRideMotion(const USceneComponent* Source, FVector& Velocity, FVector& FilteredAcceleration) const;
+
 	// True in ANY climb-family mode: climb, mantle up, mantle down, corner turn. Each of those modes carries one child of
 	// the Mover.Climb gameplay tag (Mover.Climb.Sustained/MantleUp/MantleDown/CornerTurn) - the same mechanism as Mover's own
 	// IsOnGround()/IsAirborne() - and this matches the parent, so a future climb mode joins by adding its own child tag in

@@ -33,9 +33,17 @@ Open `/Game/ActionRougelike/Maps/TestClimbGiants` and play from **Player Start**
 | **0** | Start or stop the patrol. The giant blends into idle and keeps its current destination. |
 | **1–9** | Play the corresponding montage. The patrol waits during the action and resumes if enabled. Empty keys show a setup hint. |
 
-Select the placed **BP_Giant** and expand **Giant → Climb Test → Test Montages** to assign each key. Use montages for the giant's skeleton with a **DefaultGroup.DefaultSlot** track. In `ABP_Giant`, the slot sits between the idle/walk state machine and the output pose. The scene uses a ×20 mesh and **Anim Rate Override** of 0.1, which slows the montages too. Use in-place clips to keep the giant beside the platforms, since root motion can move it even when patrol is off.
+**Reading the patrol distance.** The two side walls show signed world Y in meters. The teal mark is the start at 0 m and the amber marks are the patrol targets at ±78 m. Short ticks are 1 m apart, longer ticks mark 5 m, and the numbers repeat at climbing height. The giant starts its 3 s pause when it enters the arrival radius. The walk blends out and the next turn follows an arc, so the capsule can travel beyond the target line.
+
+Both runways stay solid for the player. The placed giant lists them under **Giant → Climb Test → Test Platforms To Ignore** so its capsule can pass underneath on the return arc without deflecting sideways.
+
+Select the placed **BP_Giant** and expand **Giant → Climb Test → Test Montages** to assign each key. Use montages for the giant's skeleton with a **DefaultGroup.DefaultSlot** track. In `ABP_Giant`, the slot sits between the idle/walk state machine and the output pose. The scene uses a ×20 mesh and **Anim Rate Override** of 0.2, which slows the montages too. Use in-place clips to keep the giant beside the platforms, since root motion can move it even when patrol is off.
 
 **Enable Climb Test Controls** is per instance. Leave it off for normal automatic patrol. To inspect a landing use `game.climbing.DebugClimbFloor 1`, and to inspect holds on a moving giant use `game.climbing.DebugClimbRide 1`.
+
+**Measuring motion.** With test controls enabled, use **0** for a walk or **1–9** for an assigned montage. The current map assigns Roar, Attack and Big Steps to **1–3**. The controller shows the current capsule speed and filtered acceleration alongside the highest values seen across the capsule and climb region bones. The fastest point and the point with the greatest acceleration can differ.
+
+Filter the Output Log for `[GiantMotion]`. Each walk segment and active montage produces a separate report when it stops or is interrupted. Each row gives peak world speed in cm/s and peak raw and filtered acceleration in cm/s². The filter uses **Acceleration Smoothing Time** from the player's forced hang settings. Bone origins are useful for comparing actions even when the capsule stays still. For a player climbing the giant, use the extra `ClimberRide` row to see the motion carried by the surface at the climber, excluding their own input. The release check also accounts for the direction of the acceleration relative to the surface.
 
 **Known issue on the left shoulder.** Land on the left shoulder, start patrol, stop it once before the first turn, then resume and stand still through two turns. Near the second turn (Y ≈ −4,000 cm), the rider can hang in the air while the giant walks away. At 60 Hz the movement base changed from a floor tile to `CharacterMesh0` to `None`, with the pawn still in `Walking`. This also happened with both platforms' collision disabled after landing. The right shoulder stayed attached in the same test.
 
@@ -43,7 +51,7 @@ Select the placed **BP_Giant** and expand **Giant → Climb Test → Test Montag
 - **`ARogueGiantCharacter`** (`Source/ActionRoguelike/AI/Giant/`): an `ACharacter` where only the **mesh** is scaled (`GiantScale`). The actor stays at scale 1, because Mover's moving-base maths ignores scale. The capsule and the step height follow the scale.
 - **Moves by root motion**, so the feet stay planted: `speed = clip speed × GiantScale × AnimRate`. `AnimRate` defaults to `1/√GiantScale`, which keeps the Froude number constant (stride grows with size, speed with √size). At ×15 that's 0.26.
 - **`ARogueGiantAIController`** patrols with `AddMovementInput`. A point counts as reached once it's behind the giant within reach, so the wide turns don't orbit it. A single patrol point = stand still. Debug cvar: `game.giant.DebugPatrol`.
-- **`URogueGiantAnimInstance`**: idle ↔ walk from the acceleration (the intent), and the root-motion mode from the owner.
+- **`URogueGiantAnimInstance`** uses acceleration (movement intent) to switch between idle and walk, and reads the root-motion mode from the owner. Keep **Loop Animation** enabled on the `Giant_Walk_Fwd` sequence player in `ABP_Giant`'s Walk state. At 0.2× speed the 2.73 s clip lasts 13.67 s. The return trip takes about 17 s, so a single playback would leave the pose and root motion frozen near −40 m with the AI still requesting movement.
 - **The mesh never skips a frame**: `AlwaysTickPoseAndRefreshBones`, no update-rate optimisation. That's why the giant doesn't derive from `ARogueAICharacter`, which turns URO on.
 - **`ApplyClimbCollisionRules()`**, run in the constructor and again in BeginPlay so a Blueprint preset can't undo it:
   - the capsule ignores Pawn, Camera and Climb;

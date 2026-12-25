@@ -33,6 +33,7 @@ protected:
 	virtual void OnPossess(APawn* InPawn) override;
 
 	virtual void OnUnPossess() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 	enum class EPatrolState : uint8
 	{
@@ -48,6 +49,39 @@ protected:
 	void BindClimbTestControls(APlayerController* Player);
 	void ToggleTestPatrol();
 	void PlayTestMontage(ERogueGiantTestKey Key);
+
+	// Test controls only. Sample the completed pose after root motion, bones and rider have all ticked.
+	void StartMotionSampling();
+	void StopMotionSampling();
+	void SampleMotion(UWorld* World, ELevelTick TickType, float DeltaSeconds);
+	void BeginMotionReport(int32 Number, const FString& Action);
+	void FinishMotionReport();
+
+	struct FMotionPeaks
+	{
+		double Speed = 0.0;
+		double RawAcceleration = 0.0;
+		double FilteredAcceleration = 0.0;
+	};
+	struct FMotionPoint
+	{
+		FName Name;
+		int32 Bone = INDEX_NONE; // Capsule when unset.
+		FVector Position = FVector::ZeroVector;
+		FVector Velocity = FVector::ZeroVector;
+		FVector Acceleration = FVector::ZeroVector;
+		FMotionPeaks Peaks;
+	};
+	TArray<FMotionPoint> MotionPoints;
+	FDelegateHandle MotionHandle;
+	double PreviousMotionDt = 0.0;
+	int32 MotionKey = INDEX_NONE;
+	FString MotionAction;
+	double MotionSeconds = 0.0;
+	float MotionSmoothing = 0.f;
+	bool bWalkCommand = false;
+	bool bSampledRider = false;
+	FMotionPeaks RiderPeaks;
 
 	TWeakObjectPtr<APlayerController> TestPlayer;
 	bool bTestPatrolEnabled = false;

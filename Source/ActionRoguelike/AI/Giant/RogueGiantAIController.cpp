@@ -46,6 +46,7 @@ void ARogueGiantAIController::OnPossess(APawn* InPawn)
 
 void ARogueGiantAIController::OnUnPossess()
 {
+	StopMotionSampling();
 	if (TestPlayer.IsValid())
 	{
 		DisableInput(TestPlayer.Get());
@@ -54,6 +55,12 @@ void ARogueGiantAIController::OnUnPossess()
 	Giant = nullptr;
 
 	Super::OnUnPossess();
+}
+
+void ARogueGiantAIController::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	StopMotionSampling();
+	Super::EndPlay(EndPlayReason);
 }
 
 void ARogueGiantAIController::BindClimbTestControls(APlayerController* Player)
@@ -76,6 +83,7 @@ void ARogueGiantAIController::BindClimbTestControls(APlayerController* Player)
 			InputComponent->KeyBindings.Add(MoveTemp(Binding));
 		}
 	}
+	StartMotionSampling();
 	ShowGiantTestMessage(TEXT("Giant   |   0  Toggle patrol    1-9  Play montage"));
 }
 
@@ -106,6 +114,10 @@ void ARogueGiantAIController::PlayTestMontage(ERogueGiantTestKey Key)
 	}
 
 	const bool bPlaying = Giant->PlayAnimMontage(Montage) > 0.0f;
+	if (bPlaying)
+	{
+		BeginMotionReport(Number, Montage->GetName());
+	}
 	ShowGiantTestMessage(FString::Printf(TEXT("Giant  %d   |   %s%s"), Number,
 		bPlaying ? TEXT("") : TEXT("Could not play "), *Montage->GetName()));
 }
@@ -114,6 +126,7 @@ void ARogueGiantAIController::PlayTestMontage(ERogueGiantTestKey Key)
 void ARogueGiantAIController::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	bWalkCommand = false;
 
 	if (!Giant)
 	{
@@ -191,6 +204,7 @@ void ARogueGiantAIController::Tick(float DeltaSeconds)
 
 	// Intent only: root motion supplies the speed, the movement component the turning.
 	Giant->AddMovementInput(ToTarget.GetSafeNormal());
+	bWalkCommand = true;
 
 	DrawPatrolDebug(*Giant, Points[PatrolTargetIndex]);
 }

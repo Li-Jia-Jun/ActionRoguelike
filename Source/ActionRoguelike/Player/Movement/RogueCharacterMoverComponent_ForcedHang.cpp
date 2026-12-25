@@ -21,6 +21,19 @@ namespace
 	}
 }
 
+// Report only a current sample from this particular ride. The giant's bones can move
+// quite differently from the skinned triangle carrying the capsule.
+bool URogueCharacterMoverComponent::GetClimbRideMotion(const USceneComponent* Source, FVector& Velocity, FVector& FilteredAcceleration) const
+{
+	if (!Source || !IsClimbing() || ForcedHang.Source.Get() != Source || ForcedHang.PreviousDt <= 0.0)
+	{
+		return false;
+	}
+	Velocity = ForcedHang.Velocity;
+	FilteredAcceleration = ForcedHang.Acceleration;
+	return true;
+}
+
 // Each tick, SampleClimbRide records motion before the capsule moves. RefreshForcedHang then decides
 // whether to release the feet and updates wall contacts. RefreshFootProbes drives recovery from actual holds.
 
@@ -61,8 +74,7 @@ void URogueCharacterMoverComponent::SampleClimbRide(const FRogueRideMotion* Moti
 	if (State.PreviousDt > 0.0)
 	{
 		const FVector Raw = (Velocity - State.Velocity) / (0.5 * (Dt + State.PreviousDt));
-		const double Tau = Settings.AccelerationSmoothingTime;
-		State.Acceleration = FMath::Lerp(State.Acceleration, Raw, Tau > 0.0 ? 1.0 - FMath::Exp(-Dt / Tau) : 1.0);
+		State.Acceleration = Settings.FilterAcceleration(State.Acceleration, Raw, Dt);
 		Wall.ChestVelocity = (Chest - Wall.Chest) / State.PreviousDt;
 		Wall.HipVelocity = (Hip - Wall.Hip) / State.PreviousDt;
 	}

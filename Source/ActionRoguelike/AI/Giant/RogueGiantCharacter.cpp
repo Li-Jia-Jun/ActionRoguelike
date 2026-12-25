@@ -77,6 +77,16 @@ void ARogueGiantCharacter::BeginPlay()
 	// Again here: a collision preset picked in the Blueprint (or on the placed giant) would override the constructor's.
 	ApplyClimbCollisionRules();
 
+	// A wide turn can put the capsule under a jump platform on the return leg.
+	// Ignore only these sweeps so the platforms still support the player.
+	for (AActor* Platform : TestPlatformsToIgnore)
+	{
+		if (IsValid(Platform))
+		{
+			GetCapsuleComponent()->IgnoreActorWhenMoving(Platform, true);
+		}
+	}
+
 	// The edit-widget points are local to the actor, so they'd travel with the giant. Freeze them in world space.
 	const FTransform StartTransform = GetActorTransform();
 	PatrolPointsWorld.Reset(PatrolPoints.Num());

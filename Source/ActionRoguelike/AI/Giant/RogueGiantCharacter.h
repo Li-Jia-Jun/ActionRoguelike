@@ -151,6 +151,10 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Giant|Climb Test")
 	TObjectPtr<UAnimMontage> TestMontages[(uint8)ERogueGiantTestKey::Count];
 
+	/** Level fixtures the giant's capsule can pass through, such as the player's shoulder jump platforms. */
+	UPROPERTY(EditInstanceOnly, Category = "Giant|Climb Test")
+	TArray<TObjectPtr<AActor>> TestPlatformsToIgnore;
+
 	/**
 	 * Applies GiantScale and AnimRate to the mesh, capsule and movement settings.
 	 * The mesh's relative location and scale are driven from here; set them through these properties, not on the mesh.
