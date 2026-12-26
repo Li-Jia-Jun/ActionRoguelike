@@ -10,7 +10,7 @@
 //   GetGetUpMeshEase   - that hold, eased out with the montage's own blend weight
 //   GetGetUpClipStart  - the montage's first frame as authored: its root, its pelvis, the way it lies
 //   StraightenGetUp    - once the clip has stood the body up on a slope, the slope eased out
-//   FollowGetUpSurface - the clip's flat floor follows the surface under its root: its height every tick, its tilt till standing
+//   FollowGetUpSurface - follow height and tilt under the root and take over the pelvis anchor once standing
 //   EndGetUp           - the follow's summary as the get-up ends
 //
 // The get-up itself runs in URogueGetUpMode (RogueGetUpMode.cpp).
@@ -141,10 +141,10 @@ bool URogueCharacterMoverComponent::BeginGetUp()
 	// the body lies on it).
 	FVector N = BodyNormal;
 	FVector GroundPoint = FVector::ZeroVector;
+	FHitResult GroundHit;
 	bool bGroundTraced = false;
 	if (const UWorld* World = GetWorld())
 	{
-		FHitResult GroundHit;
 		const FVector TraceStart = BodyPelvis + BodyNormal * 10.0;
 		const FVector TraceEnd = BodyPelvis - BodyNormal * (GetClimbStandoff() + Profile().Anchoring.ClimbBodyAnchorReach);
 		if (RogueSurfaceQuery::LineTraceSingle(World, GroundHit, TraceStart, TraceEnd, CLIMB_CHANNEL, ClimbQueryParams) && !GroundHit.bStartPenetrating
@@ -241,6 +241,26 @@ bool URogueCharacterMoverComponent::BeginGetUp()
 	QueueLayeredMove(GetUpMove);
 	GetUpSurfaceTotalGap = 0.0;
 	GetUpSurfaceMaxStep = 0.0;
+
+	// Start on the same contact used to place the clip. The root can be over the edge while prone.
+	// A miss keeps the climb's last support, but a confirmed static floor ends the previous ride.
+	const FClimbRideAnchor PreviousSupport = ClimbBodyAnchor;
+	ResetClimbSkinAnchors();
+	if (bGroundTraced)
+	{
+		ClimbBodyAnchor.bStatic = !ClimbBodyAnchor.Ride.SetFromHit(GroundHit);
+	}
+	else
+	{
+		ClimbBodyAnchor = PreviousSupport;
+	}
+	EnsureClimbTicksAfter(ClimbBodyAnchor.Ride);
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugRide))
+	{
+		UE_LOG(LogTemp, Log, TEXT("[ClimbRide] get-up ground (%s): %s"),
+			bGroundTraced ? TEXT("pelvis") : TEXT("previous support"),
+			ClimbBodyAnchor.bStatic ? TEXT("static") : *ClimbBodyAnchor.Ride.Describe());
+	}
 
 	// The capsule goes onto the ground on the get-up mode's first tick (ConsumeGetUpStart), this frame; the clip's floor is the
 	// ground's, until StraightenGetUp eases its slope out.
@@ -422,6 +442,19 @@ void URogueCharacterMoverComponent::FollowGetUpSurface(float DeltaSeconds)
 		return;
 	}
 
+	// Once the weight is on the feet, use the existing root hit for the next tick's carry.
+	// A rigid component moves as one piece. On a deforming surface follow the triangle under the feet.
+	const bool bStanding = IsGetUpStanding();
+	if (bStanding && Hit.GetComponent() != ClimbBodyAnchor.Ride.Component.Get())
+	{
+		const USceneComponent* Previous = ClimbBodyAnchor.Ride.GetRiddenComponent();
+		ClimbBodyAnchor.bStatic = !ClimbBodyAnchor.Ride.SetFromHit(Hit);
+		if (ClimbBodyAnchor.Ride.GetRiddenComponent() != Previous)
+		{
+			EnsureClimbTicksAfter(ClimbBodyAnchor.Ride);
+		}
+	}
+
 	// (1) HEIGHT: the capsule moved along the floor's normal until the root is on the surface. The clip's root steps along the floor's
 	// plane each tick, so its straight line becomes the surface's curve - a convex one falls away from it by about d^2 / 2R after a
 	// travel d (radius R), which no fixed lift fits. Moved, not swept (collision is off in the get-up).
@@ -436,7 +469,7 @@ void URogueCharacterMoverComponent::FollowGetUpSurface(float DeltaSeconds)
 	// toward the surface's under the root, the capsule turned about the root - its first frame's floor came from the ground under the
 	// pelvis, a metre from the root, and a faceted surface's normals jump.
 	const FVector SurfaceNormal = Hit.ImpactNormal.GetSafeNormal();
-	if (!IsGetUpStanding() && GetUpSettings.GetUpSurfaceTurnSpeed > 0.0f && DeltaSeconds > 0.0f && !SurfaceNormal.IsZero())
+	if (!bStanding && GetUpSettings.GetUpSurfaceTurnSpeed > 0.0f && DeltaSeconds > 0.0f && !SurfaceNormal.IsZero())
 	{
 		const FQuat Step = FQuat::Slerp(FQuat::Identity, FQuat::FindBetweenNormals(N, SurfaceNormal), FMath::Clamp(DeltaSeconds * GetUpSettings.GetUpSurfaceTurnSpeed, 0.0f, 1.0f));
 		Location = RootOnSurface + Step.RotateVector(Location - RootOnSurface);
@@ -463,4 +496,5 @@ void URogueCharacterMoverComponent::EndGetUp()
 			-GetUpSurfaceTotalGap, GetUpSurfaceMaxStep);
 	}
 	GetUpFloorNormal = FVector::ZeroVector;
+	ResetClimbSkinAnchors(); // Walking owns any movement base from here.
 }

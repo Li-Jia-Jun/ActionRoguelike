@@ -64,7 +64,14 @@ A mantle pulls the body up and over a lip. Where a slab leans back onto a gently
     - *Why:* the clip's root runs a straight line along a flat floor, and a curve falls away from that floor by about **d²/2R** after a travel d (radius R): ~12 cm after 1 m on a 4 m arch, nothing at the start. The body ended under the ground and popped up as Walking took over; a fixed lift (`GetUpEndLift`, tried first) fits no point of that;
   - the climb's limb IK, weight shift and IK wall plane fade over the montage's Blend In (`GetClimbExitFadeSpeed`, as into a mantle up); the foot hang flags freeze;
   - the mesh's ease follows the montage's blend weight (above), not the climb's half-life; the camera boom's origin eases over the move, as in the climb's capsule hand-offs.
-- **The end:** when the root-motion move ends, Walking. The walking capsule grows where the mesh stands, with its push-out, as after a mantle. Velocity is zeroed: no skate.
+- **The end.** The walking capsule grows where the mesh stands before Walking runs its first floor check. The same fit and push-out checks apply as after a mantle. The montage clears its exit velocity.
+
+### Moving ground
+
+1. `BeginGetUp` takes the walkable hit under the pelvis as its ride anchor. The clip's root can still be over the edge at this point. A missed probe keeps the last climbing support. A confirmed static hit clears the ride.
+2. Before root motion each tick, `CarryClimbWithSkin` moves the capsule, the clip's floor normal and the fading grips with the support. The montage supplies the motion relative to that surface. A [rigid mover](climb-rigid-movers.md) uses its component transform. An [animated surface](climb-moving-giant.md) uses the moving triangle.
+3. Once the body stands, `FollowGetUpSurface` uses its existing walkable root hit for the next step. On skin, this moves the anchor to the triangle supporting the feet. While straightening, the feet follow the full motion and the capsule inherits yaw. `StraightenGetUp` controls the remaining tilt.
+4. `EndGetUp` releases the climb anchor. Walking takes over through its own movement base.
 
 ## Setup
 1. **A montage** from the get-up clip (`Content/ActionRougelike/Animation/Getup`), in `DefaultSlot`. The clip:
@@ -93,6 +100,8 @@ A mantle pulls the body up and over a lip. Where a slab leans back onto a gently
 | `MantleGetUpMaxBendDegrees` | 30° | a top the face meets at less than this isn't mantled: the climb crawls over and gets up |
 
 ## Debug
+`game.climbing.DebugClimbRide 1` logs `[ClimbRide] get-up ground` with the initial contact source and the selected support.
+
 `game.climbing.DebugGetUp`:
 - **`[ClimbGetUp] lying on the ground (slope N deg) - the next input gets up`** / **`off the ground`** as it changes; a cyan label at the capsule while lying.
 - **`[ClimbGetUp] getting up: ground slope N deg (under the pelvis; the body's plane B deg), the capsule turned M deg, moved K cm; the clip's first frame: its pelvis H cm above its floor, its root turned R deg from where the montage locks it`**. "the body's plane" instead of "under the pelvis" means nothing walkable was traced there.
@@ -100,11 +109,10 @@ A mantle pulls the body up and over a lip. Where a slab leans back onto a gently
 - `IsLyingOnGround` and `IsGettingUp` are Blueprint-readable.
 
 ## Limits
-- **Not on a moving giant yet.** Lying rides the skin (it's the climb), but the get-up's root motion moves in the world: on a walking giant the ground moves out from under it. It needs the same ride as the mantles: one anchor under the body, carrying the clip's pose.
+- **One support at a time.** The get-up follows one surface point. A deforming surface can move differently under the head and feet. A jolt during the get-up does not trigger forced hang.
 - **The start pose is placed by the pelvis and the pelvis-to-head way:** a clip whose body is twisted relative to that line (a leg far out, the shoulders rolled) still lines up only along it, and the rest blends in the crossfade.
 - **Only the root follows the surface:** the lying body ahead of it (your clip's head is ~1.5 m ahead) lies on the clip's flat floor, the tangent at the root. On a convex arch it floats a little off early in the clip, on a concave one it sinks; the crossfade from the climb pose covers the start.
 - **The straightening waits for the capsule's up:** a clip lying by its pose over an upright root has its capsule up on the floor's normal from the start, so its slope eases out at once (lifting the lying body off a slope a little); a clip lying by its root waits until it stands.
-- **One trace, at the pelvis:** a ground that curves between the pelvis and the feet or the hands isn't followed; the clip lies on the plane at the pelvis.
 - **The mesh's ease is fixed at the start:** the climb pose under the montage is taken as still while it blends in (the idle).
 - **The ease reads the montage's weight after the move each frame:** if the anim updates after it, the ease runs a frame behind the blend (a frame's share of the ~30 cm move: a centimetre or two).
 - **A face-up clip doesn't fit:** the climber always lies face down.
@@ -113,6 +121,7 @@ A mantle pulls the body up and over a lip. Where a slab leans back onto a gently
 - **On a planar top between 25° and 40°**, a climber crawling over a shallow crest keeps climbing until the surface flattens to the 25° threshold.
 
 ## To check in PIE
+- Start a get-up on a moving platform. Translate and turn it during the clip, then check that the character enters Walking directly and keeps riding.
 - The montage set up (above): a Standard Blend In.
 - Climb onto ground that turns walkable (a slab that flattens, a giant's back as it bends over): `lying on the ground`, no climbing moves; push any way, or jump: the get-up plays from the lying pose with no pop, and you walk.
 - The crossfade: does the body stay put as the montage blends in? A pelvis that lifts or twists means the clip's first frame doesn't match the body's pose (the start placement), or the Blend In isn't a crossfade.

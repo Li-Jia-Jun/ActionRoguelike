@@ -224,7 +224,7 @@ Not built; kept here until PIE shows these cases actually happen. A stretching s
 - **A fallback guard, if it still looks bad:** at the corner rest, if the live corner angle has dropped below about half the clip's, don't start strike 2.
 
 ## Limits
-- **Mantles** follow the skin at the lip. A landing that deforms independently can move away from the target. The [get-up](get-up.md) still plays in world space.
+- **Mantles** follow the skin at the lip. A landing that deforms independently can move away from the target. The [get-up](get-up.md#moving-ground) rides one triangle at a time, first under the pelvis and then under the feet.
 - **The corner frame rides one triangle,** the crease's. A crease the skin opens or closes turns the frame's face normals a little wrong; the trace onto the real face absorbs that for the holds.
 - **End is checked once,** when it's found (the capsule fit, the new face's hand purchase), not again as the skin moves.
 - **A carry the world blocks** (the giant walks you into a cliff) leaves the body behind; the standoff pulls it back.

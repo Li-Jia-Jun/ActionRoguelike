@@ -102,19 +102,27 @@ void URogueCharacterMoverComponent::AnchorMantleAtLip(bool bDown, float FirstWar
 	}
 }
 
-// A top-out can stand upright on a tilting ledge. Carry the feet and yaw once the upright blend starts.
-FRogueRideMotion URogueCharacterMoverComponent::GetMantleUpCapsuleMotion(const FRogueRideMotion& Motion) const
+// Standing on a tilting support, follow the contact point while the clip straightens about it.
+FRogueRideMotion URogueCharacterMoverComponent::GetStandingCapsuleMotion(const FRogueRideMotion& Motion) const
 {
-	if (!ShouldMantleBlendUpright() || Motion.Rotation.IsIdentity())
+	if (Motion.Rotation.IsIdentity())
 	{
 		return Motion;
 	}
 
-	float Radius, HalfHeight;
-	GetWalkingCapsuleSize(Radius, HalfHeight);
 	const USceneComponent* Updated = GetUpdatedComponent();
 	FRogueRideMotion Standing;
-	Standing.From = Updated->GetComponentLocation() - Updated->GetUpVector() * (HalfHeight + ClimbCapsuleShift);
+	if (IsGettingUp())
+	{
+		// Use the same root pivot as FollowGetUpSurface and StraightenGetUp.
+		Standing.From = (GetBaseVisualComponentTransform() * Updated->GetComponentTransform()).GetLocation();
+	}
+	else
+	{
+		float Radius, HalfHeight;
+		GetWalkingCapsuleSize(Radius, HalfHeight);
+		Standing.From = Updated->GetComponentLocation() - Updated->GetUpVector() * (HalfHeight + ClimbCapsuleShift);
+	}
 	Standing.To = Motion.MovePoint(Standing.From);
 	FQuat Swing;
 	Motion.Rotation.ToSwingTwist(GetUpDirection(), Swing, Standing.Rotation);

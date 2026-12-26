@@ -803,9 +803,9 @@ void URogueCharacterMoverComponent::RefreshClimbCapsuleSize()
 		ApplyClimbVisualEase(); // the mesh on its new base (with the root ease over it), the camera boom too
 	}
 
-	// Match URogueMantleTransition's start-state check. Walking needs its full capsule for
+	// Match the mantle-up and get-up transitions' start-state check. Walking needs its full capsule for
 	// the first floor test when correcting residual tilt. Keep the fit checks below.
-	const bool bLanding = IsMantling() && !GetSyncState().LayeredMoves.HasMove<FLayeredMove_AnimRootMotion>();
+	const bool bLanding = (IsMantling() || IsGettingUp()) && !GetSyncState().LayeredMoves.HasMove<FLayeredMove_AnimRootMotion>();
 	const float Scale = FMath::Max(Capsule->GetShapeScale(), UE_KINDA_SMALL_NUMBER);
 	float ClimbRadius = 0.0f;
 	float ClimbHalfHeight = 0.0f;
@@ -1180,7 +1180,7 @@ namespace RogueClimbRide
 
 void URogueCharacterMoverComponent::TeleportWithClimbBase(const USceneComponent* Base)
 {
-	if ((IsClimbing() || IsCornerTurning() || IsMantling() || IsMantlingDown())
+	if ((IsClimbing() || IsCornerTurning() || IsMantling() || IsMantlingDown() || IsGettingUp())
 		&& RogueClimbRide::RidesTeleportedBase(ClimbBodyAnchor.Ride, Base))
 	{
 		CarryClimbWithSkin(Base);
@@ -1196,8 +1196,8 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin(const USceneComponent* Te
 	bClimbCarriedThisTick = false;
 	ClimbCarryRotation = FQuat::Identity;
 
-	// Corner strikes interpolate between independently moving anchors. A mantle and a regular climb
-	// each use one body anchor, at the lip for a mantle and under the climb frame otherwise.
+	// Only corner strikes interpolate between anchors. A mantle rides the lip,
+	// a get-up rides the ground and a regular climb rides the body contact.
 	USceneComponent* Updated = GetUpdatedComponent();
 	ClimbRideSpinSpeed = 0.0f;
 	if (Updated && (IsCornerTurning() || (IsForcedHanging() && (ForcedHang.bCornerRest || ForcedHang.bReturningToCorner))))
@@ -1208,25 +1208,28 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin(const USceneComponent* Te
 	const bool bMantleDown = IsMantlingDown();
 	const bool bMantleUp = IsMantling();
 	const bool bMantle = bMantleDown || bMantleUp;
-	if (!Updated || (!IsClimbing() && !bMantle))
+	const bool bGetUp = IsGettingUp();
+	const bool bTraversal = bMantle || bGetUp;
+	if (!Updated || (!IsClimbing() && !bTraversal))
 	{
 		ResetClimbSkinAnchors();
 		return;
 	}
 
-	// Only the sustained climb sweeps. Mantle motion must leave the ledge available as a walking floor.
-	if (!bMantle)
+	// Only the sustained climb sweeps. Traversals must leave the support available as a walking floor.
+	if (!bTraversal)
 	{
 		UpdateClimbRideIgnore(Cast<UPrimitiveComponent>(ClimbBodyAnchor.Ride.Component.Get()));
 	}
 	FRogueRideMotion Body;
+	const TCHAR* Contact = bGetUp ? TEXT("get-up ground") : bMantle ? TEXT("mantle lip") : TEXT("the body");
 	const bool bBodyRides = bTeleport ? ClimbBodyAnchor.Ride.Advance(Body)
-		: AdvanceRideAnchor(ClimbBodyAnchor.Ride, Body, bMantle ? TEXT("mantle lip") : TEXT("the body"));
+		: AdvanceRideAnchor(ClimbBodyAnchor.Ride, Body, Contact);
 	ClimbCarryVelocity = FVector::ZeroVector;
 
 	// A rigid mover's spin about the climb frame's normal (deg/s), for the climber's up (RefreshClimbUp: the mover's frame on a
 	// fast spin). The normal is last tick's - the frame is carried below.
-	if (!bMantle && !bTeleport && bBodyRides && ClimbBodyAnchor.Ride.IsMover() && LastPreSimDeltaSeconds > 0.0f)
+	if (!bTraversal && !bTeleport && bBodyRides && ClimbBodyAnchor.Ride.IsMover() && LastPreSimDeltaSeconds > 0.0f)
 	{
 		const FVector SpinAxis = ClimbFrameNormal.GetSafeNormal();
 		if (!SpinAxis.IsZero())
@@ -1236,7 +1239,10 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin(const USceneComponent* Te
 	}
 
 	// A coordinated teleport resets the swing history and contributes no spin or launch velocity.
-	SampleClimbRide(bBodyRides && !bTeleport ? &Body : nullptr);
+	if (!bGetUp)
+	{
+		SampleClimbRide(bBodyRides && !bTeleport ? &Body : nullptr);
+	}
 	CarryClimbLimbsWithSkin(bBodyRides ? &Body : nullptr, TeleportedBase);
 
 	if (!bBodyRides || Body.IsIdentity())
@@ -1247,15 +1253,22 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin(const USceneComponent* Te
 	// Match each mode's sweep policy. CheckForExternalMovement hands the carried pose to Mover before
 	// the layered move extracts root motion against this frame's warp targets.
 	const FVector OldLocation = Updated->GetComponentLocation();
-	const FRogueRideMotion CapsuleMotion = bMantleUp ? GetMantleUpCapsuleMotion(Body) : Body;
+	const bool bStraightening = (bMantleUp && ShouldMantleBlendUpright())
+		|| (bGetUp && Profile().GetUp.GetUpUprightBlendSpeed > 0.f && IsGetUpStanding());
+	const FRogueRideMotion CapsuleMotion = bStraightening ? GetStandingCapsuleMotion(Body) : Body;
 	const FVector Delta = CapsuleMotion.MovePoint(OldLocation) - OldLocation;
 	const FQuat NewRotation = CapsuleMotion.MoveRotation(Updated->GetComponentQuat());
 	FHitResult Hit(1.0f);
-	UMovementUtils::TrySafeMoveUpdatedComponentNoMovementRecord(FMovingComponentSet(this), Delta, NewRotation, /*bSweep*/ !bTeleport && !bMantle, Hit,
+	UMovementUtils::TrySafeMoveUpdatedComponentNoMovementRecord(FMovingComponentSet(this), Delta, NewRotation, /*bSweep*/ !bTeleport && !bTraversal, Hit,
 		bTeleport ? ETeleportType::TeleportPhysics : ETeleportType::None);
 	if (bMantle)
 	{
 		CarryMantleTargets(Body, bMantleDown);
+	}
+	else if (bGetUp)
+	{
+		// The clip's floor and the capsule must turn together, including during the upright blend.
+		TurnVector(CapsuleMotion, GetUpFloorNormal);
 	}
 	bClimbCarriedThisTick = true;
 	ClimbCarryRotation = CapsuleMotion.Rotation;
@@ -1630,7 +1643,7 @@ void URogueCharacterMoverComponent::RefreshClimbSkinAnchors()
 	}
 	if (!Updated || (!IsClimbing() && !HasForcedHangCatch()))
 	{
-		return; // Mantles retain their committed lip until walking takes over or climbing picks its next body anchor.
+		return; // Mantles keep the lip. Get-up maintains its own floor contact in FollowGetUpSurface.
 	}
 
 	// THE BODY: the skin at the climb frame's point (the surface under the body; the strip's, the hands' and feet's, where there's

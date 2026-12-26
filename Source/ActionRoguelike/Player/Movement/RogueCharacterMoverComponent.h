@@ -888,7 +888,8 @@ protected:
 
 	// A mantle rides one edge for both warp windows. Mantle up returns to upright for walking.
 	void AnchorMantleAtLip(bool bDown, float FirstWarpEnd = 0.f);
-	FRogueRideMotion GetMantleUpCapsuleMotion(const FRogueRideMotion& Motion) const;
+	// Once a mantle up or get-up starts straightening, carry the feet in full but only turn the body in yaw.
+	FRogueRideMotion GetStandingCapsuleMotion(const FRogueRideMotion& Motion) const;
 	void CarryMantleTargets(const FRogueRideMotion& Motion, bool bDown);
 	void PublishMantleTargets(bool bDown);
 
