@@ -29,7 +29,7 @@ rig (anim):           input pose → weight shift → Climb Surface Warp → Cli
 
 ### What the rig reads (`FClimbLimbPin`)
 - One pin per limb (`LeftFootPin`, `RightFootPin`, `LeftHandPin`, `RightHandPin`), refreshed every pre-sim tick by `RefreshLimbPins`.
-- `Weight` (0..1, > 0 = pinned): the effector alpha.
+- `Weight` is the visual IK strength from 0 to 1. The grip locks separately when the stance and reach tests pass.
 - `LocalLocation` / `LocalNormal`: the target in **mesh-component space**. Feed these; a world position flings the rig.
 - `Location` / `Normal`: the raw world pin (debug, and the break test).
 - `Reach`: the limb's leash limit and contact point, for the [Climb Surface Warp](surface-warp.md#reach-rule) node.
@@ -73,20 +73,23 @@ flowchart LR
 ```
 
 ### IK follow
-- `LimbIKFollowSpeed` (1/s, default 15, `Procedural Animation → Limb IK`) drives **both** the target given to the rig and the weight.
+- **Continuous braced climb.** Each hand and foot uses its move clip’s stance curve directly, including the rise and release. Filtering that weight a second time used to leave residual IK when the pin unlocked. A four-frame release could end with over 40% IK still applied.
+- **Starting and changing direction.** When starting a braced move or entering a corner turn, the mover crossfades each limb’s current weight to its incoming clip’s live curve over one follow interval (about 67 ms at 15/s, immediate at 0). Changing direction during a braced move uses the blendspace transition time. The last frame lands on the curve even if it is falling during the blend.
+- **Targets and other poses.** `LimbIKFollowSpeed` (default 15/s, **Procedural Animation → Limb IK**) smooths target positions and controls weight easing for idle and dead-hang grips. It sets the duration of the initial handoff above. Once that ends, the clip controls the weight directly.
 - **Exponential** (`VInterpTo` / `FInterpTo`): each tick closes speed × dt of the gap. That's ~63% after 1/speed and ~95% after 3/speed (0.2 s at 15). 0 = raw.
 - **Frames:** a held pin is followed **in world** (it doesn't move). An approaching one is followed **in the body's frame**, so the body's own travel adds no lag.
 - A limb **not shown last tick** (weight 0) starts **at** its target. A [re-grip swing](idle-retreat.md) on such a limb starts from its **animated contact** (the socket), not from its last shown target, which is a frozen grip from an earlier climb (or nothing).
-- Inside a blendspace clip-switch window, both run at that window's rate.
-- Keep it high enough that the weight tracks the authored ramps.
+- During a direction change, the target follows at the clip-switch rate. The stance weight uses the finite crossfade above.
+- In `SKM_Manny_Climb_CtrlRig` the pin weight interpolates the effector target once. The solver runs on that target for weights above 0.0001. A larger cutoff can skip the last part of a release.
+- During braced movement the arm reach cap uses shoulder-to-wrist length and accounts for the rotated palm socket offset. This keeps a downward grip from straightening the elbow prematurely.
 - **Why it replaced the target spring:** the spring started stale on an approach's first tick and trailed body-moving targets by ~0.18 s × speed, then slid into the hold after the lock. Both came from easing in the wrong frame and resetting on the wrong tick.
 
 ### Corner turns: predicted pins, reactive fallback
-- **Predicted** for every limb the corner clip has baked holds for: each hold is mapped from the clip's own corner onto the real crease and traced onto its face, then approached, locked and released as above ([Corner turns: predicted pins](corner-turns.md#predicted-pins)).
-- **Reactive** for an unbaked clip or limb (below): the old behaviour, kept as the fallback.
-- Each limb probes **both faces** from its live bone and pins to the nearest valid hit (`ResolveLimbPin`).
-- The corner clip's stance curves gate pin and release (`LimbStanceThreshold`); weight = the stance curve.
-- **Acquire at the hit, then hold rigidly; never re-probe a held pin.** Re-probing reads the limb the IK already moved, so the pin creeps.
+- **Curve weight.** Both strikes use each limb’s stance curve at the current turn playhead. Pausing at the middle rest holds that sample. Reversing retraces the curve. Only entering the turn uses the short handoff above. During [forced-hang recovery](swing-body-physics.md#corner-commitment), the recovery curve still brings the feet back to the rest holds.
+- **Predicted holds.** For each limb with baked contacts, [map the clip’s holds onto the real corner](corner-turns.md#predicted-pins). A reachable hold locks at `PredictiveLockStanceValue`.
+- **Reactive fallback.** For an unbaked clip or limb, `ResolveCornerPinReactive` uses the nearest valid hit from a probe of both faces. The limb starts approaching as soon as its curve rises above zero. The target locks once the weight on the clip exceeds `LimbStanceThreshold`.
+- **Release.** Both paths keep the target locked while the curve falls. The lock ends when the curve reaches zero (within 0.0001). Without a valid target the limb follows the animation.
+- A locked target stays on its face. Replacing it with a fresh hit from the IK-adjusted bone would make it creep.
 - The leash drags a held pin along its face; one it can't keep in reach holds (the reach cap bends it) until the stance ends.
 - **Over a void:**
   - Arm: edge-search back toward the last grip; else grace-hold the last grip; else play the clip.

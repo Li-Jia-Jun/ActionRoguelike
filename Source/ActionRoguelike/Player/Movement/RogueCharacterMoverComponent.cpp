@@ -2666,6 +2666,27 @@ bool URogueCharacterMoverComponent::GetStanceCurveValue(FName CurveName, float& 
 	return AnimInstance->GetCurveValue(CurveName, OutValue);
 }
 
+void URogueCharacterMoverComponent::BeginStanceBlend(float Rate)
+{
+	for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
+	{
+		ClimbStanceFrom[Limb] = GetLimbPin(Limb).Weight;
+	}
+	ClimbStanceBlendRate = FMath::Max(0.f, Rate);
+	ClimbStanceBlend = ClimbStanceBlendRate > 0.f ? 0.f : 1.f;
+}
+
+void URogueCharacterMoverComponent::AdvanceStanceBlend()
+{
+	ClimbStanceBlend = FMath::Min(1.f, ClimbStanceBlend + LastPreSimDeltaSeconds * ClimbStanceBlendRate);
+}
+
+float URogueCharacterMoverComponent::StanceWeight(int32 Limb, float CurveValue) const
+{
+	return ClimbStanceBlend >= 1.f ? CurveValue
+		: FMath::Lerp(ClimbStanceFrom[Limb], CurveValue, FMath::SmoothStep(0.f, 1.f, ClimbStanceBlend));
+}
+
 void URogueCharacterMoverComponent::RefreshLimbPins()
 {
 	const auto& LimbSetup = Profile().LimbSetup;
@@ -2777,6 +2798,7 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 			{ &LeftHandPin,  LimbSetup.LeftHandStanceCurveName,  LimbSetup.LeftHandSocketName,  Hands.HandProbeRadius, Hands.HandProbeReach, Hands.HandProbeBackoff, true },
 			{ &RightHandPin, LimbSetup.RightHandStanceCurveName, LimbSetup.RightHandSocketName, Hands.HandProbeRadius, Hands.HandProbeReach, Hands.HandProbeBackoff, true },
 		};
+		AdvanceStanceBlend();
 		for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
 		{
 			const FCornerLimb& CornerLimb = Limbs[Limb];
@@ -2784,18 +2806,36 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 			{
 				continue; // keep the catch locked until the mid-pose owns the pins
 			}
-			const FRogueClimbLimbContact* Contact = (CornerTurn.bContactFrameValid && CornerTurn.Animation)
-				? GetLimbContact(CornerTurn.Animation, CornerLimb.StanceCurve) : nullptr;
-			if (Contact && Contact->Plants.Num() > 0)
+			// Sample the turn's playhead directly so scrubbing either way and holding
+			// the rest give the same alpha. The lock threshold only controls the hold.
+			FClimbLimbPin& Pin = *CornerLimb.Pin;
+			const UAnimSequence* Clip = CornerTurn.Animation;
+			const float W = Clip ? FMath::Clamp(EvaluateClipCurve(*Clip, CornerLimb.StanceCurve, CornerTurn.Playhead), 0.f, 1.f) : 0.f;
+			bool bHasTarget = false;
+			if (W <= KINDA_SMALL_NUMBER)
 			{
-				ResolveCornerPinPredicted(*CornerLimb.Pin, Limb, CornerLimb.StanceCurve, *Contact, CornerLimb.bIsArm);
+				Pin.bPinned = false; // leave the target frozen for a release at clip entry
+			}
+			else if (const auto* Contact = CornerTurn.bContactFrameValid ? GetLimbContact(Clip, CornerLimb.StanceCurve) : nullptr;
+				Contact && !Contact->Plants.IsEmpty())
+			{
+				bHasTarget = ResolveCornerPinPredicted(Pin, Limb, W, *Contact, CornerLimb.bIsArm);
 			}
 			else
 			{
 				const FVector FromLoc = Mesh ? Mesh->GetSocketLocation(CornerLimb.Socket) : Center;
 				const FClimbHandGrip Grip = ProbeCorner(FromLoc, CornerLimb.ProbeRadius, CornerLimb.ProbeReach, CornerLimb.ProbeBackoff);
-				ResolveLimbPin(*CornerLimb.Pin, CornerLimb.StanceCurve, Grip.bFound, Grip.Location, Grip.Normal, Grip.Location,
-					Grip.Normal, CornerLimb.bIsArm);
+				bHasTarget = ResolveCornerPinReactive(Pin, W, Grip, CornerLimb.bIsArm);
+			}
+
+			// Recovery owns foot pickup until the corner rest has fully returned.
+			if (!CornerLimb.bIsArm && ForcedHang.IsWallRecovery())
+			{
+				Pin.Weight = bHasTarget ? ForcedHang.Feet[Limb].BlendWeight(W) : 0.f;
+			}
+			else
+			{
+				Pin.Weight = StanceWeight(Limb, bHasTarget ? W : 0.f);
 			}
 		}
 
@@ -2831,10 +2871,25 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		float DominantWeight = 0.0f;
 		const UAnimSequence* DominantClip = bIdle ? Profile().BracedClimbing.ClimbIdleClip.Get() : GetDominantClimbClip(DominantWeight);
 
-		// Blendspace CLIP SWITCH while moving (a direction change): every limb's destination just changed. Open the blend window:
-		// the IK follow (target and weight) runs at the pose's crossfade rate, and the resolver eases weights out instead of
-		// dropping them. Same-clip progress never lands here (the clip doesn't change), nor do idle<->move edges (the last clip
-		// is cleared at idle).
+		// Blend from a snapshot only when entering a braced clip. A moving-to-moving
+		// change gets the pose's crossfade time. From idle, use one IK follow interval.
+		// Once the blend finishes, the curve owns the full weight through release.
+		if (!bIdle && DominantClip && !IsHangControllingMove())
+		{
+			if (LastDominantClimbClip.Get() != DominantClip)
+			{
+				float Rate = Profile().LimbIK.LimbIKFollowSpeed;
+				if (LastDominantClimbClip.IsValid())
+				{
+					const float Duration = GetClimbClipSwitchBlendTime();
+					Rate = Duration > KINDA_SMALL_NUMBER ? 1.f / Duration : 0.f;
+				}
+				BeginStanceBlend(Rate);
+			}
+			AdvanceStanceBlend();
+		}
+
+		// Only a direction change needs the target follow window and a possible re-grip.
 		if (!bIdle && DominantClip && LastDominantClimbClip.IsValid() && LastDominantClimbClip.Get() != DominantClip)
 		{
 			ClimbClipSwitchMs = LastPreSimTimeMs;
@@ -3510,6 +3565,16 @@ URogueCharacterMoverComponent::FClimbMapShape URogueCharacterMoverComponent::Mak
 		const double Margin = FMath::Max(0.0f, Profile().ClimbFrame.ClimbFrameStripHalfWidth) + SpacingX;
 		Shape.BandMinS = FMath::Min(0.0, LeadS) - Margin;
 		Shape.BandMaxS = FMath::Max(0.0, LeadS) + Margin;
+
+		// A swinging hand can pass above the hand row and out of the narrow frame
+		// strip. Sample the hand window between rows too, so warp doesn't snap the
+		// wrist between the edges of two untraced cells on a continuous wall.
+		if (!Heading.IsNearlyZero() && SurfaceMapSettings.bClimbSurfaceWarp && !IsHangControllingMove())
+		{
+			const double HandWidth = Profile().Detection.ClimbHandWindowHalfWidth;
+			Shape.BandMinS = FMath::Min(Shape.BandMinS, -HandWidth);
+			Shape.BandMaxS = FMath::Max(Shape.BandMaxS, HandWidth);
+		}
 	}
 	return Shape;
 }
@@ -4707,77 +4772,47 @@ bool URogueCharacterMoverComponent::ValidateClimbStride(const FVector& StickUpRi
 	return Verdict.bHandsOk && Verdict.bLeanOk && Verdict.bTurnOk && Verdict.bFits;
 }
 
-void URogueCharacterMoverComponent::ResolveLimbPin(FClimbLimbPin& Pin, FName StanceCurveName, bool bSurfaceFound,
-	const FVector& SurfaceLocation, const FVector& SurfaceNormal, const FVector& VoidTarget, const FVector& WallNormal,
-	bool bIsArm) const
+bool URogueCharacterMoverComponent::ResolveCornerPinReactive(FClimbLimbPin& Pin, float Stance,
+	const FClimbHandGrip& Grip, bool bIsArm) const
 {
 #if ENABLE_DRAW_DEBUG
-	const bool bWasPinned = Pin.bPinned; // captured before any mutation, so the debug draw can show held vs (re)acquired
+	const bool bWasPinned = Pin.bPinned;
 #endif
-
-	// Stance source: the limb's authored curve on the corner clip (an ABSENT curve stays dormant - the per-limb opt-in).
-	float Alpha = 0.0f;
-	if (!GetStanceCurveValue(StanceCurveName, Alpha))
-	{
-		Pin.bPinned = false;
-		Pin.Weight = 0.0f;
-		return;
-	}
-	const bool bStance = Alpha > Profile().LimbIK.LimbStanceThreshold;
-
-	if (!bStance)
-	{
-		// Swing: release the pin and let the limb follow the clip. Keep the last pin frozen (Location untouched) for the
-		// arm fallback / a clean blend-out; the stance curve has already ramped Alpha toward 0, so Weight follows.
-		Pin.bPinned = false;
-		Pin.Weight = 0.0f;
-		return;
-	}
-
-	// In a stance window, a held pin stays world-locked (one-way ratchet: never re-probe it mid-stance - re-probing would read
-	// the limb the IK already moved and the pin walks off up the wall; locking is the whole point) until the stance ends. The
-	// reach leash (run just before) drags it along its face if the turn would carry the body out of its reach.
-
-	// Not holding: acquire a fresh pin.
+	// A held pin stays on its face until the curve reaches zero, including on reverse playback.
 	if (!Pin.bPinned)
 	{
-		if (bSurfaceFound)
+		if (Grip.bFound)
 		{
-			// Acquire: world-lock the pin at the surface hit and remember it (arm grace-hold / freeze use the last pin).
-			Pin.bPinned = true;
-			Pin.Location = SurfaceLocation;
-			Pin.LeashPlantDistance = -1.0f; // the leash measures the new hold's distance
-			Pin.Normal = SurfaceNormal;
-			Pin.bHasLastPin = true;
-			Pin.LastPinLocation = SurfaceLocation;
-			Pin.LastPinNormal = SurfaceNormal;
+			Pin.Location = Grip.Location;
+			Pin.Normal = Grip.Normal;
 		}
-		else if (bIsArm && Pin.bHasLastPin)
+		else if (!bIsArm || !Pin.bHasLastPin || !FindHandFallbackGrip(Grip.Location, Pin.LastPinLocation,
+			Grip.Normal, Pin.Location, Pin.Normal))
 		{
-			// Arm over a void in its stance: edge-search back toward the last grip for the nearest surface; else grace-hold.
-			FVector FallbackLoc, FallbackNormal;
-			if (FindHandFallbackGrip(VoidTarget, Pin.LastPinLocation, WallNormal, FallbackLoc, FallbackNormal))
+			return false;
+		}
+
+		if (Stance > Profile().LimbIK.LimbStanceThreshold)
+		{
+			Pin.bPinned = true;
+			Pin.LeashPlantDistance = -1.0f;
+			if (Grip.bFound)
 			{
-				Pin.bPinned = true;
-				Pin.Location = FallbackLoc;
-				Pin.LeashPlantDistance = -1.0f; // the leash measures the new hold's distance
-				Pin.Normal = FallbackNormal;
+				Pin.bHasLastPin = true;
+				Pin.LastPinLocation = Grip.Location;
+				Pin.LastPinNormal = Grip.Normal;
 			}
 		}
-		// Else (leg over a void, or an arm with no last grip): leave unpinned - the leg hangs/tucks, the arm plays the clip.
 	}
-
-	// Weight: the authored stance curve while pinned - its edge ramps ease the IK in and out.
-	Pin.Weight = Pin.bPinned ? Alpha : 0.0f;
 
 #if ENABLE_DRAW_DEBUG
 	if (Pin.bPinned && RogueClimbDebug::IsOn(CVarClimbingDebugClimbMove) && GetWorld())
 	{
-		// GREEN = the pin HELD this tick (world-locked, correct); RED = it (re)acquired this tick.
-		const FColor PinColor = (bWasPinned && Pin.bPinned) ? FColor::Green : FColor::Red;
+		const FColor PinColor = bWasPinned ? FColor::Green : FColor::Red;
 		DrawDebugSphere(GetWorld(), Pin.Location, 6.0f, 10, PinColor, false, -1.0f, 0, 0.75f);
 	}
 #endif
+	return true;
 }
 
 FRogueCornerTurnState::FPredictedHold URogueCharacterMoverComponent::PredictCornerHold(int32 Limb, const FRogueClimbLimbPlant& Plant, bool bIsArm,
@@ -4903,25 +4938,11 @@ const FRogueClimbLimbPlant* URogueCharacterMoverComponent::FindCornerTurnPlant(c
 	return Contact.FindNearestPlant(static_cast<float>(Playhead), /*Period*/ 0.0f);
 }
 
-void URogueCharacterMoverComponent::ResolveCornerPinPredicted(FClimbLimbPin& Pin, int32 Limb, FName StanceCurveName,
+bool URogueCharacterMoverComponent::ResolveCornerPinPredicted(FClimbLimbPin& Pin, int32 Limb, float Stance,
 	const FRogueClimbLimbContact& Contact, bool bIsArm)
 {
 	const auto& LimbIKSettings = Profile().LimbIK;
-	const UAnimSequence* Clip = CornerTurn.Animation;
 	const double Playhead = CornerTurn.Playhead;
-	const float Dt = LastPreSimDeltaSeconds;
-	const float WeightSpeed = GetLimbIKFollowSpeed();
-
-	// WEIGHT: the corner clip's OWN stance curve at the playhead - not the blended pose (entering the turn, the AnimBP is still
-	// crossfading from the climb). Out of a stance, the limb swings with the clip.
-	const float W = Clip ? EvaluateClipCurve(*Clip, StanceCurveName, Playhead) : 0.0f;
-	if (W <= Profile().FootIK.FootPlantIdleInputDeadzone)
-	{
-		Pin.bPinned = false;
-		Pin.bApproaching = false;
-		Pin.Weight = 0.0f;
-		return;
-	}
 
 	// HOLD: world-locked until the stance ends - including a hold the climb handed over (the turn starts from the climb's grips:
 	// they stay where they are until their stance lets go). The reach leash, run just before, keeps it in reach.
@@ -4931,8 +4952,7 @@ void URogueCharacterMoverComponent::ResolveCornerPinPredicted(FClimbLimbPin& Pin
 		const FRogueClimbLimbPlant* Plant = FindCornerTurnPlant(Contact, Playhead);
 		if (!Plant)
 		{
-			Pin.Weight = 0.0f;
-			return;
+			return false;
 		}
 		const int32 PlantIndex = static_cast<int32>(Plant - Contact.Plants.GetData());
 		FRogueCornerTurnState::FPredictedHold& Hold = CornerTurn.Predicted[Limb];
@@ -4964,7 +4984,7 @@ void URogueCharacterMoverComponent::ResolveCornerPinPredicted(FClimbLimbPin& Pin
 					bInReach = FVector::DistSquared(Mesh->GetBoneLocation(RootBone), IKTarget) <= FMath::Square(LimbReach);
 				}
 			}
-			if (W >= LimbIKSettings.PredictiveLockStanceValue && bInReach)
+			if (Stance >= LimbIKSettings.PredictiveLockStanceValue && bInReach)
 			{
 				Pin.bPinned = true;
 				Pin.LeashPlantDistance = -1.0f; // the leash measures the new hold's distance
@@ -4998,20 +5018,9 @@ void URogueCharacterMoverComponent::ResolveCornerPinPredicted(FClimbLimbPin& Pin
 			}
 			else
 			{
-				Pin.Weight = 0.0f;
-				return;
+				return false;
 			}
 		}
-	}
-
-	// A recovered corner follows the same foot pickup curve as a recovered wall.
-	if (!bIsArm && ForcedHang.IsWallRecovery())
-	{
-		Pin.Weight = ForcedHang.Feet[Limb].BlendWeight(W);
-	}
-	else
-	{
-		Pin.Weight = (WeightSpeed > 0.0f && Dt > 0.0f) ? FMath::FInterpTo(Pin.Weight, W, Dt, WeightSpeed) : W;
 	}
 
 #if ENABLE_DRAW_DEBUG
@@ -5021,6 +5030,7 @@ void URogueCharacterMoverComponent::ResolveCornerPinPredicted(FClimbLimbPin& Pin
 		DrawDebugSphere(GetWorld(), Pin.Location, 6.0f, 10, Pin.bPinned ? FColor::Green : FColor::Cyan, false, -1.0f, 0, 0.75f);
 	}
 #endif
+	return true;
 }
 
 UAnimSequence* URogueCharacterMoverComponent::GetDominantClimbClip(float& OutWeight)
@@ -5205,20 +5215,17 @@ void URogueCharacterMoverComponent::ResolveLimbPinPredictive(FClimbLimbPin& Pin,
 		return;
 	}
 
-	// Weight easing: the IK follow rate (GetLimbIKFollowSpeed - LimbIKFollowSpeed, or after a blendspace clip switch a rate that
-	// covers ~95% of the pose's crossfade: FInterpTo's 3 time constants). RELEASE normally drops the weight at once - an authored
-	// stance ramp has already brought it to ~0 by then - but right after a switch the NEW clip's curve can drop a limb held
-	// at full weight, so it eases out instead (its Location stays frozen meanwhile - dragged by the reach leash only if the body
-	// would leave it out of reach - so it fades from where it was aimed).
+	// A new clip can start in swing. Apply the same crossfade to zero as to a
+	// nonzero sample, leaving the target on the old hold while the weight fades.
 	const float WeightDt = LastPreSimDeltaSeconds;
-	const bool bInClipSwitchBlend = IsInClimbClipSwitchBlend();
 	const float WeightSpeed = GetLimbIKFollowSpeed();
-	auto Release = [&Pin, bInClipSwitchBlend, WeightDt, WeightSpeed]()
+	const bool bFollowStanceCurve = !bIdle && DominantClip && !IsHangControllingMove();
+	auto Release = [&]()
 	{
 		Pin.bPinned = false;
 		Pin.bApproaching = false;
 		Pin.bClipSwitchRegripped = false; // the limb left its plant (swing): its next plant gets a fresh clip-switch re-grip
-		Pin.Weight = (bInClipSwitchBlend && WeightDt > 0.0f) ? FMath::FInterpTo(Pin.Weight, 0.0f, WeightDt, WeightSpeed) : 0.0f;
+		Pin.Weight = bFollowStanceCurve ? StanceWeight(Limb, 0.f) : 0.f;
 	};
 
 	// The baked contacts for this limb on the dominant (destination) clip. No data (clip unbaked / limb not authored) ->
@@ -5243,10 +5250,8 @@ void URogueCharacterMoverComponent::ResolveLimbPinPredictive(FClimbLimbPin& Pin,
 	// the clip actually is (0 at its frame 0), so the foot rides the crossfade and only engages as the clip advances into a
 	// plant. This is "transition-to decides": the regime is chosen by code (bIdle / mode), the weight by the destination clip's
 	// own curve. An absent stance curve evaluates to 0 -> W 0 -> dormant below (the per-limb opt-in still holds).
-	const float W = DominantClip->EvaluateCurveData(StanceCurveName, PhaseTime);
-
-	const bool bInStance = W > FootIKSettings.FootPlantIdleInputDeadzone;
-	if (!bInStance)
+	const float W = FMath::Clamp(EvaluateClipCurve(*DominantClip, StanceCurveName, PhaseTime), 0.f, 1.f);
+	if (W <= (bFollowStanceCurve ? KINDA_SMALL_NUMBER : FootIKSettings.FootPlantIdleInputDeadzone))
 	{
 		// Swing / not yet planted per the destination clip: release and let the clip play.
 		Release();
@@ -5304,12 +5309,15 @@ void URogueCharacterMoverComponent::ResolveLimbPinPredictive(FClimbLimbPin& Pin,
 		}
 	}
 
-	// Weight comes from the authored stance curve (the blend profile), but SMOOTHED toward it: a discontinuity in W (the clip
-	// playhead jumping on an idle<->move transition, or a held approach resuming) then eases the foot in instead of snapping.
-	// Authored ramps are followed closely at a high speed; only jumps are capped. Lock/release above use the RAW W.
+	// The braced clip authors both ramps. Filtering its weight again leaves residual
+	// IK that snaps off on the first swing frame. Target follow is independent.
 	if (!bHand && ForcedHang.IsWallRecovery())
 	{
 		Pin.Weight = ForcedHang.Feet[Limb].BlendWeight(W);
+	}
+	else if (bFollowStanceCurve)
+	{
+		Pin.Weight = StanceWeight(Limb, W);
 	}
 	else
 	{
@@ -5695,7 +5703,7 @@ void URogueCharacterMoverComponent::RegripLockedLimbsOnClipSwitch(const UAnimSeq
 		const FName StanceCurveName = GetLimbStanceCurveName(Limb);
 		const FRogueClimbLimbContact* Contact = GetLimbContact(Clip, StanceCurveName);
 		const FRogueClimbLimbPlant* Plant = Contact ? Contact->FindNearestPlant(PhaseTime, ClipLength) : nullptr;
-		if (!Plant || Clip->EvaluateCurveData(StanceCurveName, PhaseTime) <= FootIKSettings.FootPlantIdleInputDeadzone)
+		if (!Plant || EvaluateClipCurve(*Clip, StanceCurveName, PhaseTime) <= FootIKSettings.FootPlantIdleInputDeadzone)
 		{
 			continue;
 		}
@@ -5738,13 +5746,26 @@ FVector URogueCharacterMoverComponent::CapToLimbReach(const USkeletalMeshCompone
 		return Target;
 	}
 	const FName RootBone = GetLimbRootBoneName(Limb);
-	const float Reach = GetLimbReachLength(Mesh, Limb);
+	float Reach = GetLimbReachLength(Mesh, Limb);
 	if (Reach <= KINDA_SMALL_NUMBER || Mesh->GetBoneIndex(RootBone) == INDEX_NONE)
 	{
 		return Target;
 	}
 
-	const FVector Root = Mesh->GetBoneLocation(RootBone);
+	FVector Root = Mesh->GetBoneLocation(RootBone);
+	// The rig subtracts the palm offset before solving the wrist. Apply the same
+	// offset here so a downward reach can't use the socket as extra forearm length.
+	const bool bHand = Limb == RogueClimbLimb::LeftHand || Limb == RogueClimbLimb::RightHand;
+	if (bHand && LastDominantClimbClip.IsValid() && !IsHangControllingMove()
+		&& LimbUpperLengthCache[Limb] > 0.f && LimbLowerLengthCache[Limb] > 0.f)
+	{
+		const int32 Wrist = Mesh->GetBoneIndex(LimbContactBoneCache[Limb]);
+		if (Wrist != INDEX_NONE)
+		{
+			Root += Mesh->GetBoneTransform(Wrist).TransformVector(LimbContactOffsetCache[Limb]);
+			Reach = (LimbUpperLengthCache[Limb] + LimbLowerLengthCache[Limb]) * static_cast<float>(Mesh->GetComponentScale().X);
+		}
+	}
 	const FVector ToTarget = Target - Root;
 	const float Distance = static_cast<float>(ToTarget.Size());
 	const float Soft = GetLimbReachRatioForMidAngle(Mesh, Limb, ReachSettings.LimbReachSoftStartMidAngle) * Reach;
@@ -7158,6 +7179,8 @@ bool URogueCharacterMoverComponent::BeginCornerTurn(bool bRight)
 
 	// The pins: predicted from the clip's baked holds where it has them (mapped from the clip's own corner onto the real one).
 	SetupCornerTurnContactFrame(Corner);
+	// A new turn can start in swing on a limb the braced climb had fully planted.
+	BeginStanceBlend(Profile().LimbIK.LimbIKFollowSpeed);
 
 	// On a moving skin, the skin points the turn's spots ride (RogueCharacterMoverComponent_TraversalRide.cpp).
 	AnchorCornerTurn();

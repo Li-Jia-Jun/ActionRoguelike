@@ -182,10 +182,10 @@ real hold   = C + L·v + A_face·u, line-traced into that face along its normal;
 - **Curved faces:** the rebuilt spot lies on the face's tangent plane at the crease. The trace lands it on the surface, which is about `u²/2R` behind.
 - **Once per plant:** on a still corner both corners are fixed for the turn, so each hold is mapped and traced once, then cached. On a moving skin the corner rides it, and a hold not locked yet is mapped again every tick ([Climbing a moving giant: Corner turn](climb-moving-giant.md#corner-turn)).
 - **Returning from [forced hang](swing-body-physics.md#corner-commitment).** The turn can pause for the entire ride. Before resuming at the middle rest, trace both foot plants on the current faces and replace their cached world positions and normals. Each foot regains IK weight along the same recovery curve as a braced wall catch.
-- **The rest works like the climb walk** (`ResolveCornerPinPredicted`):
-  - the weight is the corner clip's own stance curve at the playhead;
+- **Both strikes share the same IK timing.** When the turn starts, each limb blends from its previous weight to the live stance curve over one `LimbIKFollowSpeed` interval (about 67 ms by default). This handles a planted limb entering a clip that starts in swing.
+  - From then on, the clip’s stance curve at the playhead gives the IK weight directly, through a middle hold or a reversal. The lock threshold only decides when to fix the target in place.
   - each limb aims at the plant nearest the playhead (no wrap, so scrubbing back resolves to the earlier one). At the corner rest, where every limb is planted, it's the last plant made by then: the nearest in time could be the next strike's (`FindCornerTurnPlant`);
-  - it approaches the hold and locks at `PredictiveLockStanceValue` if the hold is within reach, then releases when the stance ends;
+  - `ResolveCornerPinPredicted` locks a reachable hold at `PredictiveLockStanceValue` and releases it when the curve reaches zero.
   - the target is followed in world space; it doesn't ride with the body.
 - **Holds the climb hands over** stay where they are until their stance lets go.
 - **The corner rest is the turn's idle:** held there, the limbs re-grip to their rest holds one support at a time, and a limb the leash drags joins the re-grip queue ([Stopping well](idle-retreat.md), layer 5).

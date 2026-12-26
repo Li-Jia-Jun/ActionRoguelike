@@ -30,7 +30,7 @@ rig (anim):           input pose → weight shift → Climb Surface Warp → Cli
 - **Its shape while climbing** (`MakeClimbMapShape`): the base grid (`ClimbSurfaceMapHalfWidth`, `Bottom` / `Top`) set the spacing, and each tick whole cells are added or dropped round it from the stick and the limbs' holds. The map is built round the body every tick, so it only needs the next strike's holds, not a whole stride ahead:
   - **toward the stick:** `ClimbSurfaceMapMoveLead` (70 cm) past the holds it heads for (times the push's part on that axis): the hands' going up, the feet's going down, the outermost limb's sideways. Where no limb holds yet, the idle clip's hand and feet rows stand in;
   - **each side otherwise:** the corner arming, the hand window or the planted limbs, plus a cell;
-  - **rows off the hand and feet rows** only in the body band: the body's column to the lead sideways, ± the strip's half width and a cell.
+  - **between the hand and foot rows and beyond them**, traces cover the body’s path plus the frame strip and one cell on either side. During braced movement with surface warp enabled, the band also covers the hand window (`ClimbHandWindowHalfWidth`) on both sides of the body. This keeps a swinging wrist from snapping between untraced cells above the hand row.
   - The corner and mantle probes trace on their own (the corner's ball only starts from the map's seed): the map doesn't reach out for them.
 - **Per cell:**
   - `bValid`, plus the world `Point` and `Normal` of the surface;

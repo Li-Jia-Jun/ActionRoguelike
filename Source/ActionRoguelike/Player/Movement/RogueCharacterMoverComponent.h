@@ -77,9 +77,8 @@ struct FClimbLimbPin
 {
 	GENERATED_BODY()
 
-	// Control Rig: IK blend weight 0..1 - the authored stance alpha while pinned, 0 while swinging/unpinned. This is the
-	// single on/off AND strength signal: Weight > 0 == this limb is pinned. The stance curve's own edge ramps ease it
-	// in/out, so no extra C++ smoothing is needed.
+	// Visual IK weight. A braced stride uses the authored stance curve, with a short
+	// crossfade when the clip changes. The logical world lock is tracked separately.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
 	float Weight = 0.0f;
 
@@ -1011,25 +1010,23 @@ protected:
 	FClimbHandGrip ProbeContactToward(const FVector& FromLoc, const FVector& Normal, const FVector& PlanePoint,
 		float Radius, float Reach, float Backoff) const;
 
-	// Per-limb stance pins (run each pre-sim tick AFTER the foot probes). Sustained climb: PREDICTIVE - each limb aims at its
-	// baked landing on the destination clip (the dominant blendspace clip while moving, ClimbIdleClip while idle) and the idle
-	// retreat sequencer settles the gripping limbs to the idle pose. Corner turn: REACTIVE - each limb probes both faces from
-	// its live bone (ResolveLimbPin), since the corner clips carry no baked contacts. Populates the four FClimbLimbPin members.
+	// Resolve world contacts after the foot probes, then publish the IK targets and weights.
 	void RefreshLimbPins();
 
-	// Corner-turn (reactive) pin resolution for one limb this tick. The limb's authored stance curve on the corner clip gates
-	// pin/release (absent curve = dormant); in stance it acquires at the probed surface hit (bSurfaceFound + SurfaceLocation/
-	// Normal) and holds it world-locked until the stance ends (the reach leash, run just before, keeps it in reach). An arm
-	// over a void edge-searches back toward its last grip (VoidTarget = the clip's intended grip); a leg over a void stays
-	// unpinned. Weight = the stance curve while pinned.
-	void ResolveLimbPin(FClimbLimbPin& Pin, FName StanceCurveName, bool bSurfaceFound, const FVector& SurfaceLocation,
-		const FVector& SurfaceNormal, const FVector& VoidTarget, const FVector& WallNormal, bool bIsArm) const;
+	// Crossfade only the handoff between clips. A live curve owns the weight after that.
+	void BeginStanceBlend(float Rate);
+	void AdvanceStanceBlend();
+	float StanceWeight(int32 Limb, float CurveValue) const;
+
+	// Fallback for a corner limb without baked contacts. Preview a hit during the ramp,
+	// then world-lock it at LimbStanceThreshold. Returns whether there is a target.
+	bool ResolveCornerPinReactive(FClimbLimbPin& Pin, float Stance, const FClimbHandGrip& Grip, bool bIsArm) const;
 
 	// PREDICTIVE limb resolution (the sustained climb). It aims the limb at its BAKED landing for the current stance
 	// (URogueClimbContactMetaData on DominantClip), resolved against the live mesh root (MeshXform) and traced onto the real
 	// surface - re-resolved each frame through the approach (so the body's forward travel is folded in, no fall-short) then
 	// WORLD-LOCKED at full contact (W >= PredictiveLockStanceValue). The plant (big/small strike) is picked by the live
-	// ClimbPhase curve; W is the destination clip's own stance curve at that phase. Weight = W, smoothed.
+	// ClimbPhase curve. During a stride the clip's own stance curve controls both fades.
 	void ResolveLimbPinPredictive(FClimbLimbPin& Pin, int32 Limb, FName StanceCurveName, const UAnimSequence* DominantClip,
 		const FTransform& MeshXform, const FVector& WallNormal, const FVector& PlanePoint,
 		float ProbeRadius, float ProbeReach, float ProbeBackoff, bool bIdle) const;
@@ -1352,8 +1349,7 @@ protected:
 	// Inside the blendspace clip-switch window (GetClimbClipSwitchBlendTime after the last switch)?
 	bool IsInClimbClipSwitchBlend() const;
 
-	// The IK follow rate this tick (target AND weight): LimbIKFollowSpeed, or inside a clip-switch window a rate covering ~95%
-	// of the pose's crossfade.
+	// Follow rate for targets and non-stride weights. Braced strides use the authored weight directly.
 	float GetLimbIKFollowSpeed() const;
 
 	// True when the strike in progress on the dominant climb clip is past its commit marker: the most recent strike marker at
@@ -1449,11 +1445,9 @@ protected:
 	// nearest the playhead (the clip doesn't loop; scrubbing back resolves to the earlier one).
 	const FRogueClimbLimbPlant* FindCornerTurnPlant(const FRogueClimbLimbContact& Contact, double Playhead) const;
 
-	// Corner-turn pin for a limb the clip has baked holds for: weight = the corner clip's own stance curve at the playhead; the
-	// plant it holds there (FindCornerTurnPlant); its predicted hold approached, then world-locked at PredictiveLockStanceValue if in
-	// reach, released when the stance ends. A hold the climb handed over stays until its stance lets go. Over a void: a hand
-	// searches back toward its last grip, a foot hangs.
-	void ResolveCornerPinPredicted(FClimbLimbPin& Pin, int32 Limb, FName StanceCurveName, const FRogueClimbLimbContact& Contact,
+	// Resolve a baked corner target, locking at PredictiveLockStanceValue when in reach.
+	// Returns false when this limb has no usable hold.
+	bool ResolveCornerPinPredicted(FClimbLimbPin& Pin, int32 Limb, float Stance, const FRogueClimbLimbContact& Contact,
 		bool bIsArm);
 
 	// The corner clip assigned for this corner type + side (null if none).
@@ -1785,6 +1779,11 @@ protected:
 	// sustained climb, so idle<->move edges don't count) and the sim time of the last switch (opens the GetClimbClipSwitchBlendTime window).
 	TWeakObjectPtr<const UAnimSequence> LastDominantClimbClip;
 	double ClimbClipSwitchMs = -1.0e9;
+
+	// Crossfade from the previous pose's IK weights to the incoming clip's live curves.
+	float ClimbStanceFrom[RogueClimbLimb::Count] = {};
+	float ClimbStanceBlend = 1.f;
+	float ClimbStanceBlendRate = 0.f;
 
 	// Sim time (ms) of the current pre-sim tick, set at the top of HandlePreSimulationTick; feeds the per-foot hang-flip
 	// debounce (FootHangCooldownSeconds).

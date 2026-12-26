@@ -127,7 +127,7 @@ struct ACTIONROGUELIKE_API FClimbLimbIKSettings
 {
 	GENERATED_BODY()
 
-	// Stance-curve value above which a limb counts as "holding" (fires the commit that establishes the world pin).
+	// World-lock threshold for a reactive corner grip. The IK weight follows the whole stance curve.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Limb IK", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float LimbStanceThreshold = 0.5f;
 
@@ -142,13 +142,13 @@ struct ACTIONROGUELIKE_API FClimbLimbIKSettings
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Limb IK", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float LimbPinSurfaceOffset = 2.0f;
 
-	// IK FOLLOW - how fast the limb IK reaches what the climb asks for: ONE rate for both the IK target (where) and the IK
-	// weight (how much - it chases the destination clip's stance curve). Exponential: each tick closes FollowSpeed x dt of the
-	// remaining gap - ~63% after 1/speed s, ~95% after 3/speed s (15 -> 0.2 s). 0 = no smoothing (raw target and curve).
+	// Follow rate for IK targets and idle and dead-hang weights. Exponential, ~95% after 3/speed seconds.
+	// Starting a braced move or corner turn blends into the stance curves over 1/speed seconds. Both use the curves
+	// directly. Zero disables follow smoothing and the blend from idle.
 	// The target is followed in the body's frame while APPROACHING a plant (it rides with the body, so the body's travel adds
 	// no lag) and in world while HELD (a held pin doesn't move, so a settled plant gets none): only real jumps are eased - an
 	// acquire, a relocation, a direction change. A limb that was invisible last tick (weight 0) starts AT its target, never from
-	// a stale point. Inside a blendspace clip-switch window both use that window's rate instead (bClipSwitchBlend). Lock and
+	// a stale point. Direction changes use the blendspace window instead (bClipSwitchBlend). Lock and
 	// release use the RAW stance value, so pin timing is unaffected. A re-grip arc replaces the target follow while in flight.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Limb IK", meta = (ClampMin = "0.0"))
 	float LimbIKFollowSpeed = 15.0f;
