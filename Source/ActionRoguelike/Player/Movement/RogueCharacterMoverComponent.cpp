@@ -45,6 +45,12 @@
 #include "CollisionShape.h"
 #include "CollisionQueryParams.h"
 #include "DrawDebugHelpers.h"
+#if ENABLE_DRAW_DEBUG
+#include "Debug/DebugDrawService.h"
+#include "Engine/Canvas.h"
+#include "Engine/Engine.h"
+#include "GameFramework/PlayerController.h"
+#endif
 #include "Engine/World.h"
 #include "Engine/Level.h"
 #include "Engine/LevelScriptActor.h"
@@ -198,6 +204,18 @@ void URogueCharacterMoverComponent::InitializeComponent()
 	Transitions.Insert(NewObject<URogueForcedHangTransition>(this), 5);
 
 	Super::InitializeComponent();
+}
+
+void URogueCharacterMoverComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+#if ENABLE_DRAW_DEBUG
+	if (MantleLabelHandle.IsValid())
+	{
+		UDebugDrawService::Unregister(MantleLabelHandle);
+		MantleLabelHandle.Reset();
+	}
+#endif
+	Super::EndPlay(EndPlayReason);
 }
 
 void URogueCharacterMoverComponent::BeginPlay()
@@ -7490,6 +7508,30 @@ void URogueCharacterMoverComponent::FinishCornerTurn(bool bOntoNewFace)
 	HandCornerTurnRideToClimb(bOntoNewFace);
 }
 
+#if ENABLE_DRAW_DEBUG
+void URogueCharacterMoverComponent::DrawMantleLabel(UCanvas* Canvas, APlayerController* Controller) const
+{
+	if (MantleLabelFrame != GFrameCounter || !Controller || Controller->GetWorld() != GetWorld())
+	{
+		return;
+	}
+	const FVector Pixel = Canvas->Project(MantleLabelPosition);
+	if (Pixel.Z > 0.0 && Pixel.X >= 0 && Pixel.X <= Canvas->ClipX && Pixel.Y >= 0 && Pixel.Y <= Canvas->ClipY)
+	{
+		UFont* Font = GEngine->GetSmallFont();
+		const double Width = Canvas->K2_TextSize(Font, MantleLabelText).X;
+		const double X = Pixel.X + 28.0 + Width < Canvas->ClipX ? Pixel.X + 28.0 : FMath::Max(0.0, Pixel.X - Width - 28.0);
+		Canvas->K2_DrawText(Font, MantleLabelText, FVector2D(X, FMath::Max(0.0, Pixel.Y - 22.0)),
+			FVector2D::UnitVector, MantleLabelColor, 0.f, FLinearColor::Black, FVector2D::UnitVector, false, false, true);
+	}
+}
+#endif
+
+static bool IsMantleLipHeightInRange(float Height, const FClimbMantleUpSettings& Settings)
+{
+	return FMath::IsWithinInclusive(Height, Settings.MantleMinLedgeHeightFromFeet, Settings.MantleMaxLedgeHeightFromFeet);
+}
+
 ERogueMantleLip URogueCharacterMoverComponent::FindMantleLip(const FVector& Feet, const FVector& WallUp, const FVector& WallNormal, float Reach,
 	int32 RefineSteps, bool bDraw, float& OutLipRise, FVector& OutLipPoint, bool& bOutRoundedTop, FHitResult* OutFaceHit) const
 {
@@ -7529,7 +7571,9 @@ ERogueMantleLip URogueCharacterMoverComponent::FindMantleLip(const FVector& Feet
 			*OutFaceHit = Hit;
 		}
 #if ENABLE_DRAW_DEBUG
-		if (bDraw)
+		// The extra probe below Min and any refinements there help locate the lip,
+		// but only the visible band should look eligible for a mantle.
+		if (bDraw && IsMantleLipHeightInRange(H, MantleUpSettings))
 		{
 			// Teal = still the face, green = a walkable slope (past a rounded lip), gray = nothing (past a sharp lip).
 			const FColor C = (Kind == ProbeFace) ? FColor(0, 190, 160) : ((Kind == ProbeWalkable) ? FColor::Green : FColor(140, 140, 140));
@@ -7656,7 +7700,7 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 	const ERogueMantleLip Lip = FindMantleLip(Feet, WallUp, WallNormal, CapR + MantleUpSettings.MantleForwardReach,
 		/*RefineSteps*/ 2, bDebug, LipRise, LipPoint, bRoundedTop, &MantleLipHit);
 	const bool bLipFound = (Lip == ERogueMantleLip::Found);
-	const bool bHeightOk = bLipFound && (LipRise >= MantleUpSettings.MantleMinLedgeHeightFromFeet) && (LipRise <= MantleUpSettings.MantleMaxLedgeHeightFromFeet);
+	const bool bHeightOk = bLipFound && IsMantleLipHeightInRange(LipRise, MantleUpSettings);
 
 	// (b) The LANDING: MantleForwardReach inland of the lip, a world-down trace for the walkable top. It starts high enough to
 	// clear a top rising inland as steeply as is still walkable (MantleForwardReach x tan(max walkable slope), + 10 cm) and
@@ -7733,7 +7777,7 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 	bMantleLedgeAvailable = bHeightOk && bWalkable && bFits && !bShallowTop;
 
 	// The verdict, once a lip is in reach (most of a climb has none: quiet). The capsule's green/red alone can't say WHICH
-	// check failed - every one is listed here: a label over the capsule (debug drawing) and a log line once it holds.
+	// check failed. Show the reason by the lip and log the full details once the verdict holds.
 	enum : uint16 { MV_NoLanding = 1 << 0, MV_StartsInside = 1 << 1, MV_NoRest = 1 << 2, MV_RestSteep = 1 << 3, MV_TooLow = 1 << 4, MV_TooHigh = 1 << 5, MV_Ready = 1 << 6,
 		MV_RimRest = 1 << 7, MV_ShallowTop = 1 << 8 };
 	uint16 Verdict = 0;
@@ -7753,7 +7797,7 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 		{
 			const bool bLow = LipRise < MantleUpSettings.MantleMinLedgeHeightFromFeet;
 			Verdict |= bLow ? MV_TooLow : MV_TooHigh;
-			Add(FString::Printf(TEXT("%s lip %.0f cm (%.0f-%.0f)"), LipKind, LipRise, MantleUpSettings.MantleMinLedgeHeightFromFeet, MantleUpSettings.MantleMaxLedgeHeightFromFeet),
+			Add(bLow ? TEXT("too low") : TEXT("too high"),
 				FString::Printf(TEXT("the %s lip is %.0f cm up the wall from the feet, %s (%.0f-%.0f)"), LipKind, LipRise,
 					bLow ? TEXT("too low") : TEXT("too high"), MantleUpSettings.MantleMinLedgeHeightFromFeet, MantleUpSettings.MantleMaxLedgeHeightFromFeet));
 		}
@@ -7783,7 +7827,7 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 			if (bRestOnRim)
 			{
 				Verdict |= MV_RimRest;
-				Add(TEXT("rests on a rim, ground under walkable"),
+				Add(TEXT("rim support"),
 					FString::Printf(TEXT("the capsule rests on a %.0f deg contact %.0f cm off its axis (radius %.0f), but the ground under its centre is walkable (%.0f deg, %.0f cm down) - accepted, as walking would"),
 						SlopeDeg(SweepHit.ImpactNormal), ContactOffset, FitRadius, SlopeDeg(GroundHit.ImpactNormal), FVector::DotProduct(RestFeet - GroundHit.ImpactPoint, Up)));
 			}
@@ -7797,14 +7841,14 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 			if (bShallowTop && bHeightOk && bFits)
 			{
 				Verdict |= MV_ShallowTop;
-				Add(FString::Printf(TEXT("shallow top: bend %.0f deg - climbing over, the get-up takes it"), TopBendDeg),
+				Add(FString::Printf(TEXT("shallow top (%.0f deg), use get-up"), TopBendDeg),
 					FString::Printf(TEXT("the top meets the face at %.0f deg (under MantleGetUpMaxBendDegrees, %.0f): no mantle - the climb crawls over the crest, lies on the top and the held stick gets up"),
 						TopBendDeg, MantleUpSettings.MantleGetUpMaxBendDegrees));
 			}
 			if (bMantleLedgeAvailable)
 			{
 				Verdict |= MV_Ready;
-				Add(FString::Printf(TEXT("ready: %s lip %.0f cm"), LipKind, LipRise),
+				Add(TEXT("ready"),
 					FString::Printf(TEXT("%s lip %.0f cm up the wall (%.0f-%.0f), the top %+.0f cm from the lip, rests on a %.0f deg contact %.0f cm off its axis"),
 						LipKind, LipRise, MantleUpSettings.MantleMinLedgeHeightFromFeet, MantleUpSettings.MantleMaxLedgeHeightFromFeet, FVector::DotProduct(RestFeet - LipPoint, Up),
 						SlopeDeg(SweepHit.ImpactNormal), ContactOffset));
@@ -7848,30 +7892,37 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 #if ENABLE_DRAW_DEBUG
 	if (bDebug)
 	{
+		// DrawDebugString depends on a HUD, which is optional in the climbing test maps.
+		if (!MantleLabelHandle.IsValid())
+		{
+			MantleLabelHandle = UDebugDrawService::Register(TEXT("Game"),
+				FDebugDrawDelegate::CreateUObject(this, &URogueCharacterMoverComponent::DrawMantleLabel));
+		}
+		MantleLabelFrame = GFrameCounter;
+		const float MinHeight = MantleUpSettings.MantleMinLedgeHeightFromFeet;
+		const float MaxHeight = MantleUpSettings.MantleMaxLedgeHeightFromFeet;
 		if (!bLipFound)
 		{
-			// The march's verdict at its top: the face goes on past the band, or no face in it at all.
-			const FVector At = Feet + WallUp * MantleUpSettings.MantleMaxLedgeHeightFromFeet + WallNormal * 15.0f;
-			DrawDebugString(World, At, (Lip == ERogueMantleLip::FaceGoesOn)
-				? FString::Printf(TEXT("face goes on past %.0f"), MantleUpSettings.MantleMaxLedgeHeightFromFeet)
-				: FString::Printf(TEXT("past the lip (no face from %.0f up)"), MantleUpSettings.MantleMinLedgeHeightFromFeet - FMath::Max(MantleUpSettings.MantleLipMarchStep, 2.0f)),
-				nullptr, FColor(160, 160, 160), 0.0f);
+			MantleLabelPosition = Feet + WallUp * MaxHeight;
+			MantleLabelText = Lip == ERogueMantleLip::FaceGoesOn
+				? FString::Printf(TEXT("Face continues above %.0f cm"), MaxHeight)
+				: FString::Printf(TEXT("No face in %.0f-%.0f cm range"), MinHeight, MaxHeight);
+			MantleLabelColor = FColor::White;
 		}
 		else
 		{
+			MantleLabelPosition = LipPoint;
+			MantleLabelText = FString::Printf(TEXT("Lip %.1f cm  [%s-%s]  %s"), LipRise,
+				*FString::SanitizeFloat(MinHeight, 0), *FString::SanitizeFloat(MaxHeight, 0), *Label);
+			MantleLabelColor = bMantleLedgeAvailable ? FColor(90, 255, 145) : FColor(255, 100, 90);
 			DrawDebugSphere(World, LipPoint, 6.0f, 8, FColor::Yellow, false, -1.0f, 0, 1.5f);
 			DrawDebugLine(World, DownStart, bLandingHit ? DownHit.ImpactPoint : DownEnd, bWalkable ? FColor::Green : FColor::Orange, false, -1.0f, 0, 1.0f);
-			if (!bWalkable)
-			{
-				DrawDebugString(World, LipPoint + Up * 20.0f, Label, nullptr, FColor::Red, 0.0f);
-			}
 		}
 		if (bWalkable)
 		{
 			DrawDebugPoint(World, DownHit.ImpactPoint, 20.0f, FColor::Cyan, false, -1.0f);
 			const FColor FitColor = (bFits && bHeightOk) ? FColor::Green : FColor::Red;
 			DrawDebugCapsule(World, RestCenter, CapHH, CapR, FQuat::Identity, FitColor, false, -1.0f, 0, 1.0f);
-			DrawDebugString(World, RestCenter + Up * (CapHH + 15.0f), Label, nullptr, bMantleLedgeAvailable ? FColor::Green : FColor::Red, 0.0f);
 			if (bSweepHit && SweepHit.bStartPenetrating)
 			{
 				// Where the fit sweep started (inside something): magenta, with the push-out direction.

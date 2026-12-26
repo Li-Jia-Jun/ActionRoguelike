@@ -94,7 +94,8 @@ mantle if   MantleMinLedgeHeightFromFeet ≤ lip rise ≤ MantleMaxLedgeHeightFr
 - **Shared walkable threshold.** `MantleMaxWalkableSlopeDegrees` (40°) controls the lip search, the landing trace, the capsule's resting contact and the slope where the climber stops [lying on the ground](get-up.md).
   - A stricter value moves a rounded top's lip higher, since the slope must flatten more before a probe reads walkable.
   - It also makes the climb hold on to flatter slopes.
-- **Readout:** with `game.climbing.DebugMantle` on, a label over the rest capsule names every check that failed. The log line `[MantleProbe] ledge ready: …` / `lip in reach, can't mantle: …` gives the same reasons in full, logged once a verdict has held 0.15 s, so a reading on a threshold doesn't log every tick.
+- **Height display.** With `game.climbing.DebugMantle` enabled, the visible probes span the configured minimum and maximum. The search still samples one step below the minimum so it can find a lip right at the boundary. That extra probe and any refinements below the minimum stay hidden.
+- **Reading the result.** The label beside the yellow lip marker shows the estimated rise, the allowed range and the probe verdict. Green means the ledge is ready. Red lists the failed checks. For example, `Lip 121.2 cm  [130-180]  too low` means the landing can be clear while the lip is below the minimum. Search the log for `[MantleProbe]` to see full details once a verdict holds for 0.15 s.
 
 ### Precise lip at commit (`ComputePreciseMantleEdge`)
 - The same lip march on `MantleLipLateralSamples` (3) columns across `±MantleLipScanHalfWidth`. Each column is refined with `MantleLipScanIterations` (6) bisections (error `step / 2ⁿ`), and the lips are averaged; a column with no lip is dropped. Run once, at commit.
@@ -120,7 +121,7 @@ On 30–40° walls leaning away, world-up assumptions break: the probes started 
 ### [Climb profile](README.md#tuning-a-character) → Traversal → Mantle Up
 | Setting | Default | What it does |
 |---|---|---|
-| `MantleMinLedgeHeightFromFeet` / `MantleMaxLedgeHeightFromFeet` | 170 / 220 cm | The band for the lip's rise along the wall. Min rejects a lip already passed; Max one still out of reach. Also the march's range |
+| `MantleMinLedgeHeightFromFeet` / `MantleMaxLedgeHeightFromFeet` | 170 / 220 cm | Inclusive range of lip heights measured up the wall from the feet. The visible probes cover this range. The search starts one step below it. |
 | `MantleLipMarchStep` | 10 cm | The march's step. Smaller finds a thin lip more surely; the bisections set the precision either way |
 | `MantleForwardReach` | 55 cm | How far inland of the lip the landing is searched. The probes reach this plus the walking capsule radius |
 | `MantleDownReach` | 100 cm | How far below the lip the landing may be |

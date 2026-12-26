@@ -3,6 +3,7 @@
 #pragma once
 
 #include "DefaultMovementSet/CharacterMoverComponent.h"
+#include "DrawDebugHelpers.h"
 #include "GameplayTagContainer.h"
 #include "ActionSystem/GameplayEvent/FRogueGameplayEventData.h"
 #include "RogueLimbSwivelSolver.h"
@@ -15,6 +16,7 @@
 
 class UAnimMontage;
 class UAnimSequence;
+class UCanvas;
 class UMotionWarpingComponent;
 class URogueClimbSurfaceComponent;
 class USkeletalMeshComponent;
@@ -427,6 +429,7 @@ public:
 	virtual void InitializeComponent() override;
 
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	
 	// THE CLIMB GATE (refreshed each pre-sim tick by RefreshClimbSurface; the surface map decides - the hands first):
 	//  - off the wall: a grab is available here - the hand row has >= ClimbHandRowMinCells holds, the frame the full map gives
@@ -1938,6 +1941,15 @@ protected:
 	// including its component and triangle, before applying any animation offsets to the targets.
 	FHitResult MantleLipHit;
 	bool bMantleLedgeAvailable = false;
+#if ENABLE_DRAW_DEBUG
+	// The climb test maps can run without a HUD. Project the current probe's label on the debug canvas.
+	FDelegateHandle MantleLabelHandle;
+	FVector MantleLabelPosition = FVector::ZeroVector;
+	FString MantleLabelText;
+	FColor MantleLabelColor = FColor::White;
+	uint64 MantleLabelFrame = 0;
+	void DrawMantleLabel(UCanvas* Canvas, APlayerController* Controller) const;
+#endif
 	// Why the lip in reach can or can't be mantled (RefreshMantleProbe's readout): the verdict last logged, and the one
 	// waiting to hold for a moment before it is (a reading hovering on a threshold would log every tick).
 	uint16 MantleProbeLastVerdict = 0;
