@@ -10,7 +10,8 @@ A climbable creature's skin moves under the climber, and so can a rigid piece of
 | `FRogueRideAnchor` (renamed from `FRogueSkinAnchor`, with `FRogueRideMotion`): skin and rigid-mover sources; the classification; the teleport guard | Built 2026-12-17, not tried in PIE |
 | Tick order (every ticking component of a mover's actor) and the capsule ignoring the ridden piece | Built, not tried in PIE |
 | The climber's up in the mover's frame on a fast spin | Built, not tried in PIE |
-| The traversals' own clips (mantle up / down, the get-up) riding | To do, as on the giant |
+| [Mantle up and down](mantle.md#moving-ledges) | Both warp windows ride the lip. Tested in PIE on slow rigid movers. |
+| Get-up | Still in world space |
 
 ## The anchor
 
@@ -86,7 +87,7 @@ The tag is fixed: `Climb.RidesMover`, on the component or its actor.
 - **No `riding ...` label on a moving piece:** it was classified as static ground. Check the tag (`Climb.RidesMover`, in the component's Component Tags or the actor's Tags), the component's Mobility (Movable) and Simulate Physics (off).
 
 ## Limits
-- **Not the traversals' own clips:** a mantle and a get-up move in the world during their clips, on a mover as on the giant (the corner turn rides).
+- **Traversal limits.** The get-up still plays in world space. A mantle assumes the face, lip and destination move together and runs to completion without forced hang.
 - **A mover turned by a Level Sequence, or by another actor's Tick,** is ridden a frame late (Tick order, above).
 - **Simulated physics bodies aren't ridden.**
 - **Fast spins drag holds on other pieces:** a hand on a static wall while the body rides a blade is dragged at the blade's speed until its step (at rest) or the clip's next swing (moving).

@@ -17,7 +17,7 @@ A point of the skin is a triangle and barycentric weights on it, the same anchor
 | Turn in place on input, hands first (the "lizard turn") | Covered by `ActionRoguelike.Climb.CeilingAndTurn` |
 | A moving surface shakes both feet loose | [Forced hang](hang.md#forced-hang-on-a-moving-wall) uses both hand anchors and the [swing solver](swing-body-physics.md#moving-wall-entry). Tested on a rigid wall. Violent giant animation and inverted recovery remain to be tested or developed. |
 | Corner turn: its three spots ride the skin (the start, the crease, the new face), locked holds their own; the End search's direction from the turn's side; the corner rest is its idle (the re-grip queue) | Built 2026-12-16, not tried in PIE |
-| Mantle up / down | To do: their warp targets are kept in world space |
+| Mantle up / down | One lip anchor carries both warp targets. Tested on slow rigid movers. Skinned ledges still need a giant test. |
 
 ## Why the body didn't follow
 - **No base.** Every climb mode saves its result with no movement base (`nullptr /*no movement base*/` in `URogueClimbMode::CaptureFinalState`, and the same in the corner turn and both mantles). The capsule keeps its world position while the skin moves away.
@@ -40,12 +40,12 @@ A point of the skin is a triangle and barycentric weights on it, the same anchor
 - **Why not Mover's own movement base (`FRelativeBaseInfo`):**
   - it rides one bone rigidly, wrong where the skin blends bones (the reason the floor tiles ride the skin);
   - it turns the pawn by the yaw of the base only (`UBasedMovementUtils::UpdateSimpleBasedMovement`). A limb that pitches tilts the wall, and the climber has to tilt with it.
-- **The traversals** keep their targets in world space, so each rides by carrying its targets, each with the skin at its own spot. The corner turn does ([below](#corner-turn)). The mantles are next:
+- **The traversals** move their targets before the animation advances. The [corner turn](#corner-turn) follows three spots. Each [mantle](mantle.md#moving-ledges) follows a single lip contact throughout its two warp windows.
 
 | Mode | Rides | Picked when |
 |---|---|---|
-| Mantle up | the landing's hit; the lip target stored in its frame | `BeginMantle` |
-| Mantle down | the hang's hit on the face; the edge target stored in its frame | `BeginMantleDown` |
+| Mantle up | highest face hit below the lip, carrying the edge and landing | `BeginMantle` |
+| Mantle down | refined top face hit, carrying the edge, hang and wall normal | `BeginMantleDown` |
 
 ## The carry
 In `URogueCharacterMoverComponent::HandlePreSimulationTick`:
@@ -175,7 +175,7 @@ The corner turn kept its strikes and its corner in world space, so on a walking 
 - **The corner rest is the turn's idle** ([Stopping well](idle-retreat.md), layer 5). There the clip can't swing a limb, so once the rest is committed the limbs re-grip to their rest holds one support at a time, and a hold the skin drags joins the re-grip queue.
   - **Home** is the corner clip's rest plant mapped through the crease's frame, so it rides with the body while each hold rides its own skin: a stretch shows as the gap between them.
   - **While a strike plays** the clip owns the limbs, as in any move: the plan is dropped and the leash only drags.
-- **The code:** `RogueCharacterMoverComponent_TraversalRide.cpp`, where the mantles will go too.
+- **The code** for corner turns and mantles lives in `RogueCharacterMoverComponent_TraversalRide.cpp`.
 
 ## Cost (estimated)
 - **Per tick:** one surface line trace (the body's anchor, ~1 µs) and up to five three-corner skins (~50 ns each).
@@ -224,7 +224,7 @@ Not built; kept here until PIE shows these cases actually happen. A stretching s
 - **A fallback guard, if it still looks bad:** at the corner rest, if the live corner angle has dropped below about half the clip's, don't start strike 2.
 
 ## Limits
-- **Not the mantles or the get-up yet.** A mantle still heads for targets kept in world space, and the [get-up](get-up.md)'s root motion moves in the world: on a moving giant they lag. The anchors are dropped during it and taken again on the first climbing tick back, so the ride resumes a tick later.
+- **Mantles** follow the skin at the lip. A landing that deforms independently can move away from the target. The [get-up](get-up.md) still plays in world space.
 - **The corner frame rides one triangle,** the crease's. A crease the skin opens or closes turns the frame's face normals a little wrong; the trace onto the real face absorbs that for the holds.
 - **End is checked once,** when it's found (the capsule fit, the new face's hand purchase), not again as the skin moves.
 - **A carry the world blocks** (the giant walks you into a cliff) leaves the body behind; the standoff pulls it back.

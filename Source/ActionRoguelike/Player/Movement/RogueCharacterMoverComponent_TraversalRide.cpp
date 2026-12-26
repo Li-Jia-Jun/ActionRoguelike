@@ -8,7 +8,7 @@
 //                     CarryCornerTurnWithSkin: their motions applied to the turn's state, the limbs and the capsule
 //                     HandCornerTurnRideToClimb: the face it ends on handed to the climb
 //                     DrawCornerTurnRide: game.climbing.DebugClimbRide
-//   the mantles     - not yet: they still move to world-space targets (the ride drops for a mantle and starts again after it)
+//   the mantles     - one lip anchor carries the capsule and both Motion Warping targets through the montage
 
 #include "RogueCharacterMoverComponent.h"
 
@@ -16,6 +16,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "MoveLibrary/MovementUtils.h"
+#include "MotionWarpingComponent.h"
 #include "RogueRideAnchor.h"
 #include "AI/Giant/RogueClimbSurfaceComponent.h"
 #include "RogueClimbDebug.h"
@@ -49,6 +50,79 @@ namespace RogueTraversalRide
 		case RogueCornerRide::Crease: return TEXT("crease");
 		default:                      return bEndReady ? TEXT("end") : TEXT("new face");
 		}
+	}
+}
+
+// Commit the actual lip contact once the montage starts. The hand and foot pins fading out of a climb
+// follow this same anchor. A static lip leaves the targets in world space, even if the approach was moving.
+void URogueCharacterMoverComponent::AnchorMantleAtLip()
+{
+	ResetClimbSkinAnchors();
+	ClimbBodyAnchor.bStatic = !ClimbBodyAnchor.Ride.SetFromHit(MantleLipHit);
+	EnsureClimbTicksAfter(ClimbBodyAnchor.Ride);
+
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugRide))
+	{
+		UE_LOG(LogTemp, Log, TEXT("[ClimbRide] mantle lip: %s"),
+			ClimbBodyAnchor.bStatic ? TEXT("static") : *ClimbBodyAnchor.Ride.Describe());
+	}
+}
+
+// On the wall the capsule takes the whole turn. On the standing side carry its feet with the ledge
+// and inherit only yaw. Feeding pitch and roll back into the upright blend every tick can leave
+// Walking correcting the tilt and looking for a floor while the capsule is still climb-sized.
+FRogueRideMotion URogueCharacterMoverComponent::GetMantleCapsuleMotion(const FRogueRideMotion& Motion, bool bDown) const
+{
+	const bool bStanding = bDown ? !ShouldMantleDownBlendTilt() : ShouldMantleBlendUpright();
+	if (!bStanding || Motion.Rotation.IsIdentity())
+	{
+		return Motion;
+	}
+
+	float Radius, HalfHeight;
+	GetWalkingCapsuleSize(Radius, HalfHeight);
+	const USceneComponent* Updated = GetUpdatedComponent();
+	FRogueRideMotion Standing;
+	Standing.From = Updated->GetComponentLocation() - Updated->GetUpVector() * (HalfHeight + ClimbCapsuleShift);
+	Standing.To = Motion.MovePoint(Standing.From);
+	FQuat Swing;
+	Motion.Rotation.ToSwingTwist(GetUpDirection(), Swing, Standing.Rotation);
+	return Standing;
+}
+
+// Called after carrying the capsule, before Mover samples the next root-motion delta. Keep both
+// windows attached to the same edge, including any unwarped frames before or after the windows.
+void URogueCharacterMoverComponent::CarryMantleTargets(const FRogueRideMotion& Motion, bool bDown)
+{
+	using namespace RogueTraversalRide;
+	if (bDown)
+	{
+		MoveTransform(Motion, MantleDownEdgeTransformCache);
+		MoveTransform(Motion, MantleDownHangTransformCache);
+		MantleDownWallNormalCache = Motion.MoveVector(MantleDownWallNormalCache);
+	}
+	else
+	{
+		MoveTransform(Motion, MantleEdgeTransformCache);
+		MoveTransform(Motion, MantleLandingTransformCache);
+	}
+	PublishMantleTargets(bDown);
+}
+
+// Commit and carry publish the same pair, including the precise edge chosen at the start of mantle up.
+void URogueCharacterMoverComponent::PublishMantleTargets(bool bDown)
+{
+	if (bDown)
+	{
+		const auto& Settings = Profile().MantleDown;
+		MotionWarpingComp->AddOrUpdateWarpTargetFromTransform(Settings.MantleDownForwardWarpTargetName, MantleDownEdgeTransformCache);
+		MotionWarpingComp->AddOrUpdateWarpTargetFromTransform(Settings.MantleDownDownWarpTargetName, MantleDownHangTransformCache);
+	}
+	else
+	{
+		const auto& Settings = Profile().MantleUp;
+		MotionWarpingComp->AddOrUpdateWarpTargetFromTransform(Settings.MantleUpWarpTargetName, MantleEdgeTransformCache);
+		MotionWarpingComp->AddOrUpdateWarpTargetFromTransform(Settings.MantleForwardWarpTargetName, MantleLandingTransformCache);
 	}
 }
 

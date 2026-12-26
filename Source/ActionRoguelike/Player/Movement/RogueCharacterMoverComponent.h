@@ -870,8 +870,7 @@ protected:
 	// between ticks; the climb modes only move the capsule by their own move, in world space, with no movement base. So first,
 	// before anything reads the capsule, the climb rides the skin: the body by the motion of a point of the skin under it, each
 	// held limb by its own hold's, and every climb cache kept in world space moves with the body. Then the climb runs as before,
-	// relative to the moved skin. On static ground there is no anchor and nothing moves. The sustained climb and the corner turn
-	// (its own spots: CarryCornerTurnWithSkin); not the mantles yet.
+	// relative to the moved skin. A mantle rides the lip, a corner turn rides its three rests, and static ground needs no carry.
 	// CarryClimbWithSkin: the carry, first thing in the pre-sim tick. The capsule's move is handed to the sim's starting state by
 	// CheckForExternalMovement.
 	void CarryClimbWithSkin(const USceneComponent* TeleportedBase = nullptr);
@@ -897,6 +896,12 @@ protected:
 	// skin found under its hold by Body; null: it stays) / anchored at its hold whenever it takes a new one.
 	void CarryClimbLimbsWithSkin(const FRogueRideMotion* Body, const USceneComponent* TeleportedBase = nullptr);
 	void RefreshClimbLimbAnchors();
+
+	// A mantle rides one edge for both warp windows. On the standing side the feet ride the edge while the body stays upright.
+	void AnchorMantleAtLip();
+	FRogueRideMotion GetMantleCapsuleMotion(const FRogueRideMotion& Motion, bool bDown) const;
+	void CarryMantleTargets(const FRogueRideMotion& Motion, bool bDown);
+	void PublishMantleTargets(bool bDown);
 
 	// THE CORNER TURN RIDING A MOVING SKIN (RogueCharacterMoverComponent_TraversalRide.cpp). The turn's body is a pure function of
 	// the playhead between each strike's start and its target (EvaluateCornerTurnStrike), so it rides by carrying those ends, each
@@ -935,7 +940,7 @@ protected:
 	// How far the step's hands (or feet) have got (0..1): each limb's swing, through its re-grip arc, averaged over the step's limbs.
 	float GetClimbTurnInPlacePhaseProgress(bool bHands) const;
 
-	// Every anchor dropped (out of the sustained climb and the corner turn).
+	// Drop all climb anchors when leaving the ride or replacing it with a committed mantle edge.
 	void ResetClimbSkinAnchors();
 
 	// A line trace through the point along its normal (each way by Reach): true with OutAnchor set if it lands on something ridden -
@@ -1397,7 +1402,7 @@ protected:
 	// walkable slope) - refined by RefineSteps bisections. OutLipRise is along the wall from Feet; OutLipPoint is on the
 	// surface; bOutRoundedTop says the probe past the lip hit a walkable slope rather than nothing.
 	ERogueMantleLip FindMantleLip(const FVector& Feet, const FVector& WallUp, const FVector& WallNormal, float Reach, int32 RefineSteps,
-		bool bDraw, float& OutLipRise, FVector& OutLipPoint, bool& bOutRoundedTop) const;
+		bool bDraw, float& OutLipRise, FVector& OutLipPoint, bool& bOutRoundedTop, FHitResult* OutFaceHit = nullptr) const;
 
 	// Precisely localizes the lip at mantle COMMIT: the lip march (FindMantleLip) on a few lateral columns, refined
 	// further and averaged. Writes a feet warp transform for the "up" phase. Returns false if no column finds a lip (the
@@ -1948,6 +1953,9 @@ protected:
 	double ClimbReentryUnblockSimTimeMs = 0.0;
 
 	// --- Cached mantle-probe state (refreshed each pre-sim-tick while climbing) ---
+	// Up and down probe in mutually exclusive modes. Keep the last actual face hit below the lip,
+	// including its component and triangle, before applying any animation offsets to the targets.
+	FHitResult MantleLipHit;
 	bool bMantleLedgeAvailable = false;
 	// Why the lip in reach can or can't be mantled (RefreshMantleProbe's readout): the verdict last logged, and the one
 	// waiting to hold for a moment before it is (a reading hovering on a threshold would log every tick).

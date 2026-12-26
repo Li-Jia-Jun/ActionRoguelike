@@ -22,7 +22,7 @@ At that size, the engine's per-poly collision costs **22.5 ms per giant per fram
 | Skin only the regions reached (proposal G) | Built, measured in PIE: skin **0.15 → 0.01 ms** on a leg; all climb queries **0.3 ms** (straight) to **0.6 ms** (diagonal) on the legs, **0.7–0.8 ms** at the shoulder |
 | Other query speed-ups | Not needed: E would save ~0.01 ms (see Per-region trees → Measured) |
 | Standing on the giant: bodies block Pawn, climbers ignore the giant, floor tiles | Floor tiles PIE-verified; the rest of the checklist as the test scene grows: see [Standing on a giant](climb-giant-floor.md) |
-| Base-relative climbing (a walking giant) | The sustained climb rides the skin: built, not PIE-tested. Corner turns and mantles next ([Moving giant](climb-moving-giant.md)) |
+| Base-relative climbing (a walking giant) | The [ride system](climb-moving-giant.md) supports sustained climbing, corner turns and both mantles. Mantles still need testing on deforming ledges. |
 
 ## Shoulder jumps in TestClimbGiants
 
@@ -407,7 +407,7 @@ Climb queries: total                 0.59 ms   248 queries a frame (228 line tra
 
 ## Still to do
 - Re-run Compare Meshes with `Troll_Eye` excluded and Max Bones Influence 8, against the 5 cm target.
-- **Base-relative climbing** for the traversals: the corner turn and the mantles still head for targets kept in world space ([Moving giant](climb-moving-giant.md#which-point-to-ride)). The sustained climb rides the skin.
+- **Test mantle up and down on a deforming ledge.** The [lip anchor](mantle.md#moving-ledges) carries both warp targets, so a landing on a different body part may shift away from the climber.
 - The rest of the standing-on-the-giant checklist, as the test scene grows ([checklist](climb-giant-floor.md#to-check-in-pie)).
 - Query cost is no longer a blocker (0.3–0.8 ms measured). Left, if it's ever needed: fewer surface-map traces (the physics world's 0.29 ms, now half the total).
 - Parked, not counted on: a ~10k-triangle climb mesh at ×20. It would cut the brute force by ~40% but widen the gap (est. P95 ~4 cm); re-measure with Compare Meshes at Report Scale 20 if it comes back.

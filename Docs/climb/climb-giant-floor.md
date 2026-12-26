@@ -150,7 +150,7 @@ A flat tile on a curved skin drifts off it as you walk: by **h = d² / (2R)** at
 - **Ridges and creases** (the spine, between the neck and the shoulder): the plane is fitted, so it floats or sinks up to the tolerance.
 - **A flat tile stands off a convex skin at its edge** (19 cm at 75 cm on a 1.5 m shoulder). The pawn is re-placed long before it gets there, but another pawn could stand on the overhang.
 - **The giant's moving bodies don't push a pawn** (query-only); Mover moves it out on its next move.
-- **The climb modes use no base:** the sustained climb rides the giant's skin itself ([Moving giant](climb-moving-giant.md)); the corner turn and the mantles don't yet.
+- **Climbing handles movement separately.** The [ride system](climb-moving-giant.md) follows the skin beneath the climb, the three corner rests or the mantle lip. Walking takes over the floor after mantle up.
 
 ## To check in PIE
 Verified: standing on the giant. The rest is checked as the test scene grows:

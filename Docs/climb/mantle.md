@@ -18,7 +18,7 @@ Both work on walls tilted up to ±40°. The one rule to remember for the top-out
 | Mode / transition | `URogueMantleMode` / `URogueMantleTransition` | `URogueMantleDownMode` / `URogueMantleDownTransition` |
 | Warp windows | `MantleUp` → the lip, then `MantleForward` → the landing | `MantleDownForward` → the lip pivot, then `MantleDownDown` → the hang |
 | Capsule rotation | Wall tilt → upright, on `MantleUprightBlendEventTag` | Upright → wall tilt, on `MantleDownTiltBlendEventTag` |
-| Status | Done | C++ done; assets + validation pending |
+| Status | Done | Done |
 
 ## Shared rules
 - **Motion:** a `FLayeredMove_AnimRootMotion` (`OverrideAll`) that ends itself when the montage stops.
@@ -41,6 +41,17 @@ Both work on walls tilted up to ±40°. The one rule to remember for the top-out
   - **Finish before the blend-out.** The mode hands off when the montage *starts* blending out (`Montage_IsPlaying` turns false, so the root-motion move ends), not at its last frame. `QInterpTo` is ~95% done `3 / speed` seconds after the event (0.37 s at 8), so fire the event at least that long before the blend-out starts.
   - The montage's Blend In / Out can't hide a turn that's left over: they blend the pose inside the mesh's frame, never the frame itself.
 - **Gotcha: custom action system, not stock GAS.** A montage "gameplay event" notify must go through `URogueActionSystemBlueprintLibrary::SendGameplayEventToActor`. Stock "Send Gameplay Event to Actor" targets `UAbilitySystemComponent` and does nothing here.
+
+## Moving ledges
+
+Both directions follow **one point on the lip** for the whole montage. On a [rigid mover](climb-rigid-movers.md), tag the actor or the moving component `Climb.RidesMover`, set Mobility to Movable and leave Simulate Physics off. A static ledge keeps its world-space targets.
+
+1. **Probe the face.** Mantle up keeps the highest face hit from the central lip search. Mantle down keeps the top face hit and refines it up the wall. The hit identifies the surface even when an authored hand or foot offset moves a warp target away from it.
+2. **Commit once.** After the montage starts, `AnchorMantleAtLip` replaces the previous climb anchors with the lip hit. The precise mantle-up edge still comes from the wider scan at commit.
+3. **Carry before root motion.** Each pre-simulation tick moves the capsule and republishes both warp targets from the same lip motion. The montage supplies travel relative to the ledge. On the wall the capsule follows the full rotation. On the standing side the feet follow the ledge while the body inherits yaw and the montage can straighten up. Mantle down also rotates the wall normal used for its final lean.
+4. **Hand off.** After mantle down the lip carries the first climbing tick until the climb refreshes its anchors. After mantle up Walking takes over floor movement.
+
+Use `game.climbing.DebugDraw 1` and `game.climbing.DebugClimbRide 1` to log `[ClimbRide] mantle lip` at commit. The slow-mover case assumes the lip and destination move together. A separate moving landing and forced-hang interruptions during the montage are outside this behavior.
 
 ## Mantle up
 

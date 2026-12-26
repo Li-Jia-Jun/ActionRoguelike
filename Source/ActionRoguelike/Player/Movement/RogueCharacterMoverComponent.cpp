@@ -1161,7 +1161,8 @@ namespace RogueClimbRide
 
 void URogueCharacterMoverComponent::TeleportWithClimbBase(const USceneComponent* Base)
 {
-	if ((IsClimbing() || IsCornerTurning()) && RogueClimbRide::RidesTeleportedBase(ClimbBodyAnchor.Ride, Base))
+	if ((IsClimbing() || IsCornerTurning() || IsMantling() || IsMantlingDown())
+		&& RogueClimbRide::RidesTeleportedBase(ClimbBodyAnchor.Ride, Base))
 	{
 		CarryClimbWithSkin(Base);
 	}
@@ -1176,9 +1177,8 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin(const USceneComponent* Te
 	bClimbCarriedThisTick = false;
 	ClimbCarryRotation = FQuat::Identity;
 
-	// The sustained climb, and the corner turn by its own spots (CarryCornerTurnWithSkin). Not the mantles yet: they move to targets
-	// they keep in world space, which would undo a carry of the capsule alone. Out of these nothing is ridden; the next climb anchors
-	// afresh.
+	// Corner strikes interpolate between independently moving anchors. A mantle and a regular climb
+	// each use one body anchor, at the lip for a mantle and under the climb frame otherwise.
 	USceneComponent* Updated = GetUpdatedComponent();
 	ClimbRideSpinSpeed = 0.0f;
 	if (Updated && (IsCornerTurning() || (IsForcedHanging() && (ForcedHang.bCornerRest || ForcedHang.bReturningToCorner))))
@@ -1186,23 +1186,27 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin(const USceneComponent* Te
 		CarryCornerTurnWithSkin(TeleportedBase);
 		return;
 	}
-	if (!Updated || !IsClimbing())
+	const bool bMantleDown = IsMantlingDown();
+	const bool bMantle = bMantleDown || IsMantling();
+	if (!Updated || (!IsClimbing() && !bMantle))
 	{
 		ResetClimbSkinAnchors();
 		return;
 	}
 
-	// THE BODY: the point under last tick's climb frame (RefreshClimbSkinAnchors) - a creature's skin or a rigid mover - as it has
-	// moved since. A rigid mover it rides is ignored by the capsule's sweeps first (only that piece: the next blade still collides).
-	UpdateClimbRideIgnore(Cast<UPrimitiveComponent>(ClimbBodyAnchor.Ride.Component.Get()));
+	// Only the sustained climb sweeps. Mantle motion must leave the ledge available as a walking floor.
+	if (!bMantle)
+	{
+		UpdateClimbRideIgnore(Cast<UPrimitiveComponent>(ClimbBodyAnchor.Ride.Component.Get()));
+	}
 	FRogueRideMotion Body;
 	const bool bBodyRides = bTeleport ? ClimbBodyAnchor.Ride.Advance(Body)
-		: AdvanceRideAnchor(ClimbBodyAnchor.Ride, Body, TEXT("the body"));
+		: AdvanceRideAnchor(ClimbBodyAnchor.Ride, Body, bMantle ? TEXT("mantle lip") : TEXT("the body"));
 	ClimbCarryVelocity = FVector::ZeroVector;
 
 	// A rigid mover's spin about the climb frame's normal (deg/s), for the climber's up (RefreshClimbUp: the mover's frame on a
 	// fast spin). The normal is last tick's - the frame is carried below.
-	if (!bTeleport && bBodyRides && ClimbBodyAnchor.Ride.IsMover() && LastPreSimDeltaSeconds > 0.0f)
+	if (!bMantle && !bTeleport && bBodyRides && ClimbBodyAnchor.Ride.IsMover() && LastPreSimDeltaSeconds > 0.0f)
 	{
 		const FVector SpinAxis = ClimbFrameNormal.GetSafeNormal();
 		if (!SpinAxis.IsZero())
@@ -1212,7 +1216,10 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin(const USceneComponent* Te
 	}
 
 	// A coordinated teleport resets the swing history and contributes no spin or launch velocity.
-	SampleClimbRide(bBodyRides && !bTeleport ? &Body : nullptr);
+	if (!bMantle)
+	{
+		SampleClimbRide(bBodyRides && !bTeleport ? &Body : nullptr);
+	}
 	CarryClimbLimbsWithSkin(bBodyRides ? &Body : nullptr, TeleportedBase);
 
 	if (!bBodyRides || Body.IsIdentity())
@@ -1220,16 +1227,21 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin(const USceneComponent* Te
 		return;
 	}
 
-	// THE CAPSULE: moved and turned with the skin, swept against the world (in a climb mode it ignores the creatures themselves,
-	// UpdateClimbCreatureIgnore). CheckForExternalMovement hands the result to the sim as its starting state.
+	// Match each mode's sweep policy. CheckForExternalMovement hands the carried pose to Mover before
+	// the layered move extracts root motion against this frame's warp targets.
 	const FVector OldLocation = Updated->GetComponentLocation();
-	const FVector Delta = Body.MovePoint(OldLocation) - OldLocation;
-	const FQuat NewRotation = Body.MoveRotation(Updated->GetComponentQuat());
+	const FRogueRideMotion CapsuleMotion = bMantle ? GetMantleCapsuleMotion(Body, bMantleDown) : Body;
+	const FVector Delta = CapsuleMotion.MovePoint(OldLocation) - OldLocation;
+	const FQuat NewRotation = CapsuleMotion.MoveRotation(Updated->GetComponentQuat());
 	FHitResult Hit(1.0f);
-	UMovementUtils::TrySafeMoveUpdatedComponentNoMovementRecord(FMovingComponentSet(this), Delta, NewRotation, /*bSweep*/ !bTeleport, Hit,
+	UMovementUtils::TrySafeMoveUpdatedComponentNoMovementRecord(FMovingComponentSet(this), Delta, NewRotation, /*bSweep*/ !bTeleport && !bMantle, Hit,
 		bTeleport ? ETeleportType::TeleportPhysics : ETeleportType::None);
+	if (bMantle)
+	{
+		CarryMantleTargets(Body, bMantleDown);
+	}
 	bClimbCarriedThisTick = true;
-	ClimbCarryRotation = Body.Rotation;
+	ClimbCarryRotation = CapsuleMotion.Rotation;
 	if (!bTeleport && LastPreSimDeltaSeconds > 0.0f)
 	{
 		ClimbCarryVelocity = (Updated->GetComponentLocation() - OldLocation) / LastPreSimDeltaSeconds;
@@ -1601,7 +1613,7 @@ void URogueCharacterMoverComponent::RefreshClimbSkinAnchors()
 	}
 	if (!Updated || !IsClimbing())
 	{
-		return; // CarryClimbWithSkin dropped the anchors
+		return; // Mantles retain their committed lip until walking takes over or climbing picks its next body anchor.
 	}
 
 	// THE BODY: the skin at the climb frame's point (the surface under the body; the strip's, the hands' and feet's, where there's
@@ -7454,7 +7466,7 @@ void URogueCharacterMoverComponent::FinishCornerTurn(bool bOntoNewFace)
 }
 
 ERogueMantleLip URogueCharacterMoverComponent::FindMantleLip(const FVector& Feet, const FVector& WallUp, const FVector& WallNormal, float Reach,
-	int32 RefineSteps, bool bDraw, float& OutLipRise, FVector& OutLipPoint, bool& bOutRoundedTop) const
+	int32 RefineSteps, bool bDraw, float& OutLipRise, FVector& OutLipPoint, bool& bOutRoundedTop, FHitResult* OutFaceHit) const
 {
 	const auto& MantleUpSettings = Profile().MantleUp;
 	OutLipRise = 0.0f;
@@ -7486,6 +7498,11 @@ ERogueMantleLip URogueCharacterMoverComponent::FindMantleLip(const FVector& Feet
 		const bool bHit = RogueSurfaceQuery::LineTraceSingle(World, Hit, Start, End, CLIMB_CHANNEL, ClimbQueryParams);
 		const uint8 Kind = !bHit ? ProbeMiss : (FVector::DotProduct(Hit.ImpactNormal, Up) < GetMantleWalkableDot() ? ProbeFace : ProbeWalkable);
 		OutPoint = bHit ? Hit.ImpactPoint : End;
+		// The upward march and then the bisections only advance the highest face hit.
+		if (OutFaceHit && Kind == ProbeFace)
+		{
+			*OutFaceHit = Hit;
+		}
 #if ENABLE_DRAW_DEBUG
 		if (bDraw)
 		{
@@ -7604,7 +7621,8 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 	float LipRise = 0.0f;
 	FVector LipPoint = FVector::ZeroVector;
 	bool bRoundedTop = false;
-	const ERogueMantleLip Lip = FindMantleLip(Feet, WallUp, WallNormal, CapR + MantleUpSettings.MantleForwardReach, /*RefineSteps*/ 2, bDebug, LipRise, LipPoint, bRoundedTop);
+	const ERogueMantleLip Lip = FindMantleLip(Feet, WallUp, WallNormal, CapR + MantleUpSettings.MantleForwardReach,
+		/*RefineSteps*/ 2, bDebug, LipRise, LipPoint, bRoundedTop, &MantleLipHit);
 	const bool bLipFound = (Lip == ERogueMantleLip::Found);
 	const bool bHeightOk = bLipFound && (LipRise >= MantleUpSettings.MantleMinLedgeHeightFromFeet) && (LipRise <= MantleUpSettings.MantleMaxLedgeHeightFromFeet);
 
@@ -8004,7 +8022,12 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 		{
 			NormalSum += Hit.ImpactNormal;
 			++HitCount;
-			if (!bHasFace) { TopFaceHit = Hit.ImpactPoint; bHasFace = true; } // first climbable hit = highest
+			if (!bHasFace)
+			{
+				MantleLipHit = Hit; // First face hit is highest until the lip scan refines it.
+				TopFaceHit = Hit.ImpactPoint;
+				bHasFace = true;
+			}
 			BottomFaceHit = Hit.ImpactPoint;                                  // last climbable hit = lowest
 		}
 
@@ -8063,6 +8086,7 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 			const bool bScanHit = RogueSurfaceQuery::LineTraceSingle(GetWorld(), ScanHit, Mid + WallNormal * ScanReach, Mid - WallNormal * CapR, CLIMB_CHANNEL, ClimbQueryParams);
 			if (bScanHit && IsSurfaceClimbable(FVector::DotProduct(ScanHit.ImpactNormal, Up)))
 			{
+				MantleLipHit = ScanHit;
 				LipPoint = ScanHit.ImpactPoint; // still on the face -> the lip is at least this high
 			}
 			else
@@ -8162,18 +8186,16 @@ bool URogueCharacterMoverComponent::BeginMantle()
 
 	// Precisely localize the lip NOW (commit-time), decoupled from the landing - handles a lip that sits higher than the
 	// walkable top, which the cheap plane-derived edge can't. Fall back to the per-frame cache if the scan finds nothing.
-	FTransform EdgeTarget = MantleEdgeTransformCache;
 	FTransform PreciseEdge;
 	if (ComputePreciseMantleEdge(PreciseEdge))
 	{
-		EdgeTarget = PreciseEdge;
+		MantleEdgeTransformCache = PreciseEdge;
 	}
 
 	// Set the warp targets FIRST - the layered move reads them during ConvertLocalRootMotionToWorld, which first ticks
 	// a frame later, so setting them now (while the move is only queued) guarantees the ordering. Two targets for the
 	// two-phase path: "up" -> the lip/edge, "forward" -> the landing on top.
-	MotionWarpingComp->AddOrUpdateWarpTargetFromTransform(MantleUpSettings.MantleUpWarpTargetName, EdgeTarget);
-	MotionWarpingComp->AddOrUpdateWarpTargetFromTransform(MantleUpSettings.MantleForwardWarpTargetName, MantleLandingTransformCache);
+	PublishMantleTargets(/*bDown*/ false);
 
 	// Play the montage for the POSE on the mesh; the layered move independently re-samples its root motion for the sim.
 	const float MontageLength = AnimInstance->Montage_Play(MantleUpSettings.MantleMontage, MantleUpSettings.MantleMontagePlayRate);
@@ -8205,6 +8227,7 @@ bool URogueCharacterMoverComponent::BeginMantle()
 	MantleMove->FinishVelocitySettings.SetVelocity = FVector::ZeroVector;
 	// MixMode is OverrideAll from the struct constructor.
 
+	AnchorMantleAtLip();
 	QueueLayeredMove(MantleMove);
 
 	// (Capsule collision is relaxed for the traversal by URogueMantleMode::Activate/Deactivate.)
@@ -8246,8 +8269,7 @@ bool URogueCharacterMoverComponent::BeginMantleDown()
 
 	// Warp targets from the per-tick probe (already validated -> always-succeed). Two-phase: "forward" -> the lip pivot
 	// over the edge, "down" -> the hang on the face. Set BEFORE the layered move ticks (see BeginMantle for the ordering).
-	MotionWarpingComp->AddOrUpdateWarpTargetFromTransform(MantleDownSettings.MantleDownForwardWarpTargetName, MantleDownEdgeTransformCache);
-	MotionWarpingComp->AddOrUpdateWarpTargetFromTransform(MantleDownSettings.MantleDownDownWarpTargetName, MantleDownHangTransformCache);
+	PublishMantleTargets(/*bDown*/ true);
 
 	const float MontageLength = AnimInstance->Montage_Play(MantleDownSettings.MantleDownMontage, MantleDownSettings.MantleDownMontagePlayRate);
 	if (MontageLength <= 0.0f)
@@ -8276,6 +8298,7 @@ bool URogueCharacterMoverComponent::BeginMantleDown()
 	MantleDownMove->FinishVelocitySettings.SetVelocity = FVector::ZeroVector;
 	// MixMode is OverrideAll from the struct constructor.
 
+	AnchorMantleAtLip();
 	QueueLayeredMove(MantleDownMove);
 
 	// HAND THE FACE TO THE CLIMB (like a corner turn's FinishCornerTurn): the drop ends in Climbing, hanging on the face the
