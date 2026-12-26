@@ -185,7 +185,7 @@ struct ACTIONROGUELIKE_API FClimbMantleDownSettings
 	// Authored ROOT-MOTION mantle-down montage (stand at the edge -> grab lip -> swing down to a hang facing the wall).
 	// Author TWO Motion Warping (SkewWarp) windows: the "forward" section targeting MantleDownForwardWarpTargetName
 	// (over the lip), then the "down" section targeting MantleDownDownWarpTargetName (onto the face). Enable rotation
-	// warp on the down window so the ~180deg turn + the approach-angle snap resolve onto the wall.
+	// on both windows. Use a short Warp Rotation Time Multiplier on the second window to follow the wall early.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mantle Down")
 	TObjectPtr<UAnimMontage> MantleDownMontage = nullptr;
 
@@ -199,16 +199,6 @@ struct ACTIONROGUELIKE_API FClimbMantleDownSettings
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mantle Down")
 	FName MantleDownDownWarpTargetName = FName("MantleDownDown");
-
-	// How fast the mantle-down eases its capsule from upright into the climb's wall lean (interp speed; higher = snappier;
-	// 0 = snap). The event (below) gates WHEN this starts.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mantle Down", meta = (ClampMin = "0.0"))
-	float MantleDownTiltBlendSpeed = 8.0f;
-
-	// Gameplay event tag the mantle-down montage fires to START the tilt blend into the wall lean (routed through the
-	// action system). Leave UNSET to blend immediately at entry; set it to hold upright until that authored frame.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mantle Down")
-	FGameplayTag MantleDownTiltBlendEventTag;
 };
 
 USTRUCT(BlueprintType)

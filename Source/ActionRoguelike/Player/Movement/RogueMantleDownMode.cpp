@@ -2,11 +2,9 @@
 
 #include "RogueMantleDownMode.h"
 
-#include "RogueCharacterMoverComponent.h"
 #include "RogueSharedGameplayTags.h"
 #include "MoverComponent.h"
 #include "MoverDataModelTypes.h"
-#include "DefaultMovementSet/Settings/CommonLegacyMovementSettings.h"
 #include "MoveLibrary/MovementUtils.h"
 #include "MoveLibrary/MovementRecord.h"
 #include "Components/PrimitiveComponent.h"
@@ -18,9 +16,6 @@ const FName URogueMantleDownMode::ModeName = FName(TEXT("MantlingDown"));
 URogueMantleDownMode::URogueMantleDownMode(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-	// Reuse the common legacy settings for verticality / mode-name lookups (the motion itself is root-motion).
-	SharedSettingsClasses.Add(UCommonLegacyMovementSettings::StaticClass());
-
 	// Mode tag (child of Mover.Climb - see URogueCharacterMoverComponent::IsInClimbState / IsMantlingDown).
 	GameplayTags.AddTag(RogueSharedGameplayTags::Mover_Climb_MantleDown);
 }
@@ -55,42 +50,14 @@ void URogueMantleDownMode::SimulationTick_Implementation(const FSimulationTickPa
 
 	const float DeltaSeconds = Params.TimeStep.StepMs * 0.001f;
 	const FQuat StartingOrient = StartingSyncState->GetOrientation_WorldSpace().Quaternion();
-	const FQuat WarpedOrient = UMovementUtils::ApplyAngularVelocityToQuat(StartingOrient, ProposedMove.AngularVelocityDegrees, DeltaSeconds);
-	FQuat TargetOrientQuat = WarpedOrient;
-
-	// The montage is still turning at the lip. Tilt the up axis independently, keeping the
-	// heading supplied by the clip and rotation warp throughout the turn.
-	const URogueCharacterMoverComponent* RogueMoverComp = Cast<URogueCharacterMoverComponent>(MoverComp);
-	const FVector WallNormal = RogueMoverComp ? RogueMoverComp->GetMantleDownWallNormal() : FVector::ZeroVector;
-	const FVector Up = MoverComp->GetUpDirection();
-	if (RogueMoverComp && RogueMoverComp->ShouldMantleDownBlendTilt() && !WallNormal.IsNearlyZero())
-	{
-		const FVector WallUp = FVector::VectorPlaneProject(Up, WallNormal).GetSafeNormal(UE_SMALL_NUMBER, Up);
-		const FQuat ToWall = FQuat::FindBetweenNormals(StartingOrient.GetUpVector(), WallUp);
-		const float Speed = RogueMoverComp->GetMantleDownTiltBlendSpeed();
-		const float Alpha = Speed > 0.f ? FMath::Min(1.f, Speed * DeltaSeconds) : 1.f;
-		const FVector TiltedUp = FQuat::Slerp(FQuat::Identity, ToWall, Alpha).RotateVector(StartingOrient.GetUpVector());
-		TargetOrientQuat = FRotationMatrix::MakeFromZX(TiltedUp, WarpedOrient.GetForwardVector()).ToQuat();
-	}
-	else if (CommonLegacySettings->bShouldRemainVertical)
-	{
-		TargetOrientQuat = FRotationMatrix::MakeFromZX(Up, WarpedOrient.GetForwardVector()).ToQuat();
-	}
-
-	// Judged on the FINAL orientation (after the upright hold / tilt ease), not the root motion's rotation: a planted root
-	// at the clip's end (no translation, no rotation) skipped the move when gated on root motion alone, freezing the tilt
-	// ease part-way and leaving the climb to snap the rest. Same fix as URogueMantleMode.
+	// Motion Warping supplies the complete capsule delta, including the rotation about the mesh root.
+	const FQuat TargetOrientQuat = UMovementUtils::ApplyAngularVelocityToQuat(StartingOrient, ProposedMove.AngularVelocityDegrees, DeltaSeconds);
+	const FVector MoveDelta = ProposedMove.LinearVelocity * DeltaSeconds;
 	const bool bIsOrientationChanging = !StartingOrient.Equals(TargetOrientQuat);
 
 	FHitResult Hit(1.0f);
 	FMovementRecord MoveRecord;
 	MoveRecord.SetDeltaSeconds(DeltaSeconds);
-	// Mover has already converted the feet's warped translation into a capsule delta using
-	// WarpedOrient. If we replace that rotation about the capsule centre, the feet move
-	// a second time. Reconstruct the centre around the same visual root instead.
-	const FVector RootOffset = UpdatedComponent->GetComponentScale() * MoverComp->GetBaseVisualComponentTransform().GetLocation();
-	const FVector MoveDelta = ProposedMove.LinearVelocity * DeltaSeconds
-		+ WarpedOrient.RotateVector(RootOffset) - TargetOrientQuat.RotateVector(RootOffset);
 	if (!MoveDelta.IsNearlyZero() || bIsOrientationChanging)
 	{
 		// Unswept, so the warped root motion drives freely over the edge and down onto the face without snagging the lip (the hang
@@ -106,10 +73,10 @@ void URogueMantleDownMode::SimulationTick_Implementation(const FSimulationTickPa
 		UMovementUtils::TryMoveToSlideAlongSurface(FMovingComponentSet(MoverComp), MoveDelta, 1.0f - Hit.Time, TargetOrientQuat, Hit.Normal, Hit, true, MoveRecord);
 	}
 
-	CaptureFinalState(UpdatedComponent, MoveRecord, *StartingSyncState, ProposedMove.AngularVelocityDegrees, OutputSyncState);
+	CaptureFinalState(UpdatedComponent, MoveRecord, ProposedMove.AngularVelocityDegrees, OutputSyncState);
 }
 
-void URogueMantleDownMode::CaptureFinalState(USceneComponent* UpdatedComponent, const FMovementRecord& Record, const FMoverDefaultSyncState& StartSyncState, const FVector& AngularVelocityDegrees, FMoverDefaultSyncState& OutputSyncState) const
+void URogueMantleDownMode::CaptureFinalState(USceneComponent* UpdatedComponent, const FMovementRecord& Record, const FVector& AngularVelocityDegrees, FMoverDefaultSyncState& OutputSyncState) const
 {
 	const FVector FinalLocation = UpdatedComponent->GetComponentLocation();
 	const FVector FinalVelocity = Record.GetRelevantVelocity();
@@ -117,19 +84,4 @@ void URogueMantleDownMode::CaptureFinalState(USceneComponent* UpdatedComponent, 
 	OutputSyncState.SetTransforms_WorldSpace(FinalLocation, UpdatedComponent->GetComponentRotation(), FinalVelocity, AngularVelocityDegrees, nullptr /*no movement base*/);
 
 	UpdatedComponent->ComponentVelocity = FinalVelocity;
-}
-
-void URogueMantleDownMode::OnRegistered(const FName InModeName)
-{
-	Super::OnRegistered(InModeName);
-
-	CommonLegacySettings = GetMoverComponent()->FindSharedSettings<UCommonLegacyMovementSettings>();
-	ensureMsgf(CommonLegacySettings, TEXT("Failed to find CommonLegacyMovementSettings on %s. Mantle-down mode may not function."), *GetPathNameSafe(this));
-}
-
-void URogueMantleDownMode::OnUnregistered()
-{
-	CommonLegacySettings = nullptr;
-
-	Super::OnUnregistered();
 }

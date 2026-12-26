@@ -6,18 +6,11 @@
 #include "Engine/EngineTypes.h"
 #include "RogueMantleDownMode.generated.h"
 
-class UCommonLegacyMovementSettings;
-
 /**
- * URogueMantleDownMode: a one-shot Mover mode for climbing DOWN over a ledge into a hang - the inverse of the mantle top-out.
- *
- * Entered from a grounded state (button-triggered) with an authored, motion-warped root-motion montage that carries
- * the character over the edge and down onto the wall face, ending by handing off to Climbing (not Walking). Like
- * URogueMantleMode the motion is an FLayeredMove_AnimRootMotion (OverrideAll), the clip's move is unswept,
- * and orientation is managed here - but INVERTED: the capsule HOLDS upright (matching the standing entry) until the
- * montage fires the tilt-blend event, then eases into the wall lean so the hand-off to the climb mode lands on climb's
- * exact wall-tilted orientation. The ~180deg facing turn rides the clip/warp; the event gates only the tilt.
- * URogueMantleDownTransition owns entry (from the ground) and the completion hand-off to Climbing.
+ * Drops from a ledge to a wall hang. The montage's first warp window aligns the approach at
+ * the lip and the second lands the feet and facing on the wall. Apply the warped root motion
+ * unswept so the capsule can clear the lip. URogueMantleDownTransition handles entry and the
+ * handoff to Climbing.
  */
 UCLASS(MinimalAPI, Blueprintable, BlueprintType)
 class URogueMantleDownMode : public UBaseMovementMode
@@ -33,11 +26,6 @@ public:
 	virtual void SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState) override;
 
 protected:
-	virtual void OnRegistered(const FName ModeName) override;
-	virtual void OnUnregistered() override;
-
-	// Writes the post-move location/orientation/velocity back into the output sync state.
-	void CaptureFinalState(USceneComponent* UpdatedComponent, const FMovementRecord& Record, const FMoverDefaultSyncState& StartSyncState, const FVector& AngularVelocityDegrees, FMoverDefaultSyncState& OutputSyncState) const;
-
-	TObjectPtr<const UCommonLegacyMovementSettings> CommonLegacySettings;
+	// Write the post-move transform and velocities back into the output sync state.
+	void CaptureFinalState(USceneComponent* UpdatedComponent, const FMovementRecord& Record, const FVector& AngularVelocityDegrees, FMoverDefaultSyncState& OutputSyncState) const;
 };

@@ -748,19 +748,6 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|MantleDown")
 	bool IsMantleDownAvailable() const { return bMantleDownAvailable; }
 
-	// Detected wall-face normal cached at mantle-down commit. The mode reads THIS (not the live grid, which the forward
-	// sweep loses mid-traversal while the character is out over the edge) to ease into the wall lean. Meaningful during
-	// the mantle-down.
-	FVector GetMantleDownWallNormal() const { return MantleDownWallNormalCache; }
-
-	// True once the mantle-down should ease into the wall tilt: immediately when no gate event tag is set, otherwise only
-	// after the montage has fired MantleDownTiltBlendEventTag (an anim "Send Gameplay Event" notify routed through the
-	// action system). Mirror of ShouldMantleBlendUpright, inverted (upright -> wall lean).
-	bool ShouldMantleDownBlendTilt() const { return !Profile().MantleDown.MantleDownTiltBlendEventTag.IsValid() || bMantleDownTiltBlendRequested; }
-
-	// Interp speed the mantle-down uses to ease its capsule from upright into the climb's wall-tilted orientation.
-	float GetMantleDownTiltBlendSpeed() const { return Profile().MantleDown.MantleDownTiltBlendSpeed; }
-
 	UAnimMontage* GetMantleDownMontage() const { return Profile().MantleDown.MantleDownMontage; }
 
 	// Plays the mantle-down montage on the mesh, queues the anim-root-motion layered move, and sets the two warp targets
@@ -897,9 +884,9 @@ protected:
 	void CarryClimbLimbsWithSkin(const FRogueRideMotion* Body, const USceneComponent* TeleportedBase = nullptr);
 	void RefreshClimbLimbAnchors();
 
-	// A mantle rides one edge for both warp windows. On the standing side the feet ride the edge while the body stays upright.
+	// A mantle rides one edge for both warp windows. Mantle up returns to upright for walking.
 	void AnchorMantleAtLip();
-	FRogueRideMotion GetMantleCapsuleMotion(const FRogueRideMotion& Motion, bool bDown) const;
+	FRogueRideMotion GetMantleUpCapsuleMotion(const FRogueRideMotion& Motion) const;
 	void CarryMantleTargets(const FRogueRideMotion& Motion, bool bDown);
 	void PublishMantleTargets(bool bDown);
 
@@ -971,11 +958,6 @@ protected:
 	UFUNCTION()
 	void OnMantleUprightBlendEvent(FGameplayTag EventTag, FRogueGameplayEventData Payload);
 
-	// Action-system listener (bound in BeginPlay): starts the mantle-down tilt blend when the montage fires
-	// MantleDownTiltBlendEventTag. Sets bMantleDownTiltBlendRequested; consumed by ShouldMantleDownBlendTilt().
-	UFUNCTION()
-	void OnMantleDownTiltBlendEvent(FGameplayTag EventTag, FRogueGameplayEventData Payload);
-	
 	// THE CLIMB SURFACE, every pre-sim tick - the surface map decides, the hands first (replaces the 3x5 coverage grid):
 	//  - CLIMBING: the full map in last tick's climb frame (or the caches a hand-off left, or a hand-row probe along the
 	//    capsule's forward when there's neither), shaped by the stick (MakeClimbMapShape: reaching farther where it heads, the
@@ -1412,7 +1394,7 @@ protected:
 	// Mantle-DOWN probe (run while grounded): a cheap "is there an edge?" gate (a lower-front capsule that must be
 	// collision-free), then, only when armed, BACKWARD rays from out over the drop to find + validate a descendable
 	// wall face below the lip, plus min-face-height / hang-fit / swing-clearance / facing checks. On full success caches
-	// the two warp transforms (lip, hang) + the face normal and sets bMantleDownAvailable. Full validation each tick
+	// the two warp transforms (lip, hang) and sets bMantleDownAvailable. Full validation each tick
 	// (behind the cheap gate) so a button press only fires when it's guaranteed to succeed (Zelda-style affordance).
 	void RefreshMantleDownProbe();
 
@@ -1984,11 +1966,6 @@ protected:
 	bool bMantleDownAvailable = false;
 	FTransform MantleDownEdgeTransformCache = FTransform::Identity;   // "forward" warp target: the lip pivot, over the edge
 	FTransform MantleDownHangTransformCache = FTransform::Identity;   // "down" warp target: the hang on the face (climb pose)
-	FVector MantleDownWallNormalCache = FVector::ZeroVector;          // detected face normal; the mode's tilt reads this
-
-	// Set by OnMantleDownTiltBlendEvent when the montage fires the tilt-blend event; reset per drop in BeginMantleDown.
-	// Gates the mantle-down mode's ease-into-wall-lean (see ShouldMantleDownBlendTilt).
-	bool bMantleDownTiltBlendRequested = false;
 
 	// --- Cached corner-probe state (refreshed each pre-sim tick while climbing) ---
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|Corner", meta = (AllowPrivateAccess = "true"))

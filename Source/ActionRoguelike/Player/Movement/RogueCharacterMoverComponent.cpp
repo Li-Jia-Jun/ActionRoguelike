@@ -216,11 +216,10 @@ void URogueCharacterMoverComponent::BeginPlay()
 	{
 		MotionWarpingComp = Owner->FindComponentByClass<UMotionWarpingComponent>();
 
-		// Listen for the mantle upright/tilt-blend gameplay events the montages fire via their "Send Gameplay Event" notify.
+		// Listen for the montage event that starts the mantle-up upright blend.
 		if (URogueActionSystemComponent* ActionSystem = Owner->FindComponentByClass<URogueActionSystemComponent>())
 		{
 			ActionSystem->GameplayEventReceivedDelegate.AddDynamic(this, &URogueCharacterMoverComponent::OnMantleUprightBlendEvent);
-			ActionSystem->GameplayEventReceivedDelegate.AddDynamic(this, &URogueCharacterMoverComponent::OnMantleDownTiltBlendEvent);
 		}
 	}
 
@@ -1189,7 +1188,8 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin(const USceneComponent* Te
 		return;
 	}
 	const bool bMantleDown = IsMantlingDown();
-	const bool bMantle = bMantleDown || IsMantling();
+	const bool bMantleUp = IsMantling();
+	const bool bMantle = bMantleDown || bMantleUp;
 	if (!Updated || (!IsClimbing() && !bMantle))
 	{
 		ResetClimbSkinAnchors();
@@ -1232,7 +1232,7 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin(const USceneComponent* Te
 	// Match each mode's sweep policy. CheckForExternalMovement hands the carried pose to Mover before
 	// the layered move extracts root motion against this frame's warp targets.
 	const FVector OldLocation = Updated->GetComponentLocation();
-	const FRogueRideMotion CapsuleMotion = bMantle ? GetMantleCapsuleMotion(Body, bMantleDown) : Body;
+	const FRogueRideMotion CapsuleMotion = bMantleUp ? GetMantleUpCapsuleMotion(Body) : Body;
 	const FVector Delta = CapsuleMotion.MovePoint(OldLocation) - OldLocation;
 	const FQuat NewRotation = CapsuleMotion.MoveRotation(Updated->GetComponentQuat());
 	FHitResult Hit(1.0f);
@@ -8116,16 +8116,7 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 
 	if (bMantleDownAvailable)
 	{
-		MantleDownWallNormalCache = WallNormal;
-
-		// "Down" warp target: the hang FEET on the face (= HangCenter - WallUp*CapHH), tilted, facing into the wall - the
-		// climb hand-off pose. Because the mode rotates the capsule ABOUT ITS CENTER, the final center is frozen at
-		// feetTarget + (capsule axis when the warp lands)*CapHH. So this on-face target is correct precisely when the
-		// capsule has already tilted to the wall (axis = WallUp) by the moment the down-warp pins the feet: then
-		// center = HangFeet + WallUp*CapHH = HangCenter, exactly CapR off the face on every tilt -> flush. (If the tilt
-		// blend has NOT completed by then, the capsule is still partly upright and the center lands off by up to
-		// CapHH*dot(WallNormal,Up) -> hang in air / into wall; the fix there is to finish the tilt before the warp lands,
-		// not to move this target.)
+		// The second warp window owns both the feet position and the wall-facing orientation.
 		MantleDownHangTransformCache = FTransform(HangQuat, HangFeet);
 
 		// The lip pivot starts facing out over the drop. BeginMantleDown adds the turn already
@@ -8267,10 +8258,6 @@ bool URogueCharacterMoverComponent::BeginMantleDown()
 	// Keep the mesh riding the capsule during warping: root extraction must be enabled (see BeginMantle for the full why).
 	AnimInstance->SetRootMotionMode(ERootMotionMode::RootMotionFromMontagesOnly);
 
-	// Each drop starts HOLDING upright; the tilt blend waits for the montage's gameplay event. (When the tag is unset,
-	// ShouldMantleDownBlendTilt() returns true immediately - blend into the lean at entry.)
-	bMantleDownTiltBlendRequested = false;
-
 	// Correct an oblique approach by first contact without undoing the clip's turn. The
 	// lip target faces out plus the yaw already authored at the end of the forward window.
 	TArray<FMotionWarpingWindowData> Windows;
@@ -8320,27 +8307,8 @@ bool URogueCharacterMoverComponent::BeginMantleDown()
 	AnchorMantleAtLip();
 	QueueLayeredMove(MantleDownMove);
 
-	// HAND THE FACE TO THE CLIMB (like a corner turn's FinishCornerTurn): the drop ends in Climbing, hanging on the face the
-	// probe found - seed the climb frame with it, so the first climbing tick builds its surface map on that face (through the
-	// traversal nothing touches these) instead of re-finding it with a probe along the capsule's forward.
-	if (!MantleDownWallNormalCache.IsNearlyZero())
-	{
-		ClimbDominantSurfaceNormalCache = MantleDownWallNormalCache.GetSafeNormal();
-		// A point ON the face: the hang target sits one standoff off it.
-		ClimbDominantSurfaceLocationCache = MantleDownHangTransformCache.GetLocation() - ClimbDominantSurfaceNormalCache * GetClimbStandoff();
-	}
-
-	// (Capsule collision is relaxed for the traversal by URogueMantleDownMode::Activate/Deactivate.)
+	// The hang target faces into the wall. Seed the climb plane from it and carry it with the lip until handoff.
+	ClimbDominantSurfaceNormalCache = -MantleDownHangTransformCache.GetUnitAxis(EAxis::X);
+	ClimbDominantSurfaceLocationCache = MantleDownHangTransformCache.GetLocation() - ClimbDominantSurfaceNormalCache * GetClimbStandoff();
 	return true;
-}
-
-void URogueCharacterMoverComponent::OnMantleDownTiltBlendEvent(FGameplayTag EventTag, FRogueGameplayEventData Payload)
-{
-	const auto& MantleDownSettings = Profile().MantleDown;
-	// Start the mantle-down's ease-into-wall-lean from this authored point in the montage. Only while actually mantling
-	// down, and only for our configured tag (the delegate is global - it fires for every gameplay event).
-	if (IsMantlingDown() && MantleDownSettings.MantleDownTiltBlendEventTag.IsValid() && EventTag.MatchesTag(MantleDownSettings.MantleDownTiltBlendEventTag))
-	{
-		bMantleDownTiltBlendRequested = true;
-	}
 }

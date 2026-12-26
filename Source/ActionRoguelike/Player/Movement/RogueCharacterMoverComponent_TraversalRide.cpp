@@ -68,13 +68,10 @@ void URogueCharacterMoverComponent::AnchorMantleAtLip()
 	}
 }
 
-// On the wall the capsule takes the whole turn. On the standing side carry its feet with the ledge
-// and inherit only yaw. Feeding pitch and roll back into the upright blend every tick can leave
-// Walking correcting the tilt and looking for a floor while the capsule is still climb-sized.
-FRogueRideMotion URogueCharacterMoverComponent::GetMantleCapsuleMotion(const FRogueRideMotion& Motion, bool bDown) const
+// A top-out can stand upright on a tilting ledge. Carry the feet and yaw once the upright blend starts.
+FRogueRideMotion URogueCharacterMoverComponent::GetMantleUpCapsuleMotion(const FRogueRideMotion& Motion) const
 {
-	const bool bStanding = bDown ? !ShouldMantleDownBlendTilt() : ShouldMantleBlendUpright();
-	if (!bStanding || Motion.Rotation.IsIdentity())
+	if (!ShouldMantleBlendUpright() || Motion.Rotation.IsIdentity())
 	{
 		return Motion;
 	}
@@ -99,7 +96,6 @@ void URogueCharacterMoverComponent::CarryMantleTargets(const FRogueRideMotion& M
 	{
 		MoveTransform(Motion, MantleDownEdgeTransformCache);
 		MoveTransform(Motion, MantleDownHangTransformCache);
-		MantleDownWallNormalCache = Motion.MoveVector(MantleDownWallNormalCache);
 	}
 	else
 	{
