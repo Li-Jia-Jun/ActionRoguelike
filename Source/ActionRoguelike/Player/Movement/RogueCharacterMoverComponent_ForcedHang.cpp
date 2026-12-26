@@ -132,6 +132,43 @@ void URogueCharacterMoverComponent::SampleClimbRide(const FRogueRideMotion* Moti
 }
 
 /**
+ * Cover the whole swing around the grips without widening the map that decides holds and recovery.
+ * 1. Carry a rigid grid with its base. Rebuild on skin because it can bend away from the hands.
+ * 2. March from the grip midpoint across every row, without searching for a lip or a second foothold.
+ * 3. If no seed can be found, keep the normal climb map as a fallback for this tick.
+ */
+const FClimbSurfaceMap& URogueCharacterMoverComponent::RefreshHangContactMap()
+{
+	if (!HasForcedHangCatch() || ForcedHang.bCornerRest)
+	{
+		return ClimbSurfaceMap;
+	}
+
+	FClimbSurfaceMap& Map = ForcedHang.ContactMap;
+	const FVector Pivot = (LeftHandPin.Location + RightHandPin.Location) * 0.5;
+	const FVector Normal = (LeftHandPin.Normal + RightHandPin.Normal).GetSafeNormal(UE_SMALL_NUMBER, ClimbDominantSurfaceNormalCache.GetSafeNormal());
+	const double Extent = FMath::Max(1.f, Profile().ForcedHang.ContactMapHalfExtent);
+	if (ClimbBodyAnchor.Ride.IsMover() && Map.bValid && Map.StartCell != INDEX_NONE
+		&& FMath::IsNearlyEqual(Map.Max.X, Extent) && Map.Origin.Equals(Pivot, 0.5) && Map.Normal.Equals(Normal, 0.01))
+	{
+		return Map;
+	}
+
+	const auto& Surface = Profile().SurfaceMap;
+	FClimbSurfaceMapBuildSettings Grid;
+	Grid.Columns = Grid.Rows = 13; // Odd count puts a sample at the pivot and bounds the trace cost.
+	Grid.Min = FVector2D(-Extent, -Extent);
+	Grid.Max = FVector2D(Extent, Extent);
+	Grid.FrontReach = Surface.ClimbSurfaceMapFrontReach;
+	Grid.BackReach = Surface.ClimbSurfaceMapBackReach;
+	FClimbSurfaceMapSeedRows Seeds;
+	Seeds.HandHeight = Seeds.FeetHeight = 0.0; // Coincident rows disable the separate feet seed.
+	Seeds.SideCells = Surface.ClimbSurfaceMapSeedSideCells;
+	TraceClimbSurfaceMap(Map, Pivot, Normal, Grid, Seeds);
+	return Map.bValid && Map.StartCell != INDEX_NONE ? Map : ClimbSurfaceMap;
+}
+
+/**
  * Sample three tangent planes once on the game thread for both ceiling and forced hangs.
  * 1. Only real map coverage blocks the body. Retain the dominant plane for the recovery estimate.
  * 2. Measure the gap from the outside of the pelvis to its plane, accounting for the pelvis radius.
@@ -155,7 +192,12 @@ void URogueCharacterMoverComponent::UpdateHangContacts()
 		Constraints = GetDefault<URogueHangConstraintComponent>();
 	}
 	const auto& Limbs = Profile().LimbSetup;
-	auto Sample = [this](FRogueHangContact& Contact, const FVector& Center, float Radius)
+	const FClimbSurfaceMap& Map = RefreshHangContactMap();
+	if (HasForcedHangCatch() && !ForcedHang.bCornerRest)
+	{
+		DrawClimbSurfaceMapDebug(Map, bClimbMapSeedRowsFromIdleClip);
+	}
+	auto Sample = [this, &Map](FRogueHangContact& Contact, const FVector& Center, float Radius)
 	{
 		Contact.bConstrain = false;
 		Contact.Radius = Radius;
@@ -175,10 +217,10 @@ void URogueCharacterMoverComponent::UpdateHangContacts()
 		FVector2D UV;
 		FVector Point, Normal;
 		double Coverage = 0.0;
-		if (Radius > 0.f && ClimbSurfaceMap.Locate(Center, UV)
-			&& UV.X >= ClimbSurfaceMap.Min.X && UV.X <= ClimbSurfaceMap.Max.X
-			&& UV.Y >= ClimbSurfaceMap.Min.Y && UV.Y <= ClimbSurfaceMap.Max.Y
-			&& ClimbSurfaceMap.Sample(UV, Point, Normal, &Coverage) && Coverage >= 0.5
+		if (Radius > 0.f && Map.Locate(Center, UV)
+			&& UV.X >= Map.Min.X && UV.X <= Map.Max.X
+			&& UV.Y >= Map.Min.Y && UV.Y <= Map.Max.Y
+			&& Map.Sample(UV, Point, Normal, &Coverage) && Coverage >= 0.5
 			&& (Normal | Contact.Normal) > 0.0)
 		{
 			Contact.bConstrain = true;
@@ -737,6 +779,7 @@ void URogueCharacterMoverComponent::FForcedHangState::Advance(float Dt, double L
 void URogueCharacterMoverComponent::FForcedHangState::EndCatch()
 {
 	Phase = EForcedHangPhase::Inactive;
+	ContactMap.bValid = false;
 	Wall.bForced = Wall.bCeilingCatch = Wall.bStarting = false;
 	Wall.RodWeight = CeilingBlend = 0.f;
 	Destination = EHangReturn::None;

@@ -1155,8 +1155,12 @@ protected:
 		bool bHandRowOnly, double FrontReach = -1.0, double BackReach = -1.0, bool* bOutSeedRowsFromIdleClip = nullptr,
 		const FClimbMapShape* Shape = nullptr) const;
 
-	// Draws ClimbSurfaceMap under game.climbing.DebugSurfaceMap.
-	void DrawClimbSurfaceMapDebug(bool bSeedRowsFromIdleClip) const;
+	// Both the climb map and the forced-hang contact map march over the same world and animated surfaces.
+	void TraceClimbSurfaceMap(FClimbSurfaceMap& OutMap, const FVector& Origin, const FVector& Normal,
+		FClimbSurfaceMapBuildSettings Settings, const FClimbSurfaceMapSeedRows& Seeds) const;
+
+	// Draws the active map under game.climbing.DebugSurfaceMap.
+	void DrawClimbSurfaceMapDebug(const FClimbSurfaceMap& Map, bool bSeedRowsFromIdleClip) const;
 
 	// THE CLIMB FRAME from the map just built: the point = the surface under the body (else the strip's covered surface), the
 	// normal = the map's normals down a strip from the feet row to the hand row, weighted by coverage, lightly smoothed. Writes
@@ -1203,6 +1207,7 @@ protected:
 	void SecureForcedHangGrips(const FClimbHandGrip* Grips);
 	bool TrySecureWallGrips();
 	bool FindForcedHangGrip(int32 Limb, FClimbHandGrip& OutGrip) const;
+	const FClimbSurfaceMap& RefreshHangContactMap();
 	void UpdateHangContacts();
 	void InterruptForcedHangRecovery();
 	void UpdateForcedHangRecovery(bool bLeftWasHanging, bool bRightWasHanging);
@@ -1572,6 +1577,7 @@ protected:
 		double QuietTime = 0.0;
 		double SwingSpeed = 0.0;
 		double SettledTime = 0.0;
+		FClimbSurfaceMap ContactMap; // Grip-centered, used only by the three body spheres during a catch.
 		EHangReturn Destination = EHangReturn::None;
 		bool bCornerRest = false;
 		bool bReturningToCorner = false;

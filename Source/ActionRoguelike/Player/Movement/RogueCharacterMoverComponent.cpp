@@ -1245,6 +1245,10 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin(const USceneComponent* Te
 		MovePoint(Body, ClimbMapBuildCenter);
 		TurnVector(Body, ClimbMapBuildUp);
 	}
+	if (ForcedHang.ContactMap.bValid && ClimbBodyAnchor.Ride.IsMover())
+	{
+		ForcedHang.ContactMap.ApplyRigidMotion(Body.From, Body.To, Body.Rotation, GetUpDirection());
+	}
 
 	// THE CLIMB'S CACHES kept in world space from tick to tick, moved with the body: anything read before it is rebuilt this tick
 	// (the frame seeds the surface map and is smoothed from last tick's), or eased toward a new value (the weight shift), or
@@ -3322,9 +3326,9 @@ void URogueCharacterMoverComponent::RefreshClimbSurface(const FMoverTimeStep& Ti
 		ClimbSurfaceMap.bValid = false;
 	}
 
-	if (bBuiltMap && (bClimbing || ClimbSurfaceMap.StartCell != INDEX_NONE))
+	if (bBuiltMap && (bClimbing || ClimbSurfaceMap.StartCell != INDEX_NONE) && !HasForcedHangCatch())
 	{
-		DrawClimbSurfaceMapDebug(bSeedRowsFromIdleClip);
+		DrawClimbSurfaceMapDebug(ClimbSurfaceMap, bSeedRowsFromIdleClip);
 	}
 }
 
@@ -3502,16 +3506,7 @@ void URogueCharacterMoverComponent::BuildClimbSurfaceMap(FClimbSurfaceMap& OutMa
 	const FVector& PlanePoint, bool bHandRowOnly, double FrontReach, double BackReach, bool* bOutSeedRowsFromIdleClip,
 	const FClimbMapShape* Shape) const
 {
-	const UWorld* World = GetWorld();
 	const FVector N = PlaneNormal.GetSafeNormal();
-	if (!World || N.IsZero())
-	{
-		OutMap = FClimbSurfaceMap();
-		return;
-	}
-	// Gravity's up judges each hit's lean (UpDot); the map's frame is the climber's own up (GetClimbWallUp).
-	const FVector Up = GetUpDirection();
-	const FVector FrameUp = GetClimbWallUp(N);
 
 	// Frame: the capsule centre projected onto the plane (the flat wall the clips are played against), with Up = the climber's up
 	// flattened onto it (gravity's, unless a moving skin rolled the climber) - the same wall frame as the weight shift.
@@ -3530,9 +3525,6 @@ void URogueCharacterMoverComponent::BuildClimbSurfaceMap(FClimbSurfaceMap& OutMa
 	Settings.Max = FVector2D(Profile().SurfaceMap.ClimbSurfaceMapHalfWidth, MapTop);
 	Settings.FrontReach = (FrontReach >= 0.0) ? FrontReach : Profile().SurfaceMap.ClimbSurfaceMapFrontReach;
 	Settings.BackReach = (BackReach >= 0.0) ? BackReach : Profile().SurfaceMap.ClimbSurfaceMapBackReach;
-	Settings.MaxTurnPerCellDegrees = Profile().SurfaceMap.ClimbSurfaceMapMaxTurnPerCell;
-	// Steps the climb climbs over are stepped over by the march too: a riser, a ledge or a recess up to this deep.
-	Settings.StepMaxDepth = FMath::Max(0.0f, Profile().ClimbFrame.ClimbStepOverMaxDepth);
 	// The cell spacing - the same whatever the shape (the shape only adds or drops whole cells).
 	const double SpacingX = (2.0 * Profile().SurfaceMap.ClimbSurfaceMapHalfWidth) / FMath::Max(Profile().SurfaceMap.ClimbSurfaceMapColumns - 1, 1);
 	const double SpacingY = (Profile().SurfaceMap.ClimbSurfaceMapTop - Profile().SurfaceMap.ClimbSurfaceMapBottom) / FMath::Max(Profile().SurfaceMap.ClimbSurfaceMapRows - 1, 1);
@@ -3579,6 +3571,23 @@ void URogueCharacterMoverComponent::BuildClimbSurfaceMap(FClimbSurfaceMap& OutMa
 			Seeds.HandHeight + ClimbCapsuleShift, Seeds.FeetHeight + ClimbCapsuleShift, Profile().SurfaceMap.ClimbSurfaceMapBottom, Profile().SurfaceMap.ClimbSurfaceMapTop);
 	}
 
+	TraceClimbSurfaceMap(OutMap, Origin, N, Settings, Seeds);
+}
+
+void URogueCharacterMoverComponent::TraceClimbSurfaceMap(FClimbSurfaceMap& OutMap, const FVector& Origin, const FVector& Normal,
+	FClimbSurfaceMapBuildSettings Settings, const FClimbSurfaceMapSeedRows& Seeds) const
+{
+	const UWorld* World = GetWorld();
+	if (!World || Normal.IsZero())
+	{
+		OutMap = FClimbSurfaceMap();
+		return;
+	}
+
+	Settings.MaxTurnPerCellDegrees = Profile().SurfaceMap.ClimbSurfaceMapMaxTurnPerCell;
+	Settings.StepMaxDepth = FMath::Max(0.0f, Profile().ClimbFrame.ClimbStepOverMaxDepth);
+	// Gravity's up judges each hit's lean (UpDot); the map's frame is the climber's own up (GetClimbWallUp).
+	const FVector Up = GetUpDirection();
 	// The map only DESCRIBES: each hit records whether a hand or a foot may touch it (IsTouchableSurface) and its lean; a march
 	// carries on over anything, stopping only on geometry.
 	const bool bAllowOverhang = CanClimbCeilings() && IsClimbing();
@@ -3596,7 +3605,7 @@ void URogueCharacterMoverComponent::BuildClimbSurfaceMap(FClimbSurfaceMap& OutMa
 		OutHit.UpDot = static_cast<float>(FVector::DotProduct(Hit.ImpactNormal, Up));
 		return true;
 	};
-	OutMap.BuildFromSeedRows(Origin, N, FrameUp, Settings, Seeds, TraceWall);
+	OutMap.BuildFromSeedRows(Origin, Normal, GetClimbWallUp(Normal), Settings, Seeds, TraceWall);
 }
 
 void URogueCharacterMoverComponent::DrawClimbRollingBallDebug(double BallMs, int32 Sweeps)
@@ -3755,11 +3764,11 @@ void URogueCharacterMoverComponent::DrawClimbRollingBallDebug(double BallMs, int
 	RollingBallTicks = 0; // the next tick starts a fresh window
 }
 
-void URogueCharacterMoverComponent::DrawClimbSurfaceMapDebug(bool bSeedRowsFromIdleClip) const
+void URogueCharacterMoverComponent::DrawClimbSurfaceMapDebug(const FClimbSurfaceMap& Map, bool bSeedRowsFromIdleClip) const
 {
 #if ENABLE_DRAW_DEBUG
 	UWorld* World = GetWorld();
-	if (!World || !ClimbSurfaceMap.bValid || !RogueClimbDebug::IsOn(CVarClimbingDebugSurfaceMap))
+	if (!World || !Map.bValid || !RogueClimbDebug::IsOn(CVarClimbingDebugSurfaceMap))
 	{
 		return;
 	}
@@ -3770,27 +3779,28 @@ void URogueCharacterMoverComponent::DrawClimbSurfaceMapDebug(bool bSeedRowsFromI
 	const FColor BehindColor(255, 140, 0);     // orange: the cell sits behind its flat-wall spot - a flat-wall pose floats here
 	const FColor InFrontColor(60, 140, 255);   // blue: it sits in front - a flat-wall pose would sink in
 	const FColor PlaneColor(150, 150, 150);
-	const bool bSeedRows = ClimbSurfaceMap.HandRow != INDEX_NONE;
+	const bool bContactMap = &Map == &ForcedHang.ContactMap;
+	const bool bSeedRows = !bContactMap && Map.HandRow != INDEX_NONE;
 	// Draw LIFTED off the surface (ClimbSurfaceMapDrawLift, 2 cm): a cell point sits exactly on the wall, and the
 	// wireframe line between two cells is a chord that passes inside a convex curve (by spacing^2 / 8R) or through a bump
 	// between them. Cells lift along their own normal; flat-wall draws along the plane normal. The gaps are measured unlifted.
 	const double Lift = ClimbSurfaceMapDrawLift;
-	const FVector PlaneLift = ClimbSurfaceMap.Normal * Lift;
-	auto LiftedCellPoint = [this, Lift](int32 Column, int32 Row)
+	const FVector PlaneLift = Map.Normal * Lift;
+	auto LiftedCellPoint = [&Map, Lift](int32 Column, int32 Row)
 	{
-		const FClimbSurfaceMapCell& Cell = ClimbSurfaceMap.Cell(Column, Row);
+		const FClimbSurfaceMapCell& Cell = Map.Cell(Column, Row);
 		return Cell.Point + Cell.Normal * Lift;
 	};
 	int32 NumValid = 0;
 	double MinGap = TNumericLimits<double>::Max();
 	double MaxGap = TNumericLimits<double>::Lowest();
-	for (int32 Row = 0; Row < ClimbSurfaceMap.Rows; ++Row)
+	for (int32 Row = 0; Row < Map.Rows; ++Row)
 	{
-		for (int32 Column = 0; Column < ClimbSurfaceMap.Columns; ++Column)
+		for (int32 Column = 0; Column < Map.Columns; ++Column)
 		{
-			const FClimbSurfaceMapCell& Cell = ClimbSurfaceMap.Cell(Column, Row);
+			const FClimbSurfaceMapCell& Cell = Map.Cell(Column, Row);
 			// The cell's FLAT-wall spot: where the clip's pose has a point with this (s, t) as its (u, v).
-			const FVector OnPlane = ClimbSurfaceMap.PlanePoint(ClimbSurfaceMap.CellUV(Column, Row));
+			const FVector OnPlane = Map.PlanePoint(Map.CellUV(Column, Row));
 			if (!Cell.bValid)
 			{
 				// Red = a hole (marched, nothing there); small grey = skipped (outside the body band - unknown, not a hole).
@@ -3799,7 +3809,7 @@ void URogueCharacterMoverComponent::DrawClimbSurfaceMapDebug(bool bSeedRowsFromI
 				continue;
 			}
 			++NumValid;
-			const double Gap = -ClimbSurfaceMap.HeightAbovePlane(Cell.Point);  // > 0 = behind the flat wall
+			const double Gap = -Map.HeightAbovePlane(Cell.Point);  // > 0 = behind the flat wall
 			MinGap = FMath::Min(MinGap, Gap);
 			MaxGap = FMath::Max(MaxGap, Gap);
 			const FVector Surface = LiftedCellPoint(Column, Row);
@@ -3815,10 +3825,10 @@ void URogueCharacterMoverComponent::DrawClimbSurfaceMapDebug(bool bSeedRowsFromI
 			}
 			// The seed rows' own segments are drawn thicker. A STEP between two cells (a riser the march stepped over, or a step
 			// down it landed on: FClimbSurfaceMap::StepBetween) is amber, with its height at the middle.
-			const bool bSeedRow = bSeedRows && (Row == ClimbSurfaceMap.HandRow || Row == ClimbSurfaceMap.FeetRow);
+			const bool bSeedRow = bSeedRows && (Row == Map.HandRow || Row == Map.FeetRow);
 			auto DrawLink = [&](int32 OtherColumn, int32 OtherRow, float Thickness)
 			{
-				const FClimbSurfaceMapCell& Other = ClimbSurfaceMap.Cell(OtherColumn, OtherRow);
+				const FClimbSurfaceMapCell& Other = Map.Cell(OtherColumn, OtherRow);
 				const FVector OtherSurface = LiftedCellPoint(OtherColumn, OtherRow);
 				const double Step = FClimbSurfaceMap::StepBetween(Cell.Point, Cell.Normal, Other.Point, Other.Normal);
 				if (FMath::Abs(Step) > 2.0)
@@ -3833,11 +3843,11 @@ void URogueCharacterMoverComponent::DrawClimbSurfaceMapDebug(bool bSeedRowsFromI
 					DrawDebugLine(World, Surface, OtherSurface, CellColor, false, -1.0f, 0, Thickness);
 				}
 			};
-			if (Column + 1 < ClimbSurfaceMap.Columns && ClimbSurfaceMap.Cell(Column + 1, Row).bValid)
+			if (Column + 1 < Map.Columns && Map.Cell(Column + 1, Row).bValid)
 			{
 				DrawLink(Column + 1, Row, bSeedRow ? 2.0f : 0.5f);
 			}
-			if (Row + 1 < ClimbSurfaceMap.Rows && ClimbSurfaceMap.Cell(Column, Row + 1).bValid)
+			if (Row + 1 < Map.Rows && Map.Cell(Column, Row + 1).bValid)
 			{
 				DrawLink(Column, Row + 1, 0.5f);
 			}
@@ -3848,50 +3858,50 @@ void URogueCharacterMoverComponent::DrawClimbSurfaceMapDebug(bool bSeedRowsFromI
 	if (bSeedRows)
 	{
 		const TCHAR* Source = bSeedRowsFromIdleClip ? TEXT("idle clip") : TEXT("fallback height");
-		const FVector HandLabel = ClimbSurfaceMap.PlanePoint(ClimbSurfaceMap.CellUV(0, ClimbSurfaceMap.HandRow)) + PlaneLift
-			- ClimbSurfaceMap.Right * 15.0;
-		const int32 Holds = ClimbSurfaceMap.CountHandRowCells(Profile().Detection.ClimbHandWindowHalfWidth);
-		const FString Lip = (ClimbSurfaceMap.HandRowDrop > 0.5f) ? FString::Printf(TEXT(", on a lip %.0f cm below"), ClimbSurfaceMap.HandRowDrop) : FString();
+		const FVector HandLabel = Map.PlanePoint(Map.CellUV(0, Map.HandRow)) + PlaneLift
+			- Map.Right * 15.0;
+		const int32 Holds = Map.CountHandRowCells(Profile().Detection.ClimbHandWindowHalfWidth);
+		const FString Lip = (Map.HandRowDrop > 0.5f) ? FString::Printf(TEXT(", on a lip %.0f cm below"), Map.HandRowDrop) : FString();
 		DrawDebugString(World, HandLabel, FString::Printf(TEXT("hand row (%s%s): %d hold(s)"), Source, *Lip, Holds),
 			nullptr, Holds >= Profile().Detection.ClimbHandRowMinCells ? FColor::White : FColor::Red, -1.0f, false, 1.0f);
-		if (ClimbSurfaceMap.FeetRow != INDEX_NONE)
+		if (Map.FeetRow != INDEX_NONE)
 		{
-			const FVector FeetLabel = ClimbSurfaceMap.PlanePoint(ClimbSurfaceMap.CellUV(0, ClimbSurfaceMap.FeetRow)) + PlaneLift
-				- ClimbSurfaceMap.Right * 15.0;
-			const bool bFeetWall = ClimbSurfaceMap.FeetSeedCell != INDEX_NONE;
+			const FVector FeetLabel = Map.PlanePoint(Map.CellUV(0, Map.FeetRow)) + PlaneLift
+				- Map.Right * 15.0;
+			const bool bFeetWall = Map.FeetSeedCell != INDEX_NONE;
 			DrawDebugString(World, FeetLabel, FString::Printf(TEXT("feet row (%s): %s"), Source,
 				bFeetWall ? TEXT("braced") : TEXT("hanging")), nullptr, bFeetWall ? FColor::White : FColor::Orange, -1.0f, false, 1.0f);
-			if (ClimbSurfaceMap.Cells.IsValidIndex(ClimbSurfaceMap.FeetSeedCell))
+			if (Map.Cells.IsValidIndex(Map.FeetSeedCell))
 			{
-				const FClimbSurfaceMapCell& FeetSeed = ClimbSurfaceMap.Cells[ClimbSurfaceMap.FeetSeedCell];
+				const FClimbSurfaceMapCell& FeetSeed = Map.Cells[Map.FeetSeedCell];
 				DrawDebugCircle(World, FeetSeed.Point + FeetSeed.Normal * (Lift + 0.5), 5.0f, 12, FColor::White, false, -1.0f, 0, 0.8f,
-					ClimbSurfaceMap.Right, FVector::CrossProduct(FeetSeed.Normal, ClimbSurfaceMap.Right).GetSafeNormal(), false);
+					Map.Right, FVector::CrossProduct(FeetSeed.Normal, Map.Right).GetSafeNormal(), false);
 			}
 		}
 	}
 
 	// The flat wall's outline (the grid's extent laid flat on the frame's plane) and a readout of the gap range.
 	const FVector Corners[4] = {
-		ClimbSurfaceMap.PlanePoint(ClimbSurfaceMap.Min) + PlaneLift,
-		ClimbSurfaceMap.PlanePoint(FVector2D(ClimbSurfaceMap.Max.X, ClimbSurfaceMap.Min.Y)) + PlaneLift,
-		ClimbSurfaceMap.PlanePoint(ClimbSurfaceMap.Max) + PlaneLift,
-		ClimbSurfaceMap.PlanePoint(FVector2D(ClimbSurfaceMap.Min.X, ClimbSurfaceMap.Max.Y)) + PlaneLift };
+		Map.PlanePoint(Map.Min) + PlaneLift,
+		Map.PlanePoint(FVector2D(Map.Max.X, Map.Min.Y)) + PlaneLift,
+		Map.PlanePoint(Map.Max) + PlaneLift,
+		Map.PlanePoint(FVector2D(Map.Min.X, Map.Max.Y)) + PlaneLift };
 	for (int32 Index = 0; Index < 4; ++Index)
 	{
 		DrawDebugLine(World, Corners[Index], Corners[(Index + 1) % 4], PlaneColor, false, -1.0f, 0, 0.5f);
 	}
 	// The start cell (the hand seed): a white ring (the march grew from here), just above its lifted point.
-	if (ClimbSurfaceMap.Cells.IsValidIndex(ClimbSurfaceMap.StartCell))
+	if (Map.Cells.IsValidIndex(Map.StartCell))
 	{
-		const FClimbSurfaceMapCell& Start = ClimbSurfaceMap.Cells[ClimbSurfaceMap.StartCell];
+		const FClimbSurfaceMapCell& Start = Map.Cells[Map.StartCell];
 		DrawDebugCircle(World, Start.Point + Start.Normal * (Lift + 0.5), 5.0f, 12, FColor::White, false, -1.0f, 0, 0.8f,
-			ClimbSurfaceMap.Right, FVector::CrossProduct(Start.Normal, ClimbSurfaceMap.Right).GetSafeNormal(), false);
+			Map.Right, FVector::CrossProduct(Start.Normal, Map.Right).GetSafeNormal(), false);
 	}
 	const FString Readout = NumValid > 0
-		? FString::Printf(TEXT("surface map %d/%d cells, gap to the flat wall %+.0f .. %+.0f cm"),
-			NumValid, ClimbSurfaceMap.Cells.Num(), MinGap, MaxGap)
-		: FString::Printf(TEXT("surface map 0/%d cells - no hold at the hand row"), ClimbSurfaceMap.Cells.Num());
-	DrawDebugString(World, Corners[2] + ClimbSurfaceMap.Normal * 10.0f, Readout, nullptr, FColor::White, -1.0f, false, 1.0f);
+		? FString::Printf(TEXT("%s %d/%d cells, gap to the flat wall %+.0f .. %+.0f cm"), bContactMap ? TEXT("forced hang") : TEXT("surface map"),
+			NumValid, Map.Cells.Num(), MinGap, MaxGap)
+		: FString::Printf(TEXT("surface map 0/%d cells - no hold at the hand row"), Map.Cells.Num());
+	DrawDebugString(World, Corners[2] + Map.Normal * 10.0f, Readout, nullptr, FColor::White, -1.0f, false, 1.0f);
 #endif
 }
 

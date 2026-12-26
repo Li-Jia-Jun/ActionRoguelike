@@ -117,6 +117,11 @@ struct ACTIONROGUELIKE_API FClimbForcedHangSettings
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm", ClampMin = "0", UIMax = "48"))
 	float GripSpacing = 10.f;
 
+	// Distance along the surface from the grip midpoint to each edge of the square used for body contacts.
+	// The grid has 13 samples per axis. Increasing the extent also increases the space between samples.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm", ClampMin = "1", UIMin = "75", UIMax = "250"))
+	float ContactMapHalfExtent = 150.f;
+
 	// Seconds for both visible palms to move from the interrupted stride to the catch.
 	// The swing loads the holds immediately. Zero snaps the hands into place.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "s", ClampMin = "0"))
