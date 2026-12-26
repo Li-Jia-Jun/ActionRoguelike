@@ -593,7 +593,7 @@ void URogueCharacterMoverComponent::HandlePreSimulationTick(const FMoverTimeStep
 		ApplyClimbVisualEase();
 	}
 	RefreshClimbTurnInPlace(InputCmd);       // advance a re-grip already in flight before measuring the new surface
-	RefreshClimbCapsuleSize();               // the climb capsule in a climb mode, the walking one out of it (where it fits)
+	RefreshClimbCapsuleSize();               // use the capsule for the upcoming move, including a mantle landing
 	RefreshClimbSurface(TimeStep, InputCmd); // the surface map -> the climb frame -> grab / stay / move (the hands decide)
 	RefreshGetUpGround();                    // lying on walkable ground (the climb's frame, a corner turn's rest): no moves, input gets up
 	RefreshClimbEntry();                     // the grab's approach + brace: arrived, pose ready -> the limb IK arms
@@ -786,12 +786,14 @@ void URogueCharacterMoverComponent::RefreshClimbCapsuleSize()
 		ApplyClimbVisualEase(); // the mesh on its new base (with the root ease over it), the camera boom too
 	}
 
-	// In any climb mode (climb, mantle, corner turn): the climb size and offset. Out of them: the walking size, no offset.
+	// Match URogueMantleTransition's start-state check. Walking needs its full capsule for
+	// the first floor test when correcting residual tilt. Keep the fit checks below.
+	const bool bLanding = IsMantling() && !GetSyncState().LayeredMoves.HasMove<FLayeredMove_AnimRootMotion>();
 	const float Scale = FMath::Max(Capsule->GetShapeScale(), UE_KINDA_SMALL_NUMBER);
 	float ClimbRadius = 0.0f;
 	float ClimbHalfHeight = 0.0f;
 	GetClimbCapsuleSize(ClimbRadius, ClimbHalfHeight);
-	const bool bClimbSize = IsInClimbState();
+	const bool bClimbSize = IsInClimbState() && !bLanding;
 	const float WantedRadius = bClimbSize ? ClimbRadius / Scale : WalkingCapsuleRadius; // unscaled
 	const float WantedHalfHeight = FMath::Max(bClimbSize ? ClimbHalfHeight / Scale : WalkingCapsuleHalfHeight, WantedRadius);
 	const float WantedShift = bClimbSize ? GetClimbCapsuleOffset() : 0.0f; // scaled
@@ -7575,6 +7577,13 @@ ERogueMantleLip URogueCharacterMoverComponent::FindMantleLip(const FVector& Feet
 	return ERogueMantleLip::Found;
 }
 
+// Keep the first window's feet target in the wall frame. A horizontal pullback would lose
+// clearance and also change the target's height along the wall as the face tilts.
+static FVector MantleEdgeFeet(const FVector& Lip, const FVector& WallUp, const FVector& WallNormal, const FClimbMantleUpSettings& Settings)
+{
+	return Lip + WallUp * Settings.MantleEdgeUp + WallNormal * Settings.MantleEdgeBackward;
+}
+
 void URogueCharacterMoverComponent::RefreshMantleProbe()
 {
 	const auto& MantleUpSettings = Profile().MantleUp;
@@ -7808,11 +7817,9 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 
 		// Two warp targets for the two-phase (up-then-over) path (both FEET targets via WarpToFeetLocation):
 		//  - Landing ("forward"): the swept capsule's rest feet on top - where the character actually ends up standing.
-		//  - Edge ("up"): at the lip, nudged up MantleEdgeUp and back MantleEdgeBackward, so phase 1 goes mostly straight UP to
-		//    just inside the lip rather than diagonally out over it (which would clip the corner). This is the fallback edge -
-		//    the same target BeginMantle's precise scan writes, which overrides it at commit.
+		//  - Edge ("up"): use this lip as a fallback if the precise scan at commit misses.
 		MantleLandingTransformCache = FTransform(LandingQuat, RestFeet);
-		MantleEdgeTransformCache = FTransform(LandingQuat, LipPoint + WallUp * MantleUpSettings.MantleEdgeUp - IntoWall * MantleUpSettings.MantleEdgeBackward);
+		MantleEdgeTransformCache = FTransform(LandingQuat, MantleEdgeFeet(LipPoint, WallUp, WallNormal, MantleUpSettings));
 	}
 
 #if ENABLE_DRAW_DEBUG
@@ -7933,10 +7940,9 @@ bool URogueCharacterMoverComponent::ComputePreciseMantleEdge(FTransform& OutEdge
 
 	const FVector LipPoint = LipSum / LipCount;
 
-	// Feet warp target: at the lip, nudged onto the ledge by MantleEdgeBackward so the feet clear the corner. Face onto
-	// the ledge, kept vertical (same convention as the landing / climb orientation).
+	// The offset follows the wall. The target heading remains upright, as on the landing.
 	const FRotator LandingRot = UMovementUtils::ApplyGravityToOrientationIntent((-WallNormal).ToOrientationRotator(), GetWorldToGravityTransform(), true);
-	OutEdge = FTransform(LandingRot.Quaternion(), LipPoint + WallUp * MantleUpSettings.MantleEdgeUp - IntoWall * MantleUpSettings.MantleEdgeBackward);
+	OutEdge = FTransform(LandingRot.Quaternion(), MantleEdgeFeet(LipPoint, WallUp, WallNormal, MantleUpSettings));
 
 #if ENABLE_DRAW_DEBUG
 	if (RogueClimbDebug::IsOn(CVarClimbingDebugMantle))
@@ -8122,10 +8128,8 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 		// not to move this target.)
 		MantleDownHangTransformCache = FTransform(HangQuat, HangFeet);
 
-		// "Forward" warp target: the true lip pivot, nudged back onto the top (HORIZONTALLY, so the nudge is a constant
-		// inset from the edge at any tilt) so the feet land just inside the edge. Upright, facing OUT over the drop
-		// (+WallNormal) - the rotation warp snaps the loose approach angle to this before the down window turns the
-		// character 180 to face the wall.
+		// The lip pivot starts facing out over the drop. BeginMantleDown adds the turn already
+		// authored by the time the first window ends.
 		const FRotator EdgeRot = UMovementUtils::ApplyGravityToOrientationIntent(WallNormal.ToOrientationRotator(), GetWorldToGravityTransform(), true);
 		const FVector LipFeet = LipPoint - WallNormalHoriz * MantleDownSettings.MantleDownEdgeBackward;
 		MantleDownEdgeTransformCache = FTransform(EdgeRot.Quaternion(), LipFeet);
@@ -8266,6 +8270,21 @@ bool URogueCharacterMoverComponent::BeginMantleDown()
 	// Each drop starts HOLDING upright; the tilt blend waits for the montage's gameplay event. (When the tag is unset,
 	// ShouldMantleDownBlendTilt() returns true immediately - blend into the lean at entry.)
 	bMantleDownTiltBlendRequested = false;
+
+	// Correct an oblique approach by first contact without undoing the clip's turn. The
+	// lip target faces out plus the yaw already authored at the end of the forward window.
+	TArray<FMotionWarpingWindowData> Windows;
+	UMotionWarpingUtilities::GetMotionWarpingWindowsForWarpTargetFromAnimation(
+		MantleDownSettings.MantleDownMontage, MantleDownSettings.MantleDownForwardWarpTargetName, Windows);
+	if (!Windows.IsEmpty())
+	{
+		const FQuat ClipTurn = UMotionWarpingUtilities::ExtractRootMotionFromAnimation(
+			MantleDownSettings.MantleDownMontage, 0.f, Windows[0].EndTime).GetRotation();
+		const FQuat MeshRotation = GetBaseVisualComponentTransform().GetRotation();
+		const FQuat ActorTurn = MeshRotation * ClipTurn * MeshRotation.Inverse();
+		const FQuat Yaw(FVector::UpVector, ActorTurn.GetTwistAngle(FVector::UpVector));
+		MantleDownEdgeTransformCache.SetRotation((MantleDownEdgeTransformCache.GetRotation() * Yaw).GetNormalized());
+	}
 
 	// Warp targets from the per-tick probe (already validated -> always-succeed). Two-phase: "forward" -> the lip pivot
 	// over the edge, "down" -> the hang on the face. Set BEFORE the layered move ticks (see BeginMantle for the ordering).

@@ -35,9 +35,9 @@ Both work on walls tilted up to ±40°. The one rule to remember for the top-out
 - **Probe the face wall-relative, the landing world-space:**
   - rays into the face go along `−WallNormal`, with origins at the tilted body's real bottom (`center − WallUp·(CapHH + ClimbCapsuleShift)`);
   - the landing and the capsule fit stay world-vertical, because the character stands upright on top.
-- **Event-gated rotation:** the mode turns the capsule itself; the clip can't. A clip's pose is upright in the mesh's frame, and that frame is the capsule's, tilted to the wall by a different angle on every wall.
-  - The capsule keeps its entry rotation until the montage fires its blend event, then eases (`QInterpTo`), so the change lands on the authored frame instead of snapping at entry.
-  - **The eased rotation is applied on every tick it changes**, not only on ticks the root motion moves the capsule. A clip's tail often has a planted root (no translation, no rotation). Gating the move on root motion alone froze the ease part-way there, and the next mode snapped the rest in one tick. Fixed in both modes (2026-12-13): PIE-verified on the mantle up, not yet on the mantle down.
+- **Event-gated tilt.** The movement mode controls the capsule's up axis. Mantle down also follows the turn from the clip and rotation warp.
+  - A configured gameplay event holds the entry tilt until the authored frame. The capsule then eases toward the destination tilt.
+  - Apply the eased rotation every tick, including frames with a planted root. Otherwise the ease freezes in the clip's tail and the next mode snaps through the remaining angle.
   - **Finish before the blend-out.** The mode hands off when the montage *starts* blending out (`Montage_IsPlaying` turns false, so the root-motion move ends), not at its last frame. `QInterpTo` is ~95% done `3 / speed` seconds after the event (0.37 s at 8), so fire the event at least that long before the blend-out starts.
   - The montage's Blend In / Out can't hide a turn that's left over: they blend the pose inside the mesh's frame, never the frame itself.
 - **Gotcha: custom action system, not stock GAS.** A montage "gameplay event" notify must go through `URogueActionSystemBlueprintLibrary::SendGameplayEventToActor`. Stock "Send Gameplay Event to Actor" targets `UAbilitySystemComponent` and does nothing here.
@@ -97,7 +97,7 @@ mantle if   MantleMinLedgeHeightFromFeet ≤ lip rise ≤ MantleMaxLedgeHeightFr
 
 ### Precise lip at commit (`ComputePreciseMantleEdge`)
 - The same lip march on `MantleLipLateralSamples` (3) columns across `±MantleLipScanHalfWidth`. Each column is refined with `MantleLipScanIterations` (6) bisections (error `step / 2ⁿ`), and the lips are averaged; a column with no lip is dropped. Run once, at commit.
-- **The `MantleUp` target:** the lip, nudged up `MantleEdgeUp` and back `MantleEdgeBackward`, so the first window goes mostly straight up rather than diagonally out over the corner.
+- **The `MantleUp` feet target** uses the same wall frame as the climb. Both the fallback and precise scans use `Lip + WallUp * MantleEdgeUp + WallNormal * MantleEdgeBackward`. This preserves clearance as the wall tilts. A horizontal 20 cm pullback at 40° gives only 15.3 cm of clearance and shifts the target 12.9 cm along the wall.
   - The arming probe writes the same target from its own lip as a fallback; the commit overrides it.
 - Independent of the landing, so a lip **higher** than the walk surface works.
 - Uses the same `Feet` origin as the arming probe (with `GetClimbSampleUpBias`), or the columns' lips don't line up with the one that armed.
@@ -127,13 +127,15 @@ On 30–40° walls leaning away, world-up assumptions break: the probes started 
 | `MantleGetUpMaxBendDegrees` | 30° | With a get-up clip, a top the face meets at less than this (the face vs the landing's top) isn't mantled: the climb crawls over the crest and gets up ([Get up: shallow tops](get-up.md#shallow-tops-no-mantle)) |
 | `MantleFitSweepClearance` | 40 cm | How far above the landing the fit sweep starts (and how far below it reaches) |
 | `MantleLipScanIterations` / `MantleLipLateralSamples` / `MantleLipScanHalfWidth` | 6 / 3 / 20 cm | The commit scan: bisections per column, columns, their spread |
-| `MantleEdgeUp` / `MantleEdgeBackward` | 10 / 10 cm | The `MantleUp` target's nudge off the lip |
+| `MantleEdgeUp` / `MantleEdgeBackward` | 10 / 10 cm | Distance up the wall and outward along its normal. `DA_Climb_Default` uses 5 / 20 cm |
 | `MantleUprightBlendEventTag` | unset | The montage's gameplay event that starts the upright ease. Unset = ease from the first frame |
 | `MantleUprightBlendSpeed` | 8 | The ease's `QInterpTo` speed: ~95% done `3 / speed` seconds after the event. 0 = snap |
 
 ### Capsule tilt
 - While climbing, the capsule lies against the wall (`MakeFromZX(WallUp, −WallNormal)`, `bAlignToClimbSurface`, from the climb frame), and the mantle probes shift **along the wall** (`OnClimbAdditionalOffset` through `GetClimbSampleUpBias`).
-- The mantle inherits that tilt and eases upright (`MantleUprightBlendSpeed`) only on the event.
+- The mantle inherits the climb's tilt. An empty `MantleUprightBlendEventTag` starts the upright blend on the first frame. On an overhang this swings the head through the face while the capsule centre is still below the lip. A vertical wall hides the problem because the capsule starts upright.
+- `DA_Climb_Default` listens for `GameplayEvent.Player.AnimMantleStartUprightBlending`. The gameplay notify in `Climb_To_MantleUp_RootMotion_Montage` fires at **1.00 s** after the head clears the edge. The pull-up warp ends at 1.497 s and the forward warp starts at 1.503 s. The upright blend overlaps the end of the pull-up so speed 4 has time to settle before the handoff around 1.95 s.
+- When tuning another clip, compare a vertical wall with `TestClimbing` Cube13 (30° overhang) and Cube14 (40°). Check the head and upper spine relative to the face and top during the pull, then check the residual capsule tilt on the last mantle frame.
 
 ### A get-up for slabs
 Considered on 2026-12-13 for slab top-outs, where the wall clip's fold over a 90° corner is too much for a shallow one. Deferred once the upright fix made the wall clip read fine. Built on 2026-12-17 as its own rule, [Get up](get-up.md): it fires when the body lies on walkable ground, not at a lip, so a steep top still mantles. A shallow one, which the face meets at under `MantleGetUpMaxBendDegrees` (30°), isn't mantled at all: the climb crawls over the crest and gets up there ([Get up: shallow tops](get-up.md#shallow-tops-no-mantle)). The design it started from (the built get-up handles the frame gap in code instead: it holds the mesh where the climb had it and eases it in with the montage's blend weight, and a clip that lies down by its root needs no 90° turn):
@@ -159,10 +161,16 @@ Considered on 2026-12-13 for slab top-outs, where the wall clip's fold over a 90
 - Walking off an edge still just falls; mantle down is button-only.
 
 ### Motion
-- **Warp:** `MantleDownForward` = the lip pivot (upright, facing out); `MantleDownDown` = the hang (wall-tilted, facing in, the climb's own pose).
-  - Enable **rotation warp on the down window**: the ~180° turn to face the wall and the approach-angle snap resolve there.
-- **Rotation:** the ~180° facing turn rides the clip and warp. The event gates only the tilt.
-  - It reads the probe-cached face normal (`GetMantleDownWallNormal`), because there's no climb frame while the character is out over the edge (none carries through a traversal).
+Enable **Warp to Feet Location** and **Warp Rotation** in both windows of `MantleDown_To_Climb_L_RootMotion_Montage`.
+
+1. **Approach the lip.** `MantleDownForward` ends at 1.065 s. `BeginMantleDown` reads the clip's root yaw up to that window's end and adds it to the heading out over the edge. This corrects an oblique approach while keeping the partial turn already in the pose.
+2. **Tilt as the hand reaches the lip.** The montage sends `GameplayEvent.Player.AnimMantleDownStartUprightBlending` at 1.00 s. Match this in `MantleDownTiltBlendEventTag`. The event starts the up-axis blend toward the wall. The clip and warp continue turning the character.
+3. **Drop into the hang.** `MantleDownDown` runs from 1.102 s to 2.472 s and aims for the tilted hang facing the wall. `URogueMantleDownMode` reads the cached face normal because the character is over the edge and has no live climb frame yet.
+
+**Why the pivot matters.** Mover has already turned the warped feet trajectory into capsule movement. Changing the tilt around the capsule centre slides the feet and the gripping hand. Preserve the same visual root by adding `WarpedRotation * RootOffset − AppliedRotation * RootOffset` to the capsule's displacement, where `RootOffset` runs from the capsule centre to the mesh root.
+
+On Cube14 in `TestClimbing`, a late event lets the upright torso travel into the overhang before the tilt starts. Check the lead wrist as the character turns over the lip, then the facing direction at the handoff. The clip drives the hands during the drop. Climb pins resume afterward.
+
 - **Input:** `FRogueTraversalInputs::bWantsToMantleDown`. It's one unified traversal input struct, so a future dash or corner input adds a bool, not a class.
 
 ### Hand-off to the climb
@@ -179,12 +187,12 @@ the climb holds the lip  ⇐ that ≤ ClimbHandRowLipSearch              (or ≤
 - **No entry phase:** the limb pins arm at once.
 - **Debug:** the hand row's label reads `on a lip N cm below` while it holds the lip (`game.climbing.DebugSurfaceMap`).
 
-### Remaining
-- Montage with the two windows plus rotation warp on the down window → `MantleDownMontage`.
+### Setup for another character
+- Assign the montage and the two window names in the climb profile's **Traversal → Mantle Down** section.
 - `IMC_DefaultPlayer` binds **R** to `IA_MantleDown`. Assign that action to the player Blueprint's `Input_MantleDown`.
-- The tilt-blend event notify → `MantleDownTiltBlendEventTag` (through the action system).
-- The montage → climb-hang seam (the end-pose recipe below, blending into the hang).
-- Verify real root motion (below), validate in-editor, and tune **Traversal → Mantle Down** in the climb profile.
+- Match the tilt notify's gameplay tag to `MantleDownTiltBlendEventTag` in the profile.
+- Check the transition from the montage into the hanging idle on a vertical wall and an overhang.
+- Verify the clip has real root motion using the checks below.
 ## Root motion: the retarget fix
 - **Symptom:** while warping, the mesh drifts out of the capsule, even though `HasRootMotion()` is true and the capsule lands on target.
 - **Cause:** the pack is UE4 Manny retargeted to UE5 Manny, and a misconfigured root-motion op left the target root flat. The capsule only moved because **SkewWarp adds translation when the anim supplies none**.
@@ -219,6 +227,9 @@ fade rate = 3 / montage Blend In        (FInterpTo: ~95% done by the end of the 
 - **Tune** with the montage's Blend In: the IK and the weight shift follow it.
 
 ## End pose: montage → locomotion
+
+`RefreshClimbCapsuleSize` requests the walking capsule on the mantle-up exit tick using the same check as `URogueMantleTransition`. The starting sync state must have no active or queued animation root-motion move. A move can expire a tick before Mover removes it. Restoring at expiry can change the capsule twice, while waiting for Walking can leave its first floor check using the short climbing capsule. The normal fit and push-out checks still apply.
+
 - **Problem:** the mantle ends in a tall arms-down stand far from the aim idle, so handing back to locomotion popped.
 - **Fix: three levers together**, each closing a different gap:
   - **cut the montage tail** to shrink the pose distance at the source;

@@ -36,8 +36,7 @@ void URogueMantleDownMode::GenerateMove_Implementation(const FMoverTickStartData
 
 void URogueMantleDownMode::SimulationTick_Implementation(const FSimulationTickParams& Params, FMoverTickEndData& OutputState)
 {
-	// Executes the (root-motion) proposed move against the world, sliding on contact so the capsule tracks the
-	// edge/face instead of tunnelling. Mirrors URogueMantleMode::SimulationTick, with the orientation blend inverted.
+	// Follow the warped feet over the lip while the capsule tilts into the hanging pose.
 	UMoverComponent* MoverComp = GetMoverComponent();
 	const FMoverTickStartData& StartState = Params.StartState;
 	USceneComponent* UpdatedComponent = Params.MovingComps.UpdatedComponent.Get();
@@ -55,48 +54,43 @@ void URogueMantleDownMode::SimulationTick_Implementation(const FSimulationTickPa
 	OutputSyncState.MoveDirectionIntent = (ProposedMove.bHasDirIntent ? ProposedMove.DirectionIntent : FVector::ZeroVector);
 
 	const float DeltaSeconds = Params.TimeStep.StepMs * 0.001f;
-	const FRotator StartingOrient = StartingSyncState->GetOrientation_WorldSpace();
-	const FRotator TargetOrient = UMovementUtils::ApplyAngularVelocityToRotator(StartingOrient, ProposedMove.AngularVelocityDegrees, DeltaSeconds);
+	const FQuat StartingOrient = StartingSyncState->GetOrientation_WorldSpace().Quaternion();
+	const FQuat WarpedOrient = UMovementUtils::ApplyAngularVelocityToQuat(StartingOrient, ProposedMove.AngularVelocityDegrees, DeltaSeconds);
+	FQuat TargetOrientQuat = WarpedOrient;
 
-	FQuat TargetOrientQuat = TargetOrient.Quaternion();
-	// The clip/warp turn (the ~180deg swing to face the wall) rides in the proposed angular velocity: capture its facing.
-	const FVector ClipForward = TargetOrientQuat.GetForwardVector();
-
-	// Orientation: HOLD upright (the standing entry pose) until the montage signals the tilt blend, then ease into the
-	// wall lean so we land on climb's exact wall-tilted orientation. Inverse of URogueMantleMode's hold-tilt-then-upright.
-	// The face normal comes from the probe's cached detected plane (NOT the live grid, which the forward sweep loses
-	// mid-traversal while the character is out over the edge).
+	// The montage is still turning at the lip. Tilt the up axis independently, keeping the
+	// heading supplied by the clip and rotation warp throughout the turn.
 	const URogueCharacterMoverComponent* RogueMoverComp = Cast<URogueCharacterMoverComponent>(MoverComp);
 	const FVector WallNormal = RogueMoverComp ? RogueMoverComp->GetMantleDownWallNormal() : FVector::ZeroVector;
-
+	const FVector Up = MoverComp->GetUpDirection();
 	if (RogueMoverComp && RogueMoverComp->ShouldMantleDownBlendTilt() && !WallNormal.IsNearlyZero())
 	{
-		// After the event: ease toward the wall lean - up-axis follows the wall's up-slope, forward faces into the wall
-		// (-WallNormal), matching climb's MakeFromZX(WallUp, -WallNormal) so the hand-off to Climbing doesn't pop.
-		const FVector UpDir = MoverComp->GetUpDirection();
-		FVector WallUp = (UpDir - UpDir.ProjectOnToNormal(WallNormal)).GetSafeNormal();
-		if (WallUp.IsNearlyZero()) { WallUp = UpDir; }
-		const FQuat WallTilt = FRotationMatrix::MakeFromZX(WallUp, -WallNormal).ToQuat();
-		const float BlendSpeed = RogueMoverComp->GetMantleDownTiltBlendSpeed();
-		TargetOrientQuat = (BlendSpeed > 0.0f)
-			? FMath::QInterpTo(StartingOrient.Quaternion(), WallTilt, DeltaSeconds, BlendSpeed)
-			: WallTilt;
+		const FVector WallUp = FVector::VectorPlaneProject(Up, WallNormal).GetSafeNormal(UE_SMALL_NUMBER, Up);
+		const FQuat ToWall = FQuat::FindBetweenNormals(StartingOrient.GetUpVector(), WallUp);
+		const float Speed = RogueMoverComp->GetMantleDownTiltBlendSpeed();
+		const float Alpha = Speed > 0.f ? FMath::Min(1.f, Speed * DeltaSeconds) : 1.f;
+		const FVector TiltedUp = FQuat::Slerp(FQuat::Identity, ToWall, Alpha).RotateVector(StartingOrient.GetUpVector());
+		TargetOrientQuat = FRotationMatrix::MakeFromZX(TiltedUp, WarpedOrient.GetForwardVector()).ToQuat();
 	}
 	else if (CommonLegacySettings->bShouldRemainVertical)
 	{
-		// Before the event: stay upright, yaw following the clip/warp turn (keep ClipForward but force vertical up).
-		TargetOrientQuat = FRotationMatrix::MakeFromZX(MoverComp->GetUpDirection(), ClipForward).ToQuat();
+		TargetOrientQuat = FRotationMatrix::MakeFromZX(Up, WarpedOrient.GetForwardVector()).ToQuat();
 	}
 
 	// Judged on the FINAL orientation (after the upright hold / tilt ease), not the root motion's rotation: a planted root
 	// at the clip's end (no translation, no rotation) skipped the move when gated on root motion alone, freezing the tilt
 	// ease part-way and leaving the climb to snap the rest. Same fix as URogueMantleMode.
-	const bool bIsOrientationChanging = !StartingOrient.Quaternion().Equals(TargetOrientQuat);
+	const bool bIsOrientationChanging = !StartingOrient.Equals(TargetOrientQuat);
 
 	FHitResult Hit(1.0f);
 	FMovementRecord MoveRecord;
 	MoveRecord.SetDeltaSeconds(DeltaSeconds);
-	FVector MoveDelta = ProposedMove.LinearVelocity * DeltaSeconds;
+	// Mover has already converted the feet's warped translation into a capsule delta using
+	// WarpedOrient. If we replace that rotation about the capsule centre, the feet move
+	// a second time. Reconstruct the centre around the same visual root instead.
+	const FVector RootOffset = UpdatedComponent->GetComponentScale() * MoverComp->GetBaseVisualComponentTransform().GetLocation();
+	const FVector MoveDelta = ProposedMove.LinearVelocity * DeltaSeconds
+		+ WarpedOrient.RotateVector(RootOffset) - TargetOrientQuat.RotateVector(RootOffset);
 	if (!MoveDelta.IsNearlyZero() || bIsOrientationChanging)
 	{
 		// Unswept, so the warped root motion drives freely over the edge and down onto the face without snagging the lip (the hang

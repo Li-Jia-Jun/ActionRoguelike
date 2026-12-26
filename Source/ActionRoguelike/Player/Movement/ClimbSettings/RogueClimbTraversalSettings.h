@@ -35,11 +35,11 @@ struct ACTIONROGUELIKE_API FClimbMantleUpSettings
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mantle Up", meta = (ForceUnits = "cm"))
 	float MantleDownReach = 100.0f;
 
-	// Backward offset of the MantleUp warp target (cyan sphere)
+	// Distance out from the lip along the wall normal for the MantleUp feet target (cyan sphere).
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mantle Up", meta = (ForceUnits = "cm"))
 	float MantleEdgeBackward = 10.0f;
 
-	// Up offset of the Mantle warp target (cyan sphere)
+	// Distance up the wall from the lip for the MantleUp feet target (cyan sphere).
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mantle Up", meta = (ForceUnits = "cm"))
 	float MantleEdgeUp = 10.0f;
 
