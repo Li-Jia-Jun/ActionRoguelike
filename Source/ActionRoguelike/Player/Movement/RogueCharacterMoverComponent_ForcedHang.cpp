@@ -1,6 +1,10 @@
 #include "RogueCharacterMoverComponent.h"
 
 #include "RogueClimbDebug.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "RogueGameTypes.h"
+#include "RogueSurfaceQuery.h"
 #include "RogueClimbOrientation.h"
 #include "MoveLibrary/MovementUtils.h"
 #include "RogueClimbContactMetaData.h"
@@ -27,7 +31,8 @@ namespace
 // quite differently from the skinned triangle carrying the capsule.
 bool URogueCharacterMoverComponent::GetClimbRideMotion(const USceneComponent* Source, FVector& Velocity, FVector& FilteredAcceleration) const
 {
-	if (!Source || (!IsClimbing() && !IsCornerTurning()) || ForcedHang.Source.Get() != Source || ForcedHang.PreviousDt <= 0.0)
+	if (!Source || (!IsClimbing() && !IsCornerTurning() && !IsMantling() && !IsMantlingDown())
+		|| ForcedHang.Source.Get() != Source || ForcedHang.PreviousDt <= 0.0)
 	{
 		return false;
 	}
@@ -65,7 +70,14 @@ void URogueCharacterMoverComponent::SampleClimbRide(const FRogueRideMotion* Moti
 		State.Source = Source;
 	}
 	const FVector Center = GetUpdatedComponent()->GetComponentLocation();
-	const FVector Velocity = (Motion->MovePoint(Center) - Center) / Dt;
+	// A mantle moves relative to the edge. Measure the fixed lip and keep its full
+	// rotation for the catch, even while the standing capsule only inherits yaw.
+	const bool bMantle = IsMantling() || IsMantlingDown();
+	if (bMantle)
+	{
+		MantleCatch.LipMotion = *Motion;
+	}
+	const FVector Velocity = (bMantle ? Motion->To - Motion->From : Motion->MovePoint(Center) - Center) / Dt;
 	auto& Wall = State.Wall;
 	// The mesh still has the last displayed pose. Take its velocity before this tick's
 	// jolt, including any climb motion. These values are only used to seed the rig.
@@ -243,6 +255,107 @@ void URogueCharacterMoverComponent::UpdateHangContacts()
 	}
 	const double Gap = ((Hip - Wall.HipContact.Point) | Wall.HipContact.Normal) - Constraints->PelvisRadius;
 	ForcedHang.bPelvisNearWall = Gap <= Settings.RecoveryGap;
+}
+
+/**
+ * During mantle up, place the hands from the selected rest. During mantle down,
+ * reverse that calculation and hang the rest under the two carried lip grips.
+ * Check both palms before cancelling root motion, then ease the mesh into the catch.
+ */
+bool URogueCharacterMoverComponent::CatchMantle()
+{
+	const bool bDown = IsMantlingDown();
+	UAnimInstance* Anim = CacheOwnerCharacter->GetMesh()->GetAnimInstance();
+	UAnimMontage* Montage = bDown ? GetMantleDownMontage() : GetMantleMontage();
+	const auto& Rest = MantleCatch.Support();
+	const FVector N = -Rest.GetUnitAxis(EAxis::X);
+	const FVector Up = Rest.GetUnitAxis(EAxis::Z);
+	const auto& Hands = Profile().HandIK;
+	FVector HalfGrip = FVector::ZeroVector;
+	if (bDown)
+	{
+		// A banked ledge can put one palm above the edge. Trace just inside the lip
+		// and space the hands along the intersection of the wall and the top.
+		FVector Across = Rest.GetUnitAxis(EAxis::Y);
+		const FVector Inside = Rest.GetLocation() - N * 1.0;
+		FHitResult Top;
+		if (RogueSurfaceQuery::LineTraceSingle(GetWorld(), Top, Inside + Up * Hands.HandProbeBackoff,
+			Inside - Up * Hands.HandProbeReach, CLIMB_CHANNEL, ClimbQueryParams) && !Top.bStartPenetrating
+			&& Top.GetComponent() == MantleLipHit.GetComponent() && (Top.ImpactNormal | Up) > 0.3)
+		{
+			Across = FVector::CrossProduct(N, Top.ImpactNormal).GetSafeNormal();
+		}
+		HalfGrip = Across * (0.5 * FMath::Max(0.f, Profile().ForcedHang.GripSpacing));
+	}
+
+	const FTransform Visual = GetBaseVisualComponentTransform();
+	FVector Surface = bDown ? FVector::ZeroVector : Rest.GetLocation();
+	// Only the mantle-up wall start can have an idle plant above the lip.
+	// Keep the lip grips at the edge even when the normal hand row searches much lower.
+	const float Search = bDown || MantleCatch.bOnTop ? 0.f : Profile().Detection.ClimbHandRowLipSearch;
+	FClimbHandGrip Grips[RogueClimbLimb::Count];
+	for (int32 Limb : { RogueClimbLimb::LeftHand, RogueClimbLimb::RightHand })
+	{
+		const auto* Idle = GetLimbContact(Profile().BracedClimbing.ClimbIdleClip, GetLimbStanceCurveName(Limb));
+		if (!Idle || Idle->Plants.IsEmpty())
+		{
+			return false;
+		}
+		const FVector Local = Visual.TransformPosition(Idle->Plants[0].Landing.GetLocation());
+		const FVector Offset = FVector::VectorPlaneProject(Rest.TransformVector(Local), N);
+		const FVector LipOffset = Limb == RogueClimbLimb::LeftHand ? -HalfGrip : HalfGrip;
+		const FVector Target = Rest.GetLocation() + (bDown ? LipOffset : Offset);
+		auto& Grip = Grips[Limb];
+		for (float Drop = 0.f; Drop <= Search; Drop += 5.f)
+		{
+			const FVector Point = Target - Up * Drop;
+			FHitResult Hit;
+			if (RogueSurfaceQuery::LineTraceSingle(GetWorld(), Hit, Point + N * Hands.HandProbeBackoff,
+				Point - N * Hands.HandProbeReach, CLIMB_CHANNEL, ClimbQueryParams) && !Hit.bStartPenetrating
+				&& Hit.GetComponent() == MantleLipHit.GetComponent() && (Hit.ImpactNormal | N) > 0.3)
+			{
+				Grip = { true, Hit.ImpactPoint, Hit.ImpactNormal };
+				break;
+			}
+		}
+		if (!Grip.bFound)
+		{
+			return false;
+		}
+		if (bDown)
+		{
+			// Same idle-hand midpoint as PrepareForcedHangRecovery, even for asymmetric idle poses.
+			Surface += (Grip.Location - Offset) * 0.5;
+		}
+	}
+
+	const FTransform Pose(Rest.GetRotation(), Surface + N * GetClimbStandoff());
+	const FTransform Before = GetUpdatedComponent()->GetComponentTransform();
+	if (RogueClimbDebug::IsOn(CVarClimbingDebugRide))
+	{
+		const double Shift = FVector::Dist(Before.GetLocation(), Pose.GetLocation());
+		if (bDown)
+		{
+			UE_LOG(LogTemp, Log, TEXT("[ForcedHang] mantle down %.3fs -> lip %s, capsule shift %.1f cm"),
+				Anim->Montage_GetPosition(Montage), *Rest.GetLocation().ToCompactString(), Shift);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Log, TEXT("[ForcedHang] mantle up %.3fs (commit %.3fs) -> %s, capsule shift %.1f cm"),
+				Anim->Montage_GetPosition(Montage), MantleCatch.FirstWarpEnd, MantleCatch.bOnTop ? TEXT("top") : TEXT("wall"), Shift);
+		}
+	}
+	// Mover's anim-root-motion move checks Montage_IsPlaying before extracting a delta.
+	// Stopping this instance leaves a short visual blend without another warped step.
+	SecureForcedHangGrips(Grips);
+	Anim->Montage_Stop(Profile().ForcedHang.RestGripBlendTime, Montage);
+	ClimbSurfaceMap.bValid = false;
+	ClimbSurfaceWarpWeight = 0.f;
+	PlaceForcedHangFrame(Pose, Surface);
+	bClimbCarriedThisTick = true;
+	AddClimbVisualEase(Before.GetRelativeTransform(Pose), Before.GetLocation() - Pose.GetLocation());
+	ApplyClimbVisualEase();
+	return true;
 }
 
 /**
@@ -679,21 +792,31 @@ void URogueCharacterMoverComponent::SecureForcedHangGrips(const FClimbHandGrip* 
 		auto& Wall = ForcedHang.Wall;
 		FVector& Travel = Limb == RogueClimbLimb::LeftHand ? Wall.LeftTravel : Wall.RightTravel;
 		const FVector Target = Grip.Location + Grip.Normal * Profile().LimbIK.LimbPinSurfaceOffset;
-		const FVector Radius = Target - GetUpdatedComponent()->GetComponentLocation();
-		Travel = ClimbCarryVelocity * LastPreSimDeltaSeconds + Radius - ClimbCarryRotation.UnrotateVector(Radius);
+		if (IsMantling() || IsMantlingDown())
+		{
+			const FRogueRideMotion& Motion = MantleCatch.LipMotion;
+			Travel = Target - (Motion.From + Motion.Rotation.UnrotateVector(Target - Motion.To));
+		}
+		else
+		{
+			const FVector Radius = Target - GetUpdatedComponent()->GetComponentLocation();
+			Travel = ClimbCarryVelocity * LastPreSimDeltaSeconds + Radius - ClimbCarryRotation.UnrotateVector(Radius);
+		}
 	}
 }
 
 // Share release and recovery thresholds across walls, corners and ceilings.
 // Ignore acceleration that presses the climber into the surface.
-double URogueCharacterMoverComponent::HangLoadRatio() const
+double URogueCharacterMoverComponent::HangLoadRatio(double& OutAcceleration) const
 {
 	const auto& Settings = Profile().ForcedHang;
 	const FVector Normal = IsCornerTurning() ? -CornerTurn.RestPose(CornerTurn.CommittedRest()).GetRotation().GetForwardVector()
+		: (IsMantling() || IsMantlingDown()) ? -MantleCatch.Support().GetUnitAxis(EAxis::X)
 		: ClimbDominantSurfaceNormalCache.GetSafeNormal();
 	const FVector Load = ForcedHang.Acceleration - Normal * FMath::Max(0.0, ForcedHang.Acceleration | Normal);
+	OutAcceleration = Load.Size();
 	return FMath::Max(Settings.ReleaseSpeed > 0.f ? ForcedHang.Velocity.Size() / Settings.ReleaseSpeed : 0.0,
-		Settings.ReleaseAcceleration > 0.f ? Load.Size() / Settings.ReleaseAcceleration : 0.0);
+		Settings.ReleaseAcceleration > 0.f ? OutAcceleration / Settings.ReleaseAcceleration : 0.0);
 }
 
 // Resolve the source-specific hand pair before claiming the capsule. Wall
@@ -706,15 +829,19 @@ void URogueCharacterMoverComponent::BeginForcedHang(bool bCeiling)
 	}
 	else
 	{
-		// A stride can briefly miss both foot probes between plants.
-		if (IsCornerTurning())
+		// Traversal pins may already have faded. Rebuild the pair before releasing the feet.
+		if (IsCornerTurning() || IsMantling() || IsMantlingDown())
 		{
-			if (!CatchCornerRest(CornerTurn.CommittedRest()))
+			const bool bCaught = IsCornerTurning() ? CatchCornerRest(CornerTurn.CommittedRest()) : CatchMantle();
+			if (!bCaught)
 			{
 				return;
 			}
-			ForcedHang.bCornerFootHanging[RogueClimbLimb::LeftFoot] = LeftFootProbe.bHanging;
-			ForcedHang.bCornerFootHanging[RogueClimbLimb::RightFoot] = RightFootProbe.bHanging;
+			if (ForcedHang.bCornerRest)
+			{
+				ForcedHang.bCornerFootHanging[RogueClimbLimb::LeftFoot] = LeftFootProbe.bHanging;
+				ForcedHang.bCornerFootHanging[RogueClimbLimb::RightFoot] = RightFootProbe.bHanging;
+			}
 			LeftFootProbe.bHanging = RightFootProbe.bHanging = bLowerBodyHanging = true;
 			bClimbPinsArmed = bCanClimb = true;
 		}
@@ -820,8 +947,21 @@ void URogueCharacterMoverComponent::RefreshForcedHang()
 		&& !Normal.IsZero() && !bHangControlsMove;
 	const bool bCeilingEligible = State.Source.IsValid() && bHangControlsMove && bDeadHangSuspended && DeadHangAlpha >= 0.95f;
 	const bool bWasForced = HasForcedHangCatch();
-	const bool bEligible = bWallEligible || bCeilingEligible || bCornerEligible;
-	const double Ratio = bEligible ? HangLoadRatio() : 0.0;
+	bool bMantleEligible = false;
+	if (State.Source.IsValid() && (IsMantling() || IsMantlingDown()))
+	{
+		const bool bDown = IsMantlingDown();
+		UAnimMontage* Montage = bDown ? GetMantleDownMontage() : GetMantleMontage();
+		const UAnimInstance* Anim = CacheOwnerCharacter->GetMesh()->GetAnimInstance();
+		if (Anim && Montage && Anim->Montage_IsPlaying(Montage))
+		{
+			MantleCatch.bOnTop = !bDown && Anim->Montage_GetPosition(Montage) >= MantleCatch.FirstWarpEnd;
+			bMantleEligible = !MantleCatch.bOnTop || MantleCatch.bTopValid;
+		}
+	}
+	const bool bEligible = bWallEligible || bCeilingEligible || bCornerEligible || bMantleEligible;
+	double Acceleration = 0.0;
+	const double Ratio = bEligible ? HangLoadRatio(Acceleration) : 0.0;
 	const bool bComplete = State.IsWallRecovery() && State.RecoveryTime >= 1.0 && Ratio < 1.0;
 	if ((Wall.bForced && (!bWallEligible || !HasForcedHangGrip(LeftHandPin) || !HasForcedHangGrip(RightHandPin)
 			|| bComplete))
@@ -870,7 +1010,6 @@ void URogueCharacterMoverComponent::RefreshForcedHang()
 	if (bEligible && RogueClimbDebug::IsOn(CVarClimbingDebugRide) && GetWorld())
 	{
 		const double Speed = State.Velocity.Size();
-		const double Acceleration = (State.Acceleration - Normal * FMath::Max(0.0, State.Acceleration | Normal)).Size();
 		const FVector EffectiveGravity = -GetUpDirection() * 980.0 - State.Acceleration;
 		const FColor Color = HasForcedHangCatch() ? FColor::Orange : FColor::Green;
 		DrawDebugDirectionalArrow(GetWorld(), Wall.Hip, Wall.Hip + EffectiveGravity.GetClampedToMaxSize(4000.) * 0.06,

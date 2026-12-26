@@ -887,7 +887,7 @@ protected:
 	void RefreshClimbLimbAnchors();
 
 	// A mantle rides one edge for both warp windows. Mantle up returns to upright for walking.
-	void AnchorMantleAtLip();
+	void AnchorMantleAtLip(bool bDown, float FirstWarpEnd = 0.f);
 	FRogueRideMotion GetMantleUpCapsuleMotion(const FRogueRideMotion& Motion) const;
 	void CarryMantleTargets(const FRogueRideMotion& Motion, bool bDown);
 	void PublishMantleTargets(bool bDown);
@@ -1183,12 +1183,13 @@ protected:
 
 	void RefreshHangTraverse(const FMoverInputCmdContext& InputCmd);
 	void SecureCeilingCatch();
-	double HangLoadRatio() const;
+	double HangLoadRatio(double& OutAcceleration) const;
 	void SampleClimbRide(const FRogueRideMotion* Motion);
 	void RefreshForcedHang();
 	void BeginForcedHang(bool bCeiling);
 	bool PrepareForcedHangRecovery();
 	bool CatchCornerRest(RogueCornerRide::Type Spot);
+	bool CatchMantle();
 	void RefreshForcedCornerFrame();
 	void PlaceForcedHangFrame(const FTransform& Pose, const FVector& Surface);
 	void SecureForcedHangGrips(const FClimbHandGrip* Grips);
@@ -1940,6 +1941,18 @@ protected:
 	// Up and down probe in mutually exclusive modes. Keep the last actual face hit below the lip,
 	// including its component and triangle, before applying any animation offsets to the targets.
 	FHitResult MantleLipHit;
+	// Mantle up switches from the wall start to the landing when its first warp ends.
+	// Mantle down uses the wall frame at the lip throughout. X points into the face and Z toward the head.
+	struct FMantleCatch
+	{
+		FTransform Wall = FTransform::Identity;
+		FTransform Top = FTransform::Identity;
+		FRogueRideMotion LipMotion;
+		float FirstWarpEnd = 0.f;
+		bool bTopValid = false;
+		bool bOnTop = false;
+		const FTransform& Support() const { return bOnTop ? Top : Wall; }
+	} MantleCatch;
 	bool bMantleLedgeAvailable = false;
 #if ENABLE_DRAW_DEBUG
 	// The climb test maps can run without a HUD. Project the current probe's label on the debug canvas.

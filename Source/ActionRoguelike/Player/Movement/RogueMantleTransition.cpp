@@ -26,7 +26,7 @@ FTransitionEvalResult URogueMantleTransition::Evaluate_Implementation(const FSim
 	if (StartMode == URogueMantleMode::ModeName)
 	{
 		// Completion: the anim-root-motion layered move has finished (montage ended / never queued) -> stand on top.
-		if (!Params.StartState.SyncState.LayeredMoves.HasMove<FLayeredMove_AnimRootMotion>())
+		if (!MoverComp->HasForcedHangCatch() && !Params.StartState.SyncState.LayeredMoves.HasMove<FLayeredMove_AnimRootMotion>())
 		{
 			const UCommonLegacyMovementSettings* Settings = MoverComp->FindSharedSettings<UCommonLegacyMovementSettings>();
 			return FTransitionEvalResult(Settings ? Settings->GroundMovementModeName : DefaultModeNames::Walking);

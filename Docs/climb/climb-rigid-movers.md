@@ -87,7 +87,7 @@ The tag is fixed: `Climb.RidesMover`, on the component or its actor.
 - **No `riding ...` label on a moving piece:** it was classified as static ground. Check the tag (`Climb.RidesMover`, in the component's Component Tags or the actor's Tags), the component's Mobility (Movable) and Simulate Physics (off).
 
 ## Limits
-- **Traversal limits.** The get-up still plays in world space. A mantle assumes the face, lip and destination move together and runs to completion without forced hang.
+- **Traversal limits.** The get-up still plays in world space. A mantle assumes the face, lip and destination move together. A jolt can [interrupt either direction](mantle.md#forced-hang-during-a-mantle). Mantle up uses the carried start or landing. Mantle down always targets the lip.
 - **A mover turned by a Level Sequence, or by another actor's Tick,** is ridden a frame late (Tick order, above).
 - **Simulated physics bodies aren't ridden.**
 - **Fast spins drag holds on other pieces:** a hand on a static wall while the body rides a blade is dragged at the blade's speed until its step (at rest) or the clip's next swing (moving).

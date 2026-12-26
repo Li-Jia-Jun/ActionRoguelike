@@ -1236,10 +1236,7 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin(const USceneComponent* Te
 	}
 
 	// A coordinated teleport resets the swing history and contributes no spin or launch velocity.
-	if (!bMantle)
-	{
-		SampleClimbRide(bBodyRides && !bTeleport ? &Body : nullptr);
-	}
+	SampleClimbRide(bBodyRides && !bTeleport ? &Body : nullptr);
 	CarryClimbLimbsWithSkin(bBodyRides ? &Body : nullptr, TeleportedBase);
 
 	if (!bBodyRides || Body.IsIdentity())
@@ -1631,7 +1628,7 @@ void URogueCharacterMoverComponent::RefreshClimbSkinAnchors()
 		DrawCornerTurnRide();
 		return;
 	}
-	if (!Updated || !IsClimbing())
+	if (!Updated || (!IsClimbing() && !HasForcedHangCatch()))
 	{
 		return; // Mantles retain their committed lip until walking takes over or climbing picks its next body anchor.
 	}
@@ -2448,7 +2445,7 @@ void URogueCharacterMoverComponent::RefreshFootProbes()
 	// foot bones the clip is swinging); they resume on the first Climbing tick after the hand-off.
 	// A mantle up freezes them the same way, so the climb pose crossfading out under the montage keeps its legs as they were
 	// (a hanging leg doesn't swing back in during the blend-in); the walk that follows clears them.
-	if (IsCornerTurning() || IsMantling() || IsGettingUp())
+	if (IsCornerTurning() || IsMantling() || IsGettingUp() || (IsMantlingDown() && HasForcedHangCatch()))
 	{
 		return;
 	}
@@ -4021,7 +4018,10 @@ bool URogueCharacterMoverComponent::GetClimbSeedRowHeights(double& OutHandHeight
 	}
 	const FVector Center = Updated->GetComponentLocation();
 	const FVector BodyUp = Updated->GetUpVector();
-	const FTransform MeshXform = Mesh->GetComponentTransform();
+	// The mantle can still be visually upright or outside the edge as the capsule
+	// takes the catch pose. Seed the map from the secured pose throughout that blend.
+	const FTransform MeshXform = HasForcedHangCatch()
+		? GetBaseVisualComponentTransform() * Updated->GetComponentTransform() : Mesh->GetComponentTransform();
 	auto AverageHeight = [&](FName LimbA, FName LimbB, double& OutHeight)
 	{
 		const FRogueClimbLimbContact* A = GetLimbContact(BracedClimbingSettings.ClimbIdleClip, LimbA);
@@ -6139,7 +6139,7 @@ void URogueCharacterMoverComponent::RefreshDeadHang(const USkeletalMeshComponent
 		const float Speed = bActive ? DeadHangSettings.DeadHangBlendInSpeed : DeadHangSettings.DeadHangBlendOutSpeed;
 		DeadHangAlpha = (Speed > 0.0f && Dt > 0.0f) ? FMath::FInterpTo(DeadHangAlpha, AlphaTarget, Dt, Speed) : AlphaTarget;
 	}
-	if (!IsClimbing() && !IsCornerTurning())
+	if (!IsClimbing() && !IsCornerTurning() && !HasForcedHangCatch())
 	{
 		DeadHangAlpha = 0.0f; // off the wall: nothing to hang from
 	}
@@ -8296,7 +8296,10 @@ bool URogueCharacterMoverComponent::BeginMantle()
 	MantleMove->FinishVelocitySettings.SetVelocity = FVector::ZeroVector;
 	// MixMode is OverrideAll from the struct constructor.
 
-	AnchorMantleAtLip();
+	TArray<FMotionWarpingWindowData> Windows;
+	UMotionWarpingUtilities::GetMotionWarpingWindowsForWarpTargetFromAnimation(
+		MantleUpSettings.MantleMontage, MantleUpSettings.MantleUpWarpTargetName, Windows);
+	AnchorMantleAtLip(/*bDown*/ false, Windows.IsEmpty() ? MontageLength : Windows[0].EndTime);
 	QueueLayeredMove(MantleMove);
 
 	// (Capsule collision is relaxed for the traversal by URogueMantleMode::Activate/Deactivate.)
@@ -8378,7 +8381,7 @@ bool URogueCharacterMoverComponent::BeginMantleDown()
 	MantleDownMove->FinishVelocitySettings.SetVelocity = FVector::ZeroVector;
 	// MixMode is OverrideAll from the struct constructor.
 
-	AnchorMantleAtLip();
+	AnchorMantleAtLip(/*bDown*/ true);
 	QueueLayeredMove(MantleDownMove);
 
 	// The hang target faces into the wall. Seed the climb plane from it and carry it with the lip until handoff.

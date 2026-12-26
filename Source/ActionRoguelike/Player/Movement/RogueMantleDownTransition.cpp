@@ -29,7 +29,7 @@ FTransitionEvalResult URogueMantleDownTransition::Evaluate_Implementation(const 
 		// Unconditional by design: the entry probe already guaranteed a climbable face (the always-succeed contract), so
 		// we commit to climbing. If the grid momentarily can't see the face on this exact frame, the climb mode's own
 		// exit-to-Falling self-heals a frame later rather than us pre-emptively dropping the hang.
-		if (!Params.StartState.SyncState.LayeredMoves.HasMove<FLayeredMove_AnimRootMotion>())
+		if (!MoverComp->HasForcedHangCatch() && !Params.StartState.SyncState.LayeredMoves.HasMove<FLayeredMove_AnimRootMotion>())
 		{
 			return FTransitionEvalResult(URogueClimbMode::ModeName);
 		}

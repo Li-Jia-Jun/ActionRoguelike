@@ -3,6 +3,8 @@
 #include "RogueCharacterMoverComponent.h"
 #include "RogueForcedHangMode.h"
 #include "RogueCornerTurnMode.h"
+#include "RogueMantleMode.h"
+#include "RogueMantleDownMode.h"
 #include "MoverSimulationTypes.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RogueForcedHangTransition)
@@ -13,7 +15,8 @@ FTransitionEvalResult URogueForcedHangTransition::Evaluate_Implementation(const 
 	// with the full time step after switching, so the decision must be read-only.
 	const FName Mode = Params.StartState.SyncState.MovementMode;
 	const auto* Mover = Cast<URogueCharacterMoverComponent>(GetMoverComponent());
-	if (Mover && (Mode == URogueClimbMode::ModeName || Mode == URogueCornerTurnMode::ModeName) && Mover->HasForcedHangCatch())
+	if (Mover && Mover->HasForcedHangCatch() && (Mode == URogueClimbMode::ModeName || Mode == URogueCornerTurnMode::ModeName
+		|| Mode == URogueMantleMode::ModeName || Mode == URogueMantleDownMode::ModeName))
 	{
 		return FTransitionEvalResult(URogueForcedHangMode::ModeName);
 	}

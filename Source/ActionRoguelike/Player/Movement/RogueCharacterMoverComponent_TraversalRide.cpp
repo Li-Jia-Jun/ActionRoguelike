@@ -17,6 +17,8 @@
 #include "GameFramework/Actor.h"
 #include "MoveLibrary/MovementUtils.h"
 #include "MotionWarpingComponent.h"
+#include "RogueGameTypes.h"
+#include "RogueSurfaceQuery.h"
 #include "RogueRideAnchor.h"
 #include "AI/Giant/RogueClimbSurfaceComponent.h"
 #include "RogueClimbDebug.h"
@@ -55,11 +57,43 @@ namespace RogueTraversalRide
 
 // Commit the actual lip contact once the montage starts. The hand and foot pins fading out of a climb
 // follow this same anchor. A static lip leaves the targets in world space, even if the approach was moving.
-void URogueCharacterMoverComponent::AnchorMantleAtLip()
+void URogueCharacterMoverComponent::AnchorMantleAtLip(bool bDown, float FirstWarpEnd)
 {
 	ResetClimbSkinAnchors();
 	ClimbBodyAnchor.bStatic = !ClimbBodyAnchor.Ride.SetFromHit(MantleLipHit);
 	EnsureClimbTicksAfter(ClimbBodyAnchor.Ride);
+
+	MantleCatch = {};
+	if (bDown)
+	{
+		// Carry the last on-face hit in the hanging orientation. Both warp targets
+		// have authored offsets that would move the hands away from the edge.
+		MantleCatch.Wall = FTransform(MantleDownHangTransformCache.GetRotation(), MantleLipHit.ImpactPoint);
+	}
+	else if (!ClimbBodyAnchor.bStatic && Profile().ForcedHang.bEnableForcedHang)
+	{
+		MantleCatch.FirstWarpEnd = FirstWarpEnd;
+		const USceneComponent* Updated = GetUpdatedComponent();
+		float Radius, HalfHeight;
+		GetWalkingCapsuleSize(Radius, HalfHeight);
+		const FVector Up = GetUpDirection();
+		const FVector N = ClimbDominantSurfaceNormalCache;
+		MantleCatch.Wall = FTransform(FRotationMatrix::MakeFromXZ(-N, Updated->GetUpVector()).ToQuat(),
+			FVector::PointPlaneProject(Updated->GetComponentLocation(), MantleLipHit.ImpactPoint, N));
+
+		// The landing can slope independently of the face. Point the prone climber's head inland.
+		const FVector Feet = MantleLandingTransformCache.GetLocation();
+		FHitResult Floor;
+		if (RogueSurfaceQuery::LineTraceSingle(GetWorld(), Floor, Feet + Up * HalfHeight, Feet - Up * HalfHeight,
+				CLIMB_CHANNEL, ClimbQueryParams) && !Floor.bStartPenetrating && Floor.GetComponent() == MantleLipHit.GetComponent()
+				&& (Floor.ImpactNormal | Up) >= GetMantleWalkableDot())
+		{
+			const FQuat Rotation = FRotationMatrix::MakeFromXZ(-Floor.ImpactNormal, -N).ToQuat();
+			const FVector Top = FVector::PointPlaneProject(Feet, Floor.ImpactPoint, Floor.ImpactNormal);
+			MantleCatch.Top = FTransform(Rotation, Top + Rotation.GetUpVector() * GetClimbCapsuleOffset());
+			MantleCatch.bTopValid = true;
+		}
+	}
 
 	if (RogueClimbDebug::IsOn(CVarClimbingDebugRide))
 	{
@@ -92,6 +126,7 @@ FRogueRideMotion URogueCharacterMoverComponent::GetMantleUpCapsuleMotion(const F
 void URogueCharacterMoverComponent::CarryMantleTargets(const FRogueRideMotion& Motion, bool bDown)
 {
 	using namespace RogueTraversalRide;
+	MoveTransform(Motion, MantleCatch.Wall);
 	if (bDown)
 	{
 		MoveTransform(Motion, MantleDownEdgeTransformCache);
@@ -99,6 +134,7 @@ void URogueCharacterMoverComponent::CarryMantleTargets(const FRogueRideMotion& M
 	}
 	else
 	{
+		MoveTransform(Motion, MantleCatch.Top);
 		MoveTransform(Motion, MantleEdgeTransformCache);
 		MoveTransform(Motion, MantleLandingTransformCache);
 	}

@@ -8,14 +8,16 @@ This guide starts with the [mode lifecycle](#mode-lifecycle), [corner commitment
 
 ## Mode lifecycle
 
-`ForcedHang` is a dedicated Mover mode. It can interrupt braced climbing, an idle lower-body hang, ceiling travel or a corner turn. The [moving station](hang.md#forced-hang-on-a-moving-wall) lets you try each entry and change the surface orientation before the climber recovers.
+`ForcedHang` is a dedicated Mover mode. It can interrupt braced climbing, an idle lower-body hang, ceiling travel, a corner turn or either [mantle](mantle.md#forced-hang-during-a-mantle). The [moving station](hang.md#forced-hang-on-a-moving-wall) lets you change the surface orientation before the climber recovers.
 
-Ordinary dead hangs and ceiling travel stay in `Climbing`. Mantles have their own movement modes and cannot be interrupted by this catch.
+Ordinary dead hangs and ceiling travel stay in `Climbing` until the release threshold is crossed.
 
 ```mermaid
 stateDiagram-v2
     state "Sustained climb" as Climb
     state "Corner turn" as Corner
+    state "Mantle up" as MantleUp
+    state "Mantle down" as MantleDown
     state ForcedHang {
         [*] --> Catching
         Catching --> Swinging : Palms reach rest grips
@@ -27,6 +29,8 @@ stateDiagram-v2
     }
     Climb --> ForcedHang : Release threshold crossed
     Corner --> ForcedHang : Catch at committed rest
+    MantleUp --> ForcedHang : Catch at start or destination
+    MantleDown --> ForcedHang : Grip the moving lip
     ForcedHang --> Climb : Recovery complete
     ForcedHang --> Corner : Valid middle rest
     ForcedHang --> Falling : Jump or lose climbable surface
@@ -40,6 +44,8 @@ stateDiagram-v2
 | Idle lower-body hang | Keep the existing grips if they can support the catch. | Start from the already lowered body, so it does not drop a second time. |
 | Ceiling idle, step or turn | Secure both hands and cancel the pending pull or turn. | Keep the running simulation and [blend from the arm springs to the rod](#switching-support-under-a-moving-ceiling). |
 | Corner turn | Use the [committed rest](#corner-commitment) on the moving geometry. | Preserve body momentum and the selected rest's moving anchor. |
+| Mantle up | Use the [start before the first warp ends, then the final destination](mantle.md#forced-hang-during-a-mantle). | Stop root motion, preserve chest and pelvis momentum, and derive grip travel from the moving lip. |
+| Mantle down | Grip the [wall side of the lip](mantle.md#forced-hang-during-a-mantle) throughout both warps. | Preserve the same momentum and fit the wall pose beneath the moving grips. |
 
 **Swinging.** The surface carries the capsule and the anchors carry the grips. Control Rig advances the chest and pelvis. Normal climbing input cannot advance a stride, a ceiling reach or a corner strike. A second jolt during recovery resumes the swing with the current momentum.
 

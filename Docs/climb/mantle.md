@@ -52,7 +52,26 @@ Both directions follow **one point on the lip** for the whole montage. On a [rig
 3. **Carry before root motion.** Each pre-simulation tick moves the capsule and republishes both warp targets from the same lip motion. The montage supplies travel relative to the ledge. Mantle down follows the full ledge rotation through both windows. Mantle up follows the full rotation until the upright blend starts, then carries the feet and inherits only yaw.
 4. **Hand off.** After mantle down the lip carries the first climbing tick until the climb refreshes its anchors. After mantle up Walking takes over floor movement.
 
-Use `game.climbing.DebugDraw 1` and `game.climbing.DebugClimbRide 1` to log `[ClimbRide] mantle lip` at commit. The slow-mover case assumes the lip and destination move together. A separate moving landing and forced-hang interruptions during the montage are outside this behavior.
+### Forced hang during a mantle
+
+The lip carries the catch targets. `SampleClimbRide` measures the speed and filtered acceleration of that contact before applying root motion. The [forced-hang thresholds](swing-body-physics.md#mode-lifecycle) use the carried surface motion, so climbing over a stationary ledge cannot shake the climber loose.
+
+| Interrupted move | Before the first warp ends | From the first warp's end onward |
+|---|---|---|
+| Mantle up | Original wall pose | Landing on the top |
+| Mantle down | Grip the lip from the wall side | Same lip grip |
+
+**Mantle up** places the hands from the chosen rest pose. Save the wall start and the landing when the montage starts. On top, project the standing feet onto the floor and point the head inland. The switch uses the first named warp window's end in montage time, including equality. Any gap between windows belongs to the landing. If the first window is absent, keep the start throughout.
+
+**Mantle down** places the body from the grips. Carry the highest wall hit from the lip scan in the hanging orientation. At any montage time, trace the two hands across that point using **Forced Hang → Grip Spacing**. A probe just inside the lip finds the top normal. The cross product `WallNormal × TopNormal` points along the edge toward the right hand, so the hands can sit at different heights on a sloping lip. If the probe misses, use the carried wall frame's right axis.
+
+Subtract the idle clip's mean hand offset from the grip midpoint to place the capsule below the edge, facing the wall. The two warp offsets (`MantleDownEdgeBackward` and `MantleDownHangDrop`) still control the uninterrupted animation. Neither shifts this catch.
+
+1. On a jolt, check both grips on the moving component. A missing grip leaves the montage running. A successful catch stops the montage before its next root-motion delta. The capsule moves to the selected frame immediately.
+2. Ease the visible body with `ClimbVisualEaseHalfLife` and blend the montage and grips with `RestGripBlendTime`. The solver inherits the chest and pelvis motion from before the catch. Only the moving lip's transform contributes to grip travel. Large corrections can carry limbs through the edge during the blend.
+3. Use [ordinary forced-hang recovery](swing-body-physics.md#choosing-a-recovery-pose) on the current surface. On a vertical wall, a lip catch widens the hands into climb idle just below the edge. A prone ground recovery waits for fresh input to get up.
+
+Enable `game.climbing.DebugDraw 1` and `game.climbing.DebugClimbRide 1`. Look for `[ClimbRide] mantle lip` at entry and `[ForcedHang] mantle` at the catch. The latter reports montage time and capsule displacement, plus the switch time and selected surface for mantle up or the carried lip position for mantle down. This assumes the wall, lip and landing move together on one component.
 
 ## Mantle up
 
