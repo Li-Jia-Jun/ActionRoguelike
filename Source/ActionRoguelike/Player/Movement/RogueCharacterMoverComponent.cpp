@@ -645,8 +645,7 @@ bool URogueCharacterMoverComponent::IsSurfaceClimbable(float SteepnessDotProduct
 	// floor, ~-1 for a ceiling. A face when (1) it leans no more than MaxWallTiltFromVerticalDegrees from vertical either way,
 	// tested as |dot| = sin(tilt-from-vertical) <= sin(MaxWallTiltFromVerticalDegrees) - AND (2) it is NOT a walkable top
 	// (steeper than MantleMaxWalkableSlopeDegrees): the explicit walk/wall gate, in case the tilt limit is (mis)set above the walkable slope.
-	const float MaxSteepnessDot = FMath::Sin(FMath::DegreesToRadians(Profile().Detection.MaxWallTiltFromVerticalDegrees));
-	return FMath::Abs(SteepnessDotProduct) <= MaxSteepnessDot && SteepnessDotProduct < GetMantleWalkableDot();
+	return FMath::Abs(SteepnessDotProduct) <= GetMaxWallTiltDot() && SteepnessDotProduct < GetMantleWalkableDot();
 }
 
 bool URogueCharacterMoverComponent::IsClimbableLean(const FVector& Normal, bool bSustained) const
@@ -656,8 +655,7 @@ bool URogueCharacterMoverComponent::IsClimbableLean(const FVector& Normal, bool 
 	// RefreshGetUpGround); without one it hands off to walking. dot(n, up) = sin of the lean from
 	// vertical, + facing up (a slab), - facing down (an overhang).
 	const double UpDot = FVector::DotProduct(Normal.GetSafeNormal(), GetUpDirection());
-	return UpDot < GetMantleWalkableDot() && ((bSustained && CanClimbCeilings())
-		|| UpDot >= -FMath::Sin(FMath::DegreesToRadians(Profile().Detection.MaxWallTiltFromVerticalDegrees)));
+	return UpDot < GetMantleWalkableDot() && ((bSustained && CanClimbCeilings()) || UpDot >= -GetMaxWallTiltDot());
 }
 
 bool URogueCharacterMoverComponent::IsTouchableSurface(const FVector& Normal) const
@@ -4669,7 +4667,7 @@ bool URogueCharacterMoverComponent::ValidateClimbStride(const FVector& StickUpRi
 
 	// The OVERHANG limit (the body's lean there); a walkable destination is fine - arriving, the body lies there and the held stick
 	// gets up (the get-up rule), or without a get-up clip the climb hands off to walking.
-	Verdict.bLeanOk = CanClimbCeilings() || FVector::DotProduct(DestNormal, Up) >= -FMath::Sin(FMath::DegreesToRadians(Profile().Detection.MaxWallTiltFromVerticalDegrees));
+	Verdict.bLeanOk = CanClimbCeilings() || FVector::DotProduct(DestNormal, Up) >= -GetMaxWallTiltDot();
 	// The per-stride TURN limit (off by default: the map's own turn limit already draws the climb / corner line).
 	Verdict.bTurnOk = BracedClimbingSettings.ClimbStrideMaxTurnDegrees <= 0.0f
 		|| FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(DestNormal, ClimbFrameNormal), -1.0, 1.0))) <= BracedClimbingSettings.ClimbStrideMaxTurnDegrees;
@@ -7956,11 +7954,8 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 	float CapR = 0.0f;
 	float CapHH = 0.0f;
 	GetWalkingCapsuleSize(CapR, CapHH); // the probes reach out from the standing body
-	// The hang it ends in: the climb holds the body one standoff off the face, in the climb capsule.
+	// The corridor follows the hang target one standoff off the face.
 	const float HangStandoff = GetClimbStandoff();
-	float HangR = 0.0f;
-	float HangHH = 0.0f;
-	GetClimbCapsuleSize(HangR, HangHH);
 
 	const FVector Location = Updated->GetComponentLocation();
 	const FVector Feet = Location - Up * (CapHH + ClimbCapsuleShift); // no offset while walking - kept for a capsule still waiting to undo it
@@ -8082,7 +8077,7 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 	const FVector HangFeet = HangCenter - WallUp * CapHH;                               // corridor BOTTOM (= the purple hang target)
 	const FVector CorridorTop = LipPoint + WallUp * MantleDownSettings.MantleDownSwingClearanceUp + WallNormal * HangStandoff; // TOP: above the lip, the same standoff off the face
 	const FVector CorridorCenter = (HangFeet + CorridorTop) * 0.5f;
-	const float CorridorRadius = FMath::Max(1.0f, HangR - Profile().Capsule.ClimbFitSkin);
+	const float CorridorRadius = FMath::Max(1.0f, MantleDownSettings.MantleDownCorridorRadius);
 	const float CorridorHalfHeight = FMath::Max(CorridorRadius, (CorridorTop - HangFeet).Size() * 0.5f); // tips land on HangFeet / CorridorTop
 	const FCollisionShape CorridorCapsule = FCollisionShape::MakeCapsule(CorridorRadius, CorridorHalfHeight);
 	const bool bCorridorClear = !RogueSurfaceQuery::OverlapAnyTest(GetWorld(), CorridorCenter, HangQuat, CLIMB_CHANNEL, CorridorCapsule, ClimbQueryParams);
@@ -8130,8 +8125,10 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 		{
 			DrawDebugSphere(GetWorld(), MantleDownEdgeTransformCache.GetLocation(), 10.0f, 12, FColor::Yellow, false, -1.0f, 0, 2.0f);  // forward/lip target
 			DrawDebugSphere(GetWorld(), MantleDownHangTransformCache.GetLocation(), 10.0f, 12, FColor::Purple, false, -1.0f, 0, 2.0f);  // down warp target (upright-feet drop)
-			// The DESIRED final hang capsule (center on HangCenter, tilted to the wall): the live capsule should coincide
-			// with this after the hand-off, flush against the face, on every tilt. Its side sits exactly CapR off the face.
+			// The purple hang target keeps the climb radius regardless of the clearance corridor.
+			float HangR = 0.0f;
+			float HangHH = 0.0f;
+			GetClimbCapsuleSize(HangR, HangHH);
 			DrawDebugCapsule(GetWorld(), HangCenter, CapHH, HangR, HangQuat, FColor::Purple, false, -1.0f, 0, 1.0f);
 		}
 	}

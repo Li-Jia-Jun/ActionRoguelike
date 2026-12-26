@@ -13,7 +13,7 @@ Both work on walls tilted up to ±40°. The one rule to remember for the top-out
 ## Up vs down
 | | Mantle up (top-out) | Mantle down |
 |---|---|---|
-| Trigger | Push **up** at a ledge (contextual) | Tap **F**, only when already validated |
+| Trigger | Push **up** at a ledge (contextual) | Tap **R**, only when already validated |
 | From → to | Climbing → **Walking** | Walking → **Climbing** |
 | Mode / transition | `URogueMantleMode` / `URogueMantleTransition` | `URogueMantleDownMode` / `URogueMantleDownTransition` |
 | Warp windows | `MantleUp` → the lip, then `MantleForward` → the landing | `MantleDownForward` → the lip pivot, then `MantleDownDown` → the hang |
@@ -28,10 +28,10 @@ Both work on walls tilted up to ±40°. The one rule to remember for the top-out
 - **Two SkewWarp windows**, because one landing target cuts a diagonal through the wall corner.
   - SkewWarp warps the **endpoint, not the path**: the in-between is the clip's own root motion, skewed. An early enough window split is the main lever.
   - A very short window with no speed clamp overshoots (all remaining travel crammed into little time). Fix: a longer window or a clamp.
-- **Face vs top:** steeper than `MantleMaxWalkableSlopeDegrees` (30°; `dot(normal, Up) < cos 30°`) = a wall face, else a walkable top. The same walkable gate is used everywhere: the climb's body rule (`IsClimbableLean`) hands off to walking at it too. The mantle down's face rays use the strict face rule (`IsSurfaceClimbable`: leans ≤ `MaxWallTiltFromVerticalDegrees` either way), not the climb's looser per-sample rule ([Grab & hold](climb-enter-detection.md#2-per-sample-vs-the-body-two-rules)). The mantle up's lip march needs only steep vs walkable: the climb already judged the face it's on.
-- **Fit tests** are shrunk by the shared `ClimbFitSkin` (3 cm): resting one radius off a face, or a minor penetration the move resolves on its own, still fits.
-  - The mantle up's landing tests the **walking** capsule (`GetWalkingCapsuleSize`), because it ends standing.
-  - The mantle down's corridor tests the climb capsule ([the climb capsule](climb-enter-detection.md#the-climb-capsule-and-the-standoff)).
+- **Face and landing angles.** A slope up to `MantleMaxWalkableSlopeDegrees` (40° from horizontal) counts as walkable. The mantle-up probe uses that threshold to find the lip and validate the landing. Mantle-down probes also check the face against `MaxWallTiltFromVerticalDegrees` (40° from vertical). Both limits include a 0.001° tolerance for rounding. See [Grab & hold](climb-enter-detection.md#2-per-sample-vs-the-body-two-rules).
+- **Capsule clearance** depends on the direction of travel.
+  - Mantle up tests the **walking capsule** at the landing, reduced by `ClimbFitSkin` to allow small overlaps.
+  - Mantle down uses its own **Mantle Down Corridor Radius**. The [climb capsule](climb-enter-detection.md#the-climb-capsule-and-the-standoff) keeps its usual size at the handoff.
 - **Probe the face wall-relative, the landing world-space:**
   - rays into the face go along `−WallNormal`, with origins at the tilted body's real bottom (`center − WallUp·(CapHH + ClimbCapsuleShift)`);
   - the landing and the capsule fit stay world-vertical, because the character stands upright on top.
@@ -54,7 +54,7 @@ mantle if   MantleMinLedgeHeightFromFeet ≤ lip rise ≤ MantleMaxLedgeHeightFr
       and   the walking capsule rests on it
 ```
 
-![Three side views. Sharp lip on a wall: perpendicular probes hit the face (teal), one hits a hold's walkable top lower down (green), the face resumes, then probes miss (gray dashed); the lip sits above the highest face hit, and its rise from the feet is measured against the Min–Max band. Rounded top on a 40° slab: the probes stay teal while the curve is steeper than 30° and turn green where it's walkable; the lip is between them, and its rise is measured along WallUp; the landing is found ForwardReach inland of the lip by a world-down trace. Rim rest: the landing capsule rests on a steep rock rim off its axis, but a line down from its centre finds walkable ground within FloorSweepDistance, so it's accepted.](images/mantle-lip-march.svg)
+![Three side views. Sharp lip on a wall: perpendicular probes hit the face (teal), one hits a hold's walkable top lower down (green), the face resumes, then probes miss (gray dashed); the lip sits above the highest face hit, and its rise from the feet is measured against the Min–Max band. Rounded top on a 40° slab: the probes stay teal while the curve is steeper than 40° and turn green where it's walkable; the lip is between them, and its rise is measured along WallUp; the landing is found ForwardReach inland of the lip by a world-down trace. Rim rest: the landing capsule rests on a steep rock rim off its axis, but a line down from its centre finds walkable ground within FloorSweepDistance, so it's accepted.](images/mantle-lip-march.svg)
 
 - **The lip march (`FindMantleLip`):**
   - Probes go **perpendicular into the face** (`−WallNormal`) from `Feet + WallUp·H`, every `MantleLipMarchStep` (10 cm), from one step under Min up to Max. Each reaches `CapR + MantleForwardReach`.
@@ -79,7 +79,7 @@ mantle if   MantleMinLedgeHeightFromFeet ≤ lip rise ≤ MantleMaxLedgeHeightFr
 - **Rim rest:** on bumpy, rounded rock the sweep's bottom sphere often rests on a steep facet off its axis. That alone would reject a landing that walking would stand on fine.
   - So it copies Mover's floor query, where either the sweep contact or a line down from the centre may be walkable.
   - A steep contact still fits if a line down from the rest centre hits walkable ground within the walking settings' `FloorSweepDistance` below the feet.
-- **One walkable threshold:** `MantleMaxWalkableSlopeDegrees` (30°) is the probes' face-vs-walkable rule, the landing's and its contact's slope limit, and where the climb's body lies on the ground ([Get up](get-up.md); without a get-up clip, its hand-off to walking). Shared on purpose.
+- **Shared walkable threshold.** `MantleMaxWalkableSlopeDegrees` (40°) controls the lip search, the landing trace, the capsule's resting contact and the slope where the climber stops [lying on the ground](get-up.md).
   - A stricter value moves a rounded top's lip higher, since the slope must flatten more before a probe reads walkable.
   - It also makes the climb hold on to flatter slopes.
 - **Readout:** with `game.climbing.DebugMantle` on, a label over the rest capsule names every check that failed. The log line `[MantleProbe] ledge ready: …` / `lip in reach, can't mantle: …` gives the same reasons in full, logged once a verdict has held 0.15 s, so a reading on a threshold doesn't log every tick.
@@ -112,7 +112,7 @@ On 30–40° walls leaning away, world-up assumptions break: the probes started 
 | `MantleLipMarchStep` | 10 cm | The march's step. Smaller finds a thin lip more surely; the bisections set the precision either way |
 | `MantleForwardReach` | 55 cm | How far inland of the lip the landing is searched. The probes reach this plus the walking capsule radius |
 | `MantleDownReach` | 100 cm | How far below the lip the landing may be |
-| `MantleMaxWalkableSlopeDegrees` | 30° | Walkable vs face, everywhere above; shared with where lying on the ground stops ([Get up](get-up.md)) |
+| `MantleMaxWalkableSlopeDegrees` | 40° | Maximum landing slope from horizontal. Also controls when the climber stops [lying on the ground](get-up.md) |
 | `MantleGetUpMaxBendDegrees` | 30° | With a get-up clip, a top the face meets at less than this (the face vs the landing's top) isn't mantled: the climb crawls over the crest and gets up ([Get up: shallow tops](get-up.md#shallow-tops-no-mantle)) |
 | `MantleFitSweepClearance` | 40 cm | How far above the landing the fit sweep starts (and how far below it reaches) |
 | `MantleLipScanIterations` / `MantleLipLateralSamples` / `MantleLipScanHalfWidth` | 6 / 3 / 20 cm | The commit scan: bisections per column, columns, their spread |
@@ -143,7 +143,7 @@ Considered on 2026-12-13 for slab top-outs, where the wall clip's fold over a 90
   - Averaged samples give the wall plane; the topmost hit ≈ the lip; the top-to-bottom span confirms a hangable face.
 - **Extra gates:**
   - **Min face height**, measured along `WallUp`.
-  - **Clearance corridor:** one climb capsule lying parallel to the wall, one standoff off it (shrunk by `ClimbFitSkin`), from the hang feet up past the lip. It tests the whole swing-over-and-hang volume at once and is anchored at the hang feet so it doesn't drift with tilt.
+  - **Clearance corridor.** A capsule runs parallel to the wall at `ClimbWallStandoff`, from the hang feet to `MantleDownSwingClearanceUp` above the lip. Set **Traversal → Mantle Down → Mantle Down Corridor Radius** (`MantleDownCorridorRadius`, default 15 cm) to control its width. A larger radius rejects tighter spaces. Keep it below the standoff so the wall itself stays clear. The debug outline uses the tested radius and turns red when blocked. The edge gate uses its own `MantleDownGateRadius`.
   - **Loose facing:** within ~25°; the warp snaps the rest.
 - Walking off an edge still just falls; mantle down is button-only.
 
@@ -170,7 +170,7 @@ the climb holds the lip  ⇐ that ≤ ClimbHandRowLipSearch              (or ≤
 
 ### Remaining
 - Montage with the two windows plus rotation warp on the down window → `MantleDownMontage`.
-- `IA_MantleDown` + an **F** binding → the player BP's `Input_MantleDown`.
+- `IMC_DefaultPlayer` binds **R** to `IA_MantleDown`. Assign that action to the player Blueprint's `Input_MantleDown`.
 - The tilt-blend event notify → `MantleDownTiltBlendEventTag` (through the action system).
 - The montage → climb-hang seam (the end-pose recipe below, blending into the hang).
 - Verify real root motion (below), validate in-editor, and tune **Traversal → Mantle Down** in the climb profile.

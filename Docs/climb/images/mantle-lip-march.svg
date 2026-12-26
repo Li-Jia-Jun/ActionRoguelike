@@ -30,7 +30,7 @@
 <text x="170.0" y="236.0" fill="#3f8a24" font-size="11" font-weight="400" text-anchor="start">(walkable)</text>
 <circle cx="128.0" cy="352.0" r="3.5" fill="#1f2328"/>
 <text x="128.0" y="368.0" fill="#1f2328" font-size="11.5" font-weight="600" text-anchor="middle">feet</text>
-<text x="20.0" y="392.0" font-size="11.5" text-anchor="start" xml:space="preserve"><tspan fill="#0f9d8a" font-weight="700">—</tspan><tspan fill="#57606a" font-weight="400"> face (over 30°)  </tspan><tspan fill="#3f8a24" font-weight="700">—</tspan><tspan fill="#57606a" font-weight="400"> walkable  </tspan><tspan fill="#8c959f" font-weight="700">- -</tspan><tspan fill="#57606a" font-weight="400"> miss</tspan></text>
+<text x="20.0" y="392.0" font-size="11.5" text-anchor="start" xml:space="preserve"><tspan fill="#0f9d8a" font-weight="700">—</tspan><tspan fill="#57606a" font-weight="400"> face (over 40°)  </tspan><tspan fill="#3f8a24" font-weight="700">—</tspan><tspan fill="#57606a" font-weight="400"> walkable  </tspan><tspan fill="#8c959f" font-weight="700">- -</tspan><tspan fill="#57606a" font-weight="400"> miss</tspan></text>
 <text x="20.0" y="408.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">The lip sits above the HIGHEST face hit: a</text>
 <text x="20.0" y="424.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">hold's walkable top lower down doesn't end</text>
 <text x="20.0" y="440.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">the face. Two bisections then refine the lip.</text>
@@ -69,7 +69,7 @@
 <circle cx="362.0" cy="352.0" r="3.5" fill="#1f2328"/>
 <text x="354.0" y="366.0" fill="#1f2328" font-size="11.5" font-weight="600" text-anchor="end">feet</text>
 <text x="470.0" y="360.0" fill="#57606a" font-size="11.5" font-weight="600" text-anchor="start">40° slab</text>
-<text x="338.0" y="392.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">Teal while the slope is steeper than 30°,</text>
+<text x="338.0" y="392.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">Teal while the slope is steeper than 40°,</text>
 <text x="338.0" y="408.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">green once it's walkable: the lip is between.</text>
 <text x="338.0" y="424.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">Gate: the lip's rise along WallUp in [Min, Max].</text>
 <text x="338.0" y="440.0" fill="#57606a" font-size="11.5" font-weight="400" text-anchor="start">Landing: ForwardReach inland of the lip,</text>

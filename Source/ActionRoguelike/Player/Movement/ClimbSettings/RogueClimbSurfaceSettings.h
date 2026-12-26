@@ -202,10 +202,8 @@ struct ACTIONROGUELIKE_API FClimbCapsuleSettings
 {
 	GENERATED_BODY()
 
-	// FIT TOLERANCE for the climb's capsule fits (the grab, the stride check, the mantle up's landing, the mantle down's
-	// corridor): the test capsule shrinks by this (cm), so a minor penetration the move resolves on its own still fits. The real
-	// capsule keeps its size. With a climb capsule thinner than the standoff (ClimbCapsuleRadius < ClimbWallStandoff) the body
-	// already sits clear of a flat wall, so this can be small. (The corner turn's poses test the real capsule instead.)
+	// Shrinks the test capsule for grabs, stride checks and mantle-up landings. Also reserves clearance
+	// over protrusions. The real capsule keeps its size. Mantle down uses MantleDownCorridorRadius.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Capsule", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float ClimbFitSkin = 3.0f;
 

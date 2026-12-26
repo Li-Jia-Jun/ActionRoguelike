@@ -1488,8 +1488,19 @@ protected:
 	bool CanClimbCeilings() const { return Profile().Ceiling.bClimbCeilings && Profile().Detection.bAlignToClimbSurface; }
 	bool IsClimbableLean(const FVector& Normal, bool bSustained = false) const;
 
-	// cos(MantleMaxWalkableSlopeDegrees): a surface whose dot(normal, up) is at least this is walkable.
-	float GetMantleWalkableDot() const { return FMath::Cos(FMath::DegreesToRadians(Profile().MantleUp.MantleMaxWalkableSlopeDegrees)); }
+	// A trace normal can round just past an authored limit. Widen each inclusive angle by
+	// the same amount before converting to a dot so the tolerance stays in degrees.
+	static constexpr float SurfaceAngleToleranceDegrees = 0.001f;
+
+	float GetMaxWallTiltDot() const
+	{
+		return FMath::Sin(FMath::DegreesToRadians(Profile().Detection.MaxWallTiltFromVerticalDegrees + SurfaceAngleToleranceDegrees));
+	}
+
+	float GetMantleWalkableDot() const
+	{
+		return FMath::Cos(FMath::DegreesToRadians(Profile().MantleUp.MantleMaxWalkableSlopeDegrees + SurfaceAngleToleranceDegrees));
+	}
 
 	// The grab's sample cutoff applies unless the sustained climb accepts all overhangs.
 	bool IsTouchableSurface(const FVector& Normal) const;

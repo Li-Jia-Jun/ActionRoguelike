@@ -62,7 +62,7 @@ struct ACTIONROGUELIKE_API FClimbMantleUpSettings
 	// and resting contact, the lip (where a rounded top turns walkable), and the climb's body rule (a frame this flat hands
 	// off to walking, IsClimbableLean). Code compares against its cosine, GetMantleWalkableDot().
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mantle Up", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "89.0"))
-	float MantleMaxWalkableSlopeDegrees = 30.0f;
+	float MantleMaxWalkableSlopeDegrees = 40.0f;
 
 	// Fit test: how high above the landing the capsule starts before sweeping straight down to find its rest. Must clear
 	// the walk surface's uphill slope rise within the capsule footprint (~CapR*tan(maxSlope)) so the sweep starts in free
@@ -159,6 +159,11 @@ struct ACTIONROGUELIKE_API FClimbMantleDownSettings
 	// the body dangles. Sets the "down" warp target.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mantle Down", meta = (ForceUnits = "cm"))
 	float MantleDownHangDrop = 60.0f;
+
+	// Radius of the clearance test from the hang feet to above the lip. Used directly, independent of
+	// Climb Fit Skin and the climb capsule. Keep it below the wall standoff to clear a flat face.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mantle Down", meta = (ForceUnits = "cm", ClampMin = "1.0"))
+	float MantleDownCorridorRadius = 15.0f;
 
 	// How far above the lip (ALONG THE WALL) the clearance corridor's TOP extends. The corridor is one capsule lying
 	// parallel to the wall from the hang feet up past the lip to here - it tests the whole swing-over-and-hang volume at

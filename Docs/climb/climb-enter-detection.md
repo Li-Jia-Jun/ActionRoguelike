@@ -49,12 +49,13 @@ The map only **describes** the wall. Each cell records whether a hand may touch 
 | Rule | Applies to | Passes when |
 |---|---|---|
 | **Touchable** (`IsTouchableSurface`) | A seed, grip or predicted contact | `n·Up ≥ −sin(ClimbSurfaceCeilingDegrees)` (80°) for entry. Sustained ceiling climbing accepts the entire underside. |
-| **Climbable lean** (`IsClimbableLean`) | The body, a stride destination or the next corner face | Steeper than the 30° walkable slope. Grabs and corner entries limit overhang to `MaxWallTiltFromVerticalDegrees` (40°). Sustained ceiling climbing removes the overhang limit. |
+| **Climbable lean** (`IsClimbableLean`) | The body, a stride destination or the next corner face | Steeper than the 40° walkable slope. Grabs and corner entries limit overhang to `MaxWallTiltFromVerticalDegrees` (40°). Sustained ceiling climbing removes the overhang limit. |
 | **Strict face** (`IsSurfaceClimbable`) | The mantle probes only | Leans ≤ 40° either way **and** isn't walkable |
 
 - **Why split:** a steep facet, the top of a hold or a band of overhang shouldn't end a wall. The body's lean is judged once, on the frame.
   - Before the split, a scale-2 cylinder lying sideways in a wall couldn't be climbed: single cells around it lean past 40°, but the body's strip never does.
-- Keep the walkable slope under 90° minus the overhang limit (30° < 50°): its cosine (0.87) must stay above the overhang limit's sine (sin 40° ≈ 0.64). A frame that turns walkable isn't a wall: the body lies on it and the next input gets up ([Get up](get-up.md)), or without a get-up clip the climb hands off to walking.
+- The two 40° limits measure different angles. `MaxWallTiltFromVerticalDegrees` measures the wall from vertical. `MantleMaxWalkableSlopeDegrees` measures the landing from horizontal. A cube tilted 40° toward the climber sits on both limits. Both checks allow 0.001° for rounding in the traced normals.
+- Keep the walkable slope below 90° minus the overhang limit (40° < 50° by default). A frame that turns walkable can lead to a [get-up](get-up.md) or hand off to walking if there is no get-up clip.
 
 ## 3. The climb frame (`RefreshClimbFrame`)
 - **The normal** comes from the body **strip** (`SampleClimbStrip`):
@@ -230,7 +231,7 @@ offset ← offset · 0.5^(dt / ClimbVisualEaseHalfLife)        ClimbVisualEaseHa
 | `ClimbHandRowMinCells` / `…ToMove` | 1 / 2 | Grab and stay / move |
 | `MaxWallTiltFromVerticalDegrees` | 40° | The body's overhang limit (and the mantle's strict face rule) |
 | `ClimbSurfaceCeilingDegrees` | 80° | A sample facing down more than this is no hold |
-| `ClimbFitSkin` | 3 cm | Shrink of the climb's fit tests (the corner turn's poses test the real capsule) |
+| `ClimbFitSkin` | 3 cm | Shrinks grab, stride and mantle-up fit tests and reserves clearance over protrusions. [Mantle down](mantle.md#mantle-down) uses its own corridor radius. |
 | `ClimbWallStandoff` | 0 = the walking radius | The one standoff: target gap from the capsule centre to the frame's plane (about 38 cm puts the body where these clips have the wall) |
 | `ClimbCapsuleRadius` | 25 cm | The capsule's radius in any climb mode; 0 = keep the walking radius |
 | `ClimbCapsuleHalfHeight` | 0 = the walking half height | The capsule's half height in any climb mode (the torso) |
