@@ -3,11 +3,13 @@
 #include "RogueCharacterMoverComponent.h"
 
 #include "RogueClimbMode.h"
+#include "RogueHangTraverseMode.h"
 #include "RogueClimbOrientation.h"
 #include "RogueClimbHang.h"
 #include "RogueClimbTransition.h"
 #include "RogueForcedHangMode.h"
 #include "RogueForcedHangTransition.h"
+#include "RogueHangTraverseTransition.h"
 #include "RogueMantleMode.h"
 #include "RogueMantleTransition.h"
 #include "RogueMantleDownMode.h"
@@ -161,6 +163,10 @@ void URogueCharacterMoverComponent::InitializeComponent()
 	{
 		MovementModes.Add(URogueClimbMode::ModeName, NewObject<URogueClimbMode>(this));
 	}
+	if (!MovementModes.Contains(URogueHangTraverseMode::ModeName))
+	{
+		MovementModes.Add(URogueHangTraverseMode::ModeName, NewObject<URogueHangTraverseMode>(this));
+	}
 	if (!MovementModes.Contains(URogueForcedHangMode::ModeName))
 	{
 		MovementModes.Add(URogueForcedHangMode::ModeName, NewObject<URogueForcedHangMode>(this));
@@ -193,7 +199,7 @@ void URogueCharacterMoverComponent::InitializeComponent()
 	{
 		return Transition && (Transition->IsA<URogueMantleTransition>() || Transition->IsA<URogueMantleDownTransition>()
 			|| Transition->IsA<URogueCornerTurnTransition>() || Transition->IsA<URogueClimbTransition>() || Transition->IsA<URogueGetUpTransition>()
-			|| Transition->IsA<URogueForcedHangTransition>());
+			|| Transition->IsA<URogueForcedHangTransition>() || Transition->IsA<URogueHangTraverseTransition>());
 	});
 	Transitions.Insert(NewObject<URogueGetUpTransition>(this), 0);
 	Transitions.Insert(NewObject<URogueMantleDownTransition>(this), 1);
@@ -202,6 +208,7 @@ void URogueCharacterMoverComponent::InitializeComponent()
 	Transitions.Insert(NewObject<URogueClimbTransition>(this), 4);
 	// A jump or loss of the surface wins over a catch or a return to climbing.
 	Transitions.Insert(NewObject<URogueForcedHangTransition>(this), 5);
+	Transitions.Insert(NewObject<URogueHangTraverseTransition>(this), 6);
 
 	Super::InitializeComponent();
 }
@@ -603,12 +610,7 @@ void URogueCharacterMoverComponent::HandlePreSimulationTick(const FMoverTimeStep
 		LastPreSimTimeMs = NowMs;
 	}
 	CarryClimbWithSkin();                    // a moving skin under the climb: ride it first, before anything reads the capsule
-	if (HangVisualBeforeRebase.IsSet())
-	{
-		// SampleClimbRide has read the previous world pose. New probes use the new capsule frame.
-		HangVisualBeforeRebase.Reset();
-		ApplyClimbVisualEase();
-	}
+	FinishHangRebase();
 	RefreshClimbTurnInPlace(InputCmd);       // advance a re-grip already in flight before measuring the new surface
 	RefreshClimbCapsuleSize();               // use the capsule for the upcoming move, including a mantle landing
 	RefreshClimbSurface(TimeStep, InputCmd); // the surface map -> the climb frame -> grab / stay / move (the hands decide)
@@ -1033,7 +1035,7 @@ void URogueCharacterMoverComponent::HandleMovementModeChanged(const FName& Previ
 	const UBaseMovementMode* NewMode = FindMovementModeByName(NewMovementModeName);
 	UpdateClimbCreatureIgnore(NewMode && NewMode->HasGameplayTag(RogueSharedGameplayTags::Mover_Climb, /*bExactMatch*/ false));
 
-	// The two surface modes share the climber's up. Out of them (a traversal builds its own poses - the mantle's
+	// The surface modes share the climber's up. Out of them (a traversal builds its own poses - the mantle's
 	// gravity-upright, the corner turn's along its corner line -, the air and the ground stand upright) it's gravity's again, and
 	// the next climb starts from gravity's (RefreshClimbUp), or from the capsule a corner turn hands back (HandCornerTurnRideToClimb).
 	auto UsesClimbFrame = [](const UBaseMovementMode* Mode)
@@ -1043,6 +1045,8 @@ void URogueCharacterMoverComponent::HandleMovementModeChanged(const FName& Previ
 	};
 	if (!UsesClimbFrame(NewMode))
 	{
+		HangTransfer = {};
+		HangConsumedInput = FVector::ZeroVector;
 		bClimbUpValid = false;
 		bClimbOnCeiling = false;
 		bClimbWaitingForTurn = false;
@@ -1294,6 +1298,7 @@ void URogueCharacterMoverComponent::CarryClimbWithSkin(const USceneComponent* Te
 	// (the frame seeds the surface map and is smoothed from last tick's), or eased toward a new value (the weight shift), or
 	// compared with where the body is now (the stride check's distance, the shake log). Rebuilt each tick, so not carried: the
 	// surface map while moving (held at rest: above), the rolling balls, the foot probes, the corner and mantle probes.
+	CarryHangTransfer(Body);
 	MovePoint(Body, ClimbFrameLocation);
 	TurnVector(Body, ClimbFrameNormal);
 	MovePoint(Body, ClimbDominantSurfaceLocationCache);
@@ -1539,7 +1544,7 @@ void URogueCharacterMoverComponent::RefreshClimbUp(const FMoverInputCmdContext& 
 	const double UpDot = FVector::DotProduct(N, Gravity);
 	// Finish an exchange spanning the exit before returning grips and input to the wall.
 	// A lost surface or an off-climb transition still cancels it immediately.
-	if (HasForcedHangCatch())
+	if (HasForcedHangCatch() || HangTransfer.Active())
 	{
 		// The ride can cross both slope thresholds in one swing. Choose support only once settled.
 		ClimbUp = GetClimbWallUp(N);
@@ -1549,6 +1554,12 @@ void URogueCharacterMoverComponent::RefreshClimbUp(const FMoverInputCmdContext& 
 	bClimbOnCeiling = CanClimbCeilings() && (bFinishingStep || RogueClimbOrientation::IsCeiling(UpDot, bClimbOnCeiling,
 		CeilingSettings.ClimbCeilingSlopeDegrees, CeilingSettings.ClimbCeilingHysteresisDegrees));
 	ClimbUp = GetClimbWallUp(N);
+	// Keep the old grip order long enough to plan an upright recovery. Do not start
+	// a lizard turn against the hanging legs on the tick we cross the threshold.
+	if (!bClimbOnCeiling && bHangControlsMove && bDeadHangSuspended && UpDot < 0.0)
+	{
+		return;
+	}
 	if (!bClimbOnCeiling && bHangFacingReversed)
 	{
 		// The braced pose takes over the new hand order. Keep the map and capsule in
@@ -1949,6 +1960,16 @@ void URogueCharacterMoverComponent::AddClimbVisualEase(const FTransform& MeshLoc
 	ClimbCameraEase += CameraWorld;
 }
 
+void URogueCharacterMoverComponent::FinishHangRebase()
+{
+	if (HangVisualBeforeRebase.IsSet())
+	{
+		// SampleClimbRide has read the previous world pose. New probes use the new capsule frame.
+		HangVisualBeforeRebase.Reset();
+		ApplyClimbVisualEase();
+	}
+}
+
 void URogueCharacterMoverComponent::ApplyClimbVisualEase()
 {
 	if (USceneComponent* Visual = GetPrimaryVisualComponent())
@@ -2279,6 +2300,27 @@ void URogueCharacterMoverComponent::RefreshClimbDistanceSpeed()
 
 FVector URogueCharacterMoverComponent::ResolveClimbMoveInput(const FVector& RawInput)
 {
+	// A held W changes meaning between the two faces. Require a release or a
+	// direction change before accepting it again, including a press during the transfer.
+	if (HangTransfer.Active() || !HangConsumedInput.IsZero())
+	{
+		const FVector Push = RawInput.Size() > Profile().FootIK.FootPlantIdleInputDeadzone
+			? RawInput.GetSafeNormal() : FVector::ZeroVector;
+		if (HangTransfer.Active() || (Push | HangConsumedInput) > 0.92)
+		{
+			// Once control returns, compare with the direction at release. Updating
+			// it every tick would swallow a gradual rotation of an analog stick.
+			if (HangTransfer.Active())
+			{
+				HangConsumedInput = Push;
+			}
+			ClimbLastMoveInput = FVector::ZeroVector;
+			bClimbStrikeCommitting = false;
+			ClimbPendingDirection = INDEX_NONE;
+			return FVector::ZeroVector;
+		}
+		HangConsumedInput = FVector::ZeroVector;
+	}
 	if (ForcedHang.bWaitForGroundRelease)
 	{
 		ForcedHang.bWaitForGroundRelease = bLyingOnGround && !RawInput.IsNearlyZero();
@@ -2486,6 +2528,21 @@ void URogueCharacterMoverComponent::RefreshFootProbes()
 	// re-plant at idle) papered over that loop, but it also froze an entry miss into a dead hang. Moving keeps the live foot.
 	const bool bIdle = GetClimbMoveSpeedFraction() <= FootIKSettings.FootPlantIdleInputDeadzone;
 	// Reuse the braced probes once the ride is quiet and the pelvis has swung back.
+	if (HangTransfer.Active())
+	{
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const auto& Grip = HangTransfer.Wall[Side];
+			auto& Foot = Side == 0 ? LeftFootProbe : RightFootProbe;
+			Foot.bHasTarget = Grip.bFound && HangTransfer.Feet[Side] > 0.f;
+			Foot.bHanging = !Foot.bHasTarget;
+			Foot.TargetLocation = Grip.Location;
+			Foot.TargetNormal = Grip.Normal;
+		}
+		bLowerBodyHanging = LeftFootProbe.bHanging && RightFootProbe.bHanging;
+		LeftFootHangUnlockSimTimeMs = RightFootHangUnlockSimTimeMs = LastPreSimTimeMs;
+		return;
+	}
 	if (bHangControlsMove || (ForcedHang.Wall.bForced && ForcedHang.Destination == EHangReturn::None))
 	{
 		LeftFootProbe.bHanging = RightFootProbe.bHanging = bLowerBodyHanging = true;
@@ -2770,6 +2827,11 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		ResetIdleRetreat();
 		LastDominantClimbClip.Reset();
 	}
+	else if (HangTransfer.Active())
+	{
+		ApplyHangTransferPins();
+		LastDominantClimbClip.Reset();
+	}
 	else if (bCorner)
 	{
 		// Corner turn. PREDICTED for every limb the corner clip has baked holds for (URogueClimbContactMetaData, and the contact
@@ -2968,7 +3030,11 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 	{
 		FClimbLimbPin* Pin = AllPins[Limb];
 		const bool bHanging = IsFootHanging(Limb);
-		if (!ForcedHang.Wall.bForced)
+		if (HangTransfer.Active())
+		{
+			Pin->HangAlpha = 1.f - HangTransfer.Feet[Limb];
+		}
+		else if (!ForcedHang.Wall.bForced)
 		{
 			const float Target = bHanging ? 1.f : 0.f;
 			Pin->HangAlpha = Feet.LegHangBlendTime > 0.f
@@ -3021,7 +3087,12 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 
 			FVector SmoothWorld;
 			FVector SmoothNormal = Pin->Normal;
-			if (bCatching && (Limb == RogueClimbLimb::LeftHand || Limb == RogueClimbLimb::RightHand))
+			if (HangTransfer.Active())
+			{
+				// The transfer has already sampled its arc and interpolated the surface normal.
+				SmoothWorld = RawWorld;
+			}
+			else if (bCatching && (Limb == RogueClimbLimb::LeftHand || Limb == RogueClimbLimb::RightHand))
 			{
 				// The swing follows the anchors. Ease the visible hands to the narrower grip.
 				const float Alpha = FMath::SmoothStep(0.f, 1.f, ForcedHang.RestGripProgress);
@@ -3074,7 +3145,7 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 			// isn't shown, and capping it would only draw a stale target.
 			// (Not for a hand the dead hang holds: its drop keeps the arm within the leash limit already - and the cap's soft start
 			// can sit below that limit, which would pull the hand off its hold.)
-			const FVector ShownWorld = (Pin->Weight > KINDA_SMALL_NUMBER && !IsDeadHangHoldingHand(Limb))
+			const FVector ShownWorld = (Pin->Weight > KINDA_SMALL_NUMBER && !HangTransfer.Active() && !IsDeadHangHoldingHand(Limb))
 				? CapToLimbReach(Mesh, Limb, SmoothWorld) : SmoothWorld;
 			Pin->DisplayedWorld = ShownWorld;
 
@@ -3115,7 +3186,7 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 	{
 		Hand->LocalGravityUp = LocalUp;
 		Hand->HangAlpha = Suspension;
-		Hand->WarpWeight = ClimbSurfaceWarpWeight * (1.0f - Suspension);
+		Hand->WarpWeight = HangTransfer.Active() ? 0.f : ClimbSurfaceWarpWeight * (1.0f - Suspension);
 	}
 	PublishHangPose(Mesh ? Mesh->GetComponentTransform() : FTransform::Identity);
 	RefreshClimbWeightShift(Mesh);
@@ -3144,7 +3215,12 @@ void URogueCharacterMoverComponent::RefreshLimbIKPlanes(const USkeletalMeshCompo
 		Plane.Margin = Profile().LimbIK.LimbIKWallMargin;
 	};
 
-	if (ShouldUseCornerPose())
+	if (HangTransfer.IsSharp())
+	{
+		AddPlane(HangTransfer.Crease, -HangTransfer.WallPose.GetRotation().GetForwardVector());
+		AddPlane(HangTransfer.Crease, -HangTransfer.RoofPose.GetRotation().GetForwardVector());
+	}
+	else if (ShouldUseCornerPose())
 	{
 		// The inside of a corner needs both faces. No single plane describes the
 		// free space around an outside corner, including during the return to R1.
@@ -4033,7 +4109,7 @@ bool URogueCharacterMoverComponent::GetClimbSeedRowHeights(double& OutHandHeight
 	const FVector BodyUp = Updated->GetUpVector();
 	// The mantle can still be visually upright or outside the edge as the capsule
 	// takes the catch pose. Seed the map from the secured pose throughout that blend.
-	const FTransform MeshXform = HasForcedHangCatch()
+	const FTransform MeshXform = HasForcedHangCatch() || HangTransfer.Active()
 		? GetBaseVisualComponentTransform() * Updated->GetComponentTransform() : Mesh->GetComponentTransform();
 	auto AverageHeight = [&](FName LimbA, FName LimbB, double& OutHeight)
 	{
@@ -6037,6 +6113,16 @@ namespace RogueClimbHang
 
 void URogueCharacterMoverComponent::RefreshDeadHang(const USkeletalMeshComponent* Mesh)
 {
+	if (HangTransfer.Active())
+	{
+		DeadHangAlpha = HangTransfer.Suspension;
+		bDeadHangSuspended = DeadHangAlpha > 0.f;
+		DeadHangDropWorld = DeadHangOffsetWorld = FVector::ZeroVector;
+		// The transferred pair has already taken the full weight. Re-arming
+		// the idle delay after the capsule turns would drop suspension for a frame.
+		DeadHangArmSimTimeMs = LastPreSimTimeMs - 1000.0 * Profile().DeadHang.DeadHangDelaySeconds;
+		return;
+	}
 	const auto& DeadHangSettings = Profile().DeadHang;
 	const float Dt = LastPreSimDeltaSeconds;
 
@@ -6312,7 +6398,7 @@ void URogueCharacterMoverComponent::RefreshCornerProbes(const FMoverInputCmdCont
 	RightCorner = FClimbCornerProbeResult();
 
 	UWorld* World = GetWorld();
-	if (!IsClimbing() || HasForcedHangCatch() || bClimbOnCeiling || bClimbWaitingForTurn || ClimbDominantSurfaceNormalCache.IsNearlyZero() || !GetUpdatedComponent() || !World)
+	if (!IsClimbing() || IsHangControllingMove() || bClimbOnCeiling || bClimbWaitingForTurn || ClimbDominantSurfaceNormalCache.IsNearlyZero() || !GetUpdatedComponent() || !World)
 	{
 		LastCornerVerdictCode[0] = LastCornerVerdictCode[1] = 255; // the next climb logs both sides afresh
 		ClimbBallRows[0].Samples.Reset();
@@ -7668,7 +7754,7 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 {
 	const auto& MantleUpSettings = Profile().MantleUp;
 	bMantleLedgeAvailable = false;
-	if (HasForcedHangCatch() || bClimbOnCeiling || bClimbWaitingForTurn)
+	if (IsHangControllingMove() || bClimbOnCeiling || bClimbWaitingForTurn)
 	{
 		return;
 	}

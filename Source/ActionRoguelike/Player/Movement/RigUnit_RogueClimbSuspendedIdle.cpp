@@ -14,12 +14,16 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	const double Alpha = FMath::Clamp<double>(Weight, 0.0, 1.0);
 	const FVector Up = GravityUp.GetSafeNormal();
 	const bool bWallHang = HangDrive.bEnabled && HangDrive.Wall.bForced;
-	const bool bSimulate = HangDrive.bEnabled && (bWallHang || Alpha >= 0.95);
+	// Keep the outgoing swing's pose briefly while the first foot reaches.
+	// Never start a new swing or advance the masses during a four-contact transfer.
+	const double Carry = HangDrive.bTransferring ? FMath::SmoothStep(0.75, 1., Alpha) : 1.;
+	const bool bSimulate = HangDrive.bEnabled && (HangDrive.bTransferring
+		? Swing.bActive && Carry > 0. : bWallHang || Alpha >= 0.95);
 	if (!bSimulate || HangForward.IsNearlyZero())
 	{
 		Swing.bActive = false;
 	}
-	if (!Rig || Alpha <= UE_SMALL_NUMBER || Up.IsZero())
+	if (!Rig || (Alpha <= UE_SMALL_NUMBER && !HangDrive.bTransferring) || Up.IsZero())
 	{
 		LookYaw = LookYawRate = 0.f;
 		return;
@@ -76,9 +80,6 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	double Spans[2];
 	FQuat Shrug[2];
 	FQuat WristRotation[2];
-	// Tip the grip toward the underside. A wall-facing palm left vertical would drive the fingers through the roof.
-	const FQuat HandTilt = bWallHang ? FQuat::Identity
-		: FQuat(Tilt.RotateVector(Right), -FMath::DegreesToRadians(FMath::Clamp<double>(WristTilt, 0.0, 90.0)) * Alpha) * Tilt;
 	const double CosElbow = FMath::Cos(FMath::DegreesToRadians(FMath::Clamp<double>(ElbowAngle, 90.0, 179.0)));
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
@@ -91,6 +92,10 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		const FVector Shoulder = Pivot + Tilt.RotateVector(Clavicle - Pivot) + Shrug[Side].RotateVector(Outward);
 		RaisedShoulders[Side] = Shoulder;
 
+		// Each wrist tips as its own palm changes face, even while the feet are braced.
+		const double GripAlpha = HangDrive.bTransferring ? HangDrive.OverheadPalms[Side] : Alpha;
+		const FQuat HandTilt = bWallHang ? FQuat::Identity
+			: FQuat(Tilt.RotateVector(Right), -FMath::DegreesToRadians(FMath::Clamp<double>(WristTilt, 0.0, 90.0)) * GripAlpha) * Tilt;
 		const FTransform Wrist = Rig->GetGlobalTransform(Arm.Wrist);
 		WristRotation[Side] = (HandTilt * Wrist.GetRotation()).GetNormalized();
 		PalmOffset[Side] = HandTilt.RotateVector(Location(Arm.Palm) - Wrist.GetLocation());
@@ -172,10 +177,19 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			}
 			Arm.Span = Spans[Side] * World.GetScale3D().GetAbsMax();
 		}
-		Swing.Advance(Frame, ExecuteContext.GetDeltaTime<float>());
+		if (!HangDrive.bTransferring)
+		{
+			Swing.Advance(Frame, ExecuteContext.GetDeltaTime<float>());
+		}
 		LegTilt = FQuat::MakeFromRotationVector(World.InverseTransformVectorNoScale(Swing.LegLean));
 		FVector PoseChest = Swing.Chest, PoseHip = Swing.Hip;
-		if (bWallHang)
+		if (HangDrive.bTransferring)
+		{
+			PoseChest = FMath::Lerp(Frame.RestChest, PoseChest, Carry);
+			PoseHip = FMath::Lerp(Frame.RestChest - Frame.Up * Frame.SpineLength, PoseHip, Carry);
+			LegTilt = FQuat::Slerp(FQuat::Identity, LegTilt, Carry);
+		}
+		else if (bWallHang)
 		{
 			Swing.ApplyWallClearance(Frame, ExecuteContext.GetDeltaTime<float>(), PoseChest, PoseHip);
 			if (HangDrive.Wall.TraceId)
@@ -217,7 +231,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			const FVector WristMid = ShoulderMidpoint + (ShoulderToWristGoal[0] + ShoulderToWristGoal[1]) * 0.5;
 			const FVector ToPivot = World.TransformPosition(WristMid) - PoseChest;
 			const FQuat WorldTilt = RogueHangSwing::FRodSupport::ShoulderRotation(Swing, Frame, ToPivot, RodWeight);
-			ChestTilt = World.GetRotation().Inverse() * WorldTilt * World.GetRotation();
+			ChestTilt = FQuat::Slerp(FQuat::Identity, World.GetRotation().Inverse() * WorldTilt * World.GetRotation(), Carry);
 			if (RodWeight > 0.0)
 			{
 				SwingUp = ShoulderMidpoint + RotationDelta(ShoulderMidpoint) - Pivot;
@@ -405,7 +419,8 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		LookFrame = FQuat::Slerp(LookFrame, SwingFrame, Follow);
 		NeckFrame = FQuat::Slerp(NeckFrame, SwingFrame, Follow);
 	}
-	const float Pitch = HangDrive.bEnabled ? Look.UpwardPitch : HeadLift;
+	const float Pitch = HangDrive.bTransferring ? FMath::Lerp(Look.UpwardPitch, 38.f, HangDrive.TransferLook)
+		: HangDrive.bEnabled ? Look.UpwardPitch : HeadLift;
 	const FQuat Gaze = LookFrame * FRotator(FMath::Clamp(Pitch, 0.f, 40.f), LookYaw, 0.f).Quaternion();
 	auto AimBone = [&](FName Name, double Fraction)
 	{
@@ -417,7 +432,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		FTransform Pose = Rig->GetGlobalTransform(Index);
 		const FQuat Neutral = RefInverse * Rig->GetInitialGlobalTransform(Index).GetRotation();
 		const FQuat Desired = FQuat::Slerp(NeckFrame, Gaze, Fraction) * Neutral;
-		Pose.SetRotation(FQuat::Slerp(Pose.GetRotation(), Desired, Alpha).GetNormalized());
+		Pose.SetRotation(FQuat::Slerp(Pose.GetRotation(), Desired, FMath::Max<double>(Alpha, HangDrive.TransferLook)).GetNormalized());
 		Rig->SetGlobalTransform(Index, Pose, true);
 	};
 	AimBone(TEXT("neck_01"), 0.30);

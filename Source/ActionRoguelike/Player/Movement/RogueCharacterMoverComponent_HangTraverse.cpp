@@ -263,15 +263,37 @@ void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdCont
 {
 	using namespace RogueHang;
 	HangMoveDelta = FVector::ZeroVector;
+	const bool bWasHanging = bHangControlsMove;
 	const bool bStepping = HangStep.Phase != EHangPhase::Idle;
 	// The ceiling owns the pose regardless of stick direction. On entry, a hand between
 	// braced strides can return to its last real grip before the first suspended step.
 	auto HasGrip = [](const FClimbLimbPin& Pin) { return Pin.bPinned || Pin.bHasLastPin; };
 	bHangControlsMove = IsClimbing() && bClimbOnCeiling && bCanClimb && bClimbPinsArmed && Profile().Ceiling.bClimbSuspendedIdle
 		&& Profile().DeadHang.bDeadHang && HasGrip(LeftHandPin) && HasGrip(RightHandPin);
+	// A continuous transfer starts when the surface frame changes support and
+	// both hands are available. A sharp junction needs a separate reach probe.
+	const double UpDot = ClimbFrameNormal | GetUpDirection();
+	EHangTransfer SmoothRequest = EHangTransfer::None;
+	if (!bWasHanging && bHangControlsMove && !bDeadHangSuspended)
+	{
+		SmoothRequest = EHangTransfer::SmoothEntry;
+	}
+	else if (bWasHanging && !bClimbOnCeiling && bDeadHangSuspended && UpDot < 0. && UpDot > -1. + UE_KINDA_SMALL_NUMBER)
+	{
+		SmoothRequest = EHangTransfer::SmoothExit;
+	}
 	// Decide once with this tick's ceiling eligibility. A catch owns both hands
 	// before a new step can consume input or the feet can begin to plant.
 	RefreshForcedHang();
+	if (HasForcedHangCatch() || !IsClimbing() || !bCanClimb)
+	{
+		HangTransfer = {};
+	}
+	else if (HangTransfer.Active() || (!bStepping && TryHangTransfer(InputCmd, SmoothRequest)))
+	{
+		AdvanceHangTransfer();
+		return;
+	}
 	if (!bHangControlsMove)
 	{
 		if (bStepping)
@@ -551,6 +573,17 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	// Publish only. This runs both before and after the swept move. The rig advances once, in world space.
 	FRogueHangPhysicsModelDrive& Drive = LeftHandPin.HangDrive;
 	Drive.bEnabled = IsHangControllingMove();
+	Drive.bTransferring = HangTransfer.Active();
+	Drive.TransferLook = HangTransfer.Look;
+	Drive.OverheadPalms = FVector2D(HangTransfer.Hands[0], HangTransfer.Hands[1]);
+	if (HangTransfer.Kind == EHangTransfer::SharpExit)
+	{
+		Drive.OverheadPalms = FVector2D(1., 1.) - Drive.OverheadPalms;
+	}
+	else if (HangTransfer.Active() && !HangTransfer.IsSharp())
+	{
+		Drive.OverheadPalms = FVector2D(DeadHangAlpha, DeadHangAlpha);
+	}
 	Drive.bHasGripFrame = Drive.bEnabled;
 	Drive.GripToWorld = MeshTransform;
 	Drive.DampingDebugId = Drive.bEnabled && RogueClimbDebug::IsOn(RogueHang::DebugDamping) ? GetUniqueID() : 0;

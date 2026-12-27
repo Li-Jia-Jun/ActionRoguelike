@@ -12,10 +12,41 @@ Here `Sᵢ` is a shoulder, `Hᵢ` its hand pin, `Lᵢ` the hand's leash limit at
 
 With `bClimbCeilings` and surface alignment enabled, sustained climbing follows a smooth overhang across the underside. Within 30° of a downward normal the climber carries its own up along the surface. The band ends past 35° to avoid toggling near the boundary. Entering by a grab and turning a sharp corner still use the regular wall limits.
 
-- On **02 / Loop**, climb up the inside with **W**. With `bClimbSuspendedIdle` and `bDeadHang` enabled the feet release on ceiling entry. The climber still faces the entry wall. Tap **S** to turn around, then hold **W** to continue across the loop.
+- On **02 / Loop**, climb up the inside with **W**. With `bClimbSuspendedIdle` and `bDeadHang` enabled the feet release on ceiling entry. The climber still faces the entry wall. Release **W**, let the feet drop, then tap **S** to turn around and hold **W** to continue across the loop.
 - While hanging, **W** moves forward and **A/D** move left/right relative to the shoulders. Tap for one step or hold to repeat. **S** alone requests one [turn in place](#turning-in-place-on-the-ceiling). Diagonals remain travel inputs.
-- The climber braces again after leaving the ceiling band and finishing the current exchange. On the far wall the [turn in place](climb-moving-giant.md#turn-in-place) can pause travel. Input stays relative to the climber through the turn. Once upright, held W goes back up toward the ceiling. Use S to descend.
-- **03 / Sharp 90** is on the right as you spawn. Walk inside, face the **right wall** and jump toward it to grab. Hold W to climb. Once the feet release, tap S to turn and hold W to follow the curve onto the flat ceiling toward the sharp left corner. Check blocking there from both sides. The hard 90° transition and a direct grab from below the ceiling remain unsupported.
+- On either exit, let the transfer finish. Release **W** and press **S** to descend the wall. A held direction is consumed until you release it or change direction.
+- On **03 / Sharp 90**, jump onto the **left wall** from inside the station and hold **W**. The climber reaches overhead and ends hanging, facing that wall. Release and press **W** again to return to the wall, or tap **S** and then hold **W** to travel away. You can also climb the curved right wall and approach the sharp junction from the ceiling. A direct grab from below the roof remains unsupported.
+
+### Moving between a wall and a ceiling
+
+[`HangTraverse`](../../Source/ActionRoguelike/Player/Movement/RogueHangTraverseMode.cpp) shares the sustained climb tag, collision and surface attachment with `Climbing`. It drives travel from the planned hand pull. The [transition](../../Source/ActionRoguelike/Player/Movement/RogueHangTraverseTransition.cpp) reads the result of pre-simulation. Jump, loss of support and a [forced catch](swing-body-physics.md) take priority.
+
+The [transfer planner](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_HangTransfer.cpp) gives a continuous surface priority. When a probe finds a potential inside corner, it marches a narrow strip toward the junction using the climbing map's cell spacing, turn limit, step and gap rules. This lets the probe look beyond the idle grid. If the march follows the bend or continues past the predicted crease, regular traversal continues. If it stops, the planner still needs a valid starting surface, two faces meeting at the crease, reachable grips and room for the capsule. A missing trace alone cannot trigger a transfer.
+
+**Smooth entry.** When the climb frame enters the ceiling band and both hands have grips, keep the surface frame and the two hand targets. Ease the feet off the surface and lower the body into suspension. A leg already in mid-stride eases from its current pose with foot IK released. Hanging idle then aligns staggered hands one at a time. Input stays locked during the transfer.
+
+**Smooth exit.** Once the current exchange finishes outside the ceiling band, use the midpoint of the two grips and project gravity up onto the wall. Place the braced idle using its baked hand offsets, check the capsule and a fresh hand row, then blend in the leg pose and foot IK. A missing foothold leaves that leg hanging. Locomotion resumes only after the brace is ready.
+
+**Sharp entry and exit.** On a wall the probe starts at the braced idle hand height, so a trailing hand during a stride cannot delay detection. Reach is checked from the shoulders at the planned brace. On a ceiling the probe starts at the actual grip midpoint. The wall capsule stays active throughout the mixed pose. The horizontal capsule switches in or out while fully suspended, when the hands and gravity determine the visible body pose.
+
+1. Going up, look up, move each palm to the underside and keep the feet braced.
+2. Pause with both palms overhead and both feet on the wall. The rig poses the body kinematically during this exchange.
+3. Release the feet, lower the pelvis and resume the hanging swing.
+4. Coming back, keep the actual ceiling grips. Bring one foot and then the other onto the wall before moving the hands down one at a time.
+
+Tune **Locomotion → Ceiling → Surface Transfer** on the climb profile.
+
+| Setting | Default | Effect |
+|---|---|---|
+| Smooth Entry Time | 0.8 s | Ease into suspension on a bend |
+| Smooth Exit Time | 0.8 s | Return to the upright wall pose on a bend |
+| Junction Reach | 60 cm | Probe distance from the hand row toward a sharp junction |
+| Ceiling Grip Offset, Wall Grip Offset | 20 cm each | Distance from the crease along each face |
+| Hand Time | 0.29 s | Each hand crossing a sharp junction |
+| Four Contact Hold | 0.13 s | Pause with both feet and both hands planted |
+| Sharp Body Time | 0.45 s | Release or recover the lower body at a sharp junction |
+
+Use `game.climbing.DebugHangTransfer 1` during a transfer to see the wall contacts in green, overhead grips in cyan and moving targets in white.
 
 The `Climb Suspended Idle` node in `SKM_Manny_Climb_CtrlRig` runs after weight shift and before surface warp and limb IK. The hand pins supply mesh-space target positions, gravity up and the shared hang alpha. The rig aligns the pelvis-to-shoulders axis with gravity, lifts the clavicles, accounts for the rotated wrist-to-palm offsets, and finds the lowest position within both arm spans. The wall dead hang's translation stays off during this solve. The final limb IK still owns both palm contacts.
 
@@ -53,7 +84,7 @@ For **sideways and diagonal travel**, the shoulders approach the lowest position
 
 In both cases the pendulum adopts the catch pose once and keeps its velocity. A traveling hand keeps full IK weight but only locks on landing. After the capsule moves, the held targets are converted into the final mesh frame again to prevent sliding.
 
-Ceiling traversal keeps the authored wrist orientation with a fixed tilt toward the roof. The dangling legs remain outside the original surface-aligned capsule. Large swings on giants and sharp-corner traversal are still open.
+Ceiling traversal keeps the authored wrist orientation with a fixed tilt toward the roof. The dangling legs remain outside the original surface-aligned capsule. See [Forced Hang](swing-body-physics.md) for large swings on moving surfaces.
 
 ### Body swing during hanging climbs
 
@@ -139,7 +170,7 @@ Open **BP_PlayerCharacter → Viewport** and select **Hang Constraints** in the 
 
 ## Forced hang on a moving wall
 
-Wall, lower-body and ceiling catches switch Mover from `Climbing` to `ForcedHang`. A corner turn can also enter this mode and resume at its middle rest. See the [mode lifecycle](swing-body-physics.md#mode-lifecycle) for the four phases and recovery rules.
+Wall and lower-body catches enter `ForcedHang` from `Climbing`. Ceiling catches enter from `HangTraverse`. A corner turn can also enter this mode and resume at its middle rest. See the [mode lifecycle](swing-body-physics.md#mode-lifecycle) for the four phases and recovery rules.
 
 In `TestClimbAngles`, turn around at Player Start to face **04 / SWING** on its own row. Climb near the middle of the broad face. Try **1** at rest, then repeat while climbing up, down and sideways. Trigger it partway through a reach. Travel along the wall should stop on the jolt even if you hold the stick.
 
@@ -180,7 +211,7 @@ Use **Moving Surface → Forced Hang** in the climb profile. `game.climbing.Debu
 - **Recovery Delay** sets the quiet time before choosing a [recovery pose](swing-body-physics.md#choosing-a-recovery-pose). By default, speed and acceleration must both stay at or below 55% of their release thresholds for 0.55 s. **Recovery Gap** limits the pelvis clearance for a brace to 30 cm after subtracting its radius. A return to dangling legs needs no nearby wall at the hips.
 - **Recovery Swing Speed** limits tangential chest and hip speed relative to the grips. The default is 120 cm/s. Both bodies need 0.08 s below the limit. Set it to zero to ignore swing speed.
 - **Recovery Duration** sets the time from a valid wall, lower-body, corner or ground pose to full control. The default is 1.0 s. Zero snaps to the pose. A new jolt interrupts the blend. A ceiling returns to arm support over 0.15 s.
-- **Recovery Curve** shapes the body's return. Edit it inline or assign a float curve. X runs from 0 to 1 over the duration. Y runs from 0 at the current hanging pose to 1 at the braced pose. The default eases in and out. Keep both endpoints and move the middle of the curve lower to hold the hang longer. An empty curve uses the default easing. Regular dead hangs and ceiling exits still use **Dead Hang Blend Out Speed**.
+- **Recovery Curve** shapes the body's return. Edit it inline or assign a float curve. X runs from 0 to 1 over the duration. Y runs from 0 at the current hanging pose to 1 at the braced pose. The default eases in and out. Keep both endpoints and move the middle of the curve lower to hold the hang longer. An empty curve uses the default easing. Regular wall dead hangs still use **Dead Hang Blend Out Speed**. Ceiling transfers use their own durations.
 - **Foot placement** follows that same curve. The probe can reserve a target immediately. At curve progress `p`, the leg pose and surface warp have covered `p` of their return, while foot IK has covered `p²` of the change to its stance weight. At 50% the leg is halfway back and IK has covered 25%. A foot without a hold keeps dangling. If it finds one later, it starts from its own pose and uses the remaining curve.
 - **Hand placement** follows the secured holds throughout the swing. During recovery the reach leash can slide an outlying grip along the surface if the returning shoulder would otherwise overstretch the arm.
 
@@ -240,8 +271,8 @@ These rules cover an ordinary hang when the feet lose purchase. A [forced hang o
 | Setting | Default | Meaning |
 |---|---|---|
 | `bDeadHang` | on | Off = no dead hang, and the idle retreat runs in a full hang |
-| `DeadHangDelaySeconds` | 0.3 s | Idle time in the full hang before the body sinks |
-| `DeadHangBlendInSpeed` / `OutSpeed` | 4 / 10 /s | `DeadHangAlpha` ease (exponential: ~95% in 3/speed s) |
+| `DeadHangDelaySeconds` | 0.3 s | Idle time after losing both footholds on a wall. Ceiling transfers skip this delay |
+| `DeadHangBlendInSpeed` / `OutSpeed` | 4 / 10 /s | Wall dead hang easing. Ceiling transfers use [Surface Transfer](#moving-between-a-wall-and-a-ceiling) |
 | `DeadHangLeashMaxMidAngle` | 164° | The hands' leash while hanging (180° = straight) |
 | `DeadHangShoulderClearance` | 15 cm | Shoulders in front of the wall |
 

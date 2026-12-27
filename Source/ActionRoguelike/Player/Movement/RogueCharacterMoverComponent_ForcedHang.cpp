@@ -351,7 +351,7 @@ bool URogueCharacterMoverComponent::CatchMantle()
 	Anim->Montage_Stop(Profile().ForcedHang.RestGripBlendTime, Montage);
 	ClimbSurfaceMap.bValid = false;
 	ClimbSurfaceWarpWeight = 0.f;
-	PlaceForcedHangFrame(Pose, Surface);
+	PlaceHangFrame(Pose, Surface);
 	bClimbCarriedThisTick = true;
 	AddClimbVisualEase(Before.GetRelativeTransform(Pose), Before.GetLocation() - Pose.GetLocation());
 	ApplyClimbVisualEase();
@@ -412,7 +412,7 @@ bool URogueCharacterMoverComponent::CatchCornerRest(RogueCornerRide::Type Spot)
 	SecureForcedHangGrips(Grips);
 	ForcedHang.bCornerRest = bMiddle;
 	ClimbSurfaceMap.bValid = false;
-	PlaceForcedHangFrame(Pose, bMiddle ? Pose.GetLocation() - N * GetClimbStandoff() : Plane);
+	PlaceHangFrame(Pose, bMiddle ? Pose.GetLocation() - N * GetClimbStandoff() : Plane);
 	if (bMiddle)
 	{
 		CornerTurn.Playhead = CornerTurn.RestTimes[1];
@@ -447,10 +447,11 @@ void URogueCharacterMoverComponent::RefreshForcedCornerFrame()
 
 // Move the navigation frame only after validating the whole pose. Preserve the simulated
 // world positions and the ride's measured velocity across this change of capsule coordinates.
-void URogueCharacterMoverComponent::PlaceForcedHangFrame(const FTransform& Pose, const FVector& Surface)
+void URogueCharacterMoverComponent::PlaceHangFrame(const FTransform& Pose, const FVector& Surface)
 {
 	const FTransform Before = GetUpdatedComponent()->GetComponentTransform();
-	if (HasForcedHangCatch() && !Pose.EqualsNoScale(Before, 0.001) && !HangVisualBeforeRebase.IsSet())
+	if ((HasForcedHangCatch() || HangTransfer.Active()) && CacheOwnerCharacter && CacheOwnerCharacter->GetMesh()
+		&& !Pose.EqualsNoScale(Before, 0.001) && !HangVisualBeforeRebase.IsSet())
 	{
 		HangVisualBeforeRebase = CacheOwnerCharacter->GetMesh()->GetComponentTransform();
 		FVector BoomLocal = ClimbCameraBoomBaseLocation;
@@ -585,7 +586,7 @@ bool URogueCharacterMoverComponent::PrepareForcedHangRecovery()
 		bHangFacingReversed = false;
 	}
 
-	PlaceForcedHangFrame(FTransform(Rotation, Center), Mid);
+	PlaceHangFrame(FTransform(Rotation, Center), Mid);
 	ClimbSurfaceMap = MoveTemp(Candidate);
 	RefreshClimbFrame();
 	auto& State = ForcedHang;

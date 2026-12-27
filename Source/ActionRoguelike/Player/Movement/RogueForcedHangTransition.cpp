@@ -2,6 +2,7 @@
 
 #include "RogueCharacterMoverComponent.h"
 #include "RogueForcedHangMode.h"
+#include "RogueHangTraverseMode.h"
 #include "RogueCornerTurnMode.h"
 #include "RogueMantleMode.h"
 #include "RogueMantleDownMode.h"
@@ -15,14 +16,16 @@ FTransitionEvalResult URogueForcedHangTransition::Evaluate_Implementation(const 
 	// with the full time step after switching, so the decision must be read-only.
 	const FName Mode = Params.StartState.SyncState.MovementMode;
 	const auto* Mover = Cast<URogueCharacterMoverComponent>(GetMoverComponent());
-	if (Mover && Mover->HasForcedHangCatch() && (Mode == URogueClimbMode::ModeName || Mode == URogueCornerTurnMode::ModeName
+	if (Mover && Mover->HasForcedHangCatch() && (Mode == URogueClimbMode::ModeName || Mode == URogueHangTraverseMode::ModeName
+		|| Mode == URogueCornerTurnMode::ModeName
 		|| Mode == URogueMantleMode::ModeName || Mode == URogueMantleDownMode::ModeName))
 	{
 		return FTransitionEvalResult(URogueForcedHangMode::ModeName);
 	}
 	if (Mover && Mode == URogueForcedHangMode::ModeName && !Mover->HasForcedHangCatch())
 	{
-		return FTransitionEvalResult(Mover->IsReturningToCorner() ? URogueCornerTurnMode::ModeName : URogueClimbMode::ModeName);
+		return FTransitionEvalResult(Mover->IsReturningToCorner() ? URogueCornerTurnMode::ModeName
+			: Mover->IsHangControllingMove() ? URogueHangTraverseMode::ModeName : URogueClimbMode::ModeName);
 	}
 	return FTransitionEvalResult::NoTransition;
 }

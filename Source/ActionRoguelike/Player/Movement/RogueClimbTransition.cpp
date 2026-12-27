@@ -4,6 +4,7 @@
 
 #include "RogueCharacterMoverComponent.h"
 #include "RogueClimbMode.h"
+#include "RogueHangTraverseMode.h"
 #include "RogueForcedHangMode.h"
 #include "MoverComponent.h"
 #include "MoverSimulationTypes.h"
@@ -23,7 +24,7 @@ FTransitionEvalResult URogueClimbTransition::Evaluate_Implementation(const FSimu
 	const FCharacterDefaultInputs* CharacterInputs = Params.StartState.InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
 	const FName Mode = Params.StartState.SyncState.MovementMode;
 
-	if (Mode == URogueClimbMode::ModeName || Mode == URogueForcedHangMode::ModeName)
+	if (Mode == URogueClimbMode::ModeName || Mode == URogueHangTraverseMode::ModeName || Mode == URogueForcedHangMode::ModeName)
 	{
 		// Leave climbing on a jump-off, or when there's no longer a climbable surface (climbed over the top / off a side).
 		const bool bJumpedOff = CharacterInputs && CharacterInputs->bIsJumpJustPressed;
@@ -69,7 +70,7 @@ void URogueClimbTransition::Trigger_Implementation(const FSimulationTickParams& 
 		// phase - approach the wall with the jump's speed, brace, then arm the limb IK. Hand-offs (corner turn, mantle down)
 		// don't come through here: they start at the wall.
 		const FName Mode = Params.StartState.SyncState.MovementMode;
-		if (Mode != URogueClimbMode::ModeName && Mode != URogueForcedHangMode::ModeName)
+		if (Mode != URogueClimbMode::ModeName && Mode != URogueHangTraverseMode::ModeName && Mode != URogueForcedHangMode::ModeName)
 		{
 			MoverComp->BeginClimbEntry(Params.TimeStep.BaseSimTimeMs);
 		}

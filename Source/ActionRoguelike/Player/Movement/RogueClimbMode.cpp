@@ -128,13 +128,7 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 	// the solver's own velocity then stands - with no input it decelerates the body to a stop; a curveless clip moving under
 	// input runs at plain solver speed (push x ClimbMaxSpeed), a visible tell that the curve is missing.
 	float DistanceSpeed = 0.0f;
-	if (MoverComp->IsHangControllingMove())
-	{
-		// The hands drive a single swept pull. Leave wall contact regulation below and capsule orientation intact.
-		OutProposedMove.LinearVelocity = DeltaSeconds > UE_SMALL_NUMBER ? MoverComp->GetHangMoveDelta() / DeltaSeconds : FVector::ZeroVector;
-		OutProposedMove.DirectionIntent = FVector::ZeroVector;
-	}
-	else if (MoverComp->GetClimbAlongWallSpeed(DistanceSpeed))
+	if (MoverComp->GetClimbAlongWallSpeed(DistanceSpeed))
 	{
 		OutProposedMove.LinearVelocity = OutProposedMove.LinearVelocity.GetSafeNormal() * FMath::Min(DistanceSpeed, Braced.ClimbMaxSpeed);
 	}

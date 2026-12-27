@@ -152,6 +152,14 @@ struct FRogueHangPhysicsModelDrive
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	float LookYawDegrees = 0.f;
 
+	// During the mixed wall / roof support phase the grip planner owns weight and gaze.
+	UPROPERTY(Transient)
+	bool bTransferring = false;
+	UPROPERTY(Transient)
+	float TransferLook = 0.f;
+	UPROPERTY(Transient)
+	FVector2D OverheadPalms = FVector2D::ZeroVector;
+
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	FClimbHangLookSettings HeadLook;
 

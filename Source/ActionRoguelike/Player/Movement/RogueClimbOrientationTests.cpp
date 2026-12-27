@@ -126,11 +126,22 @@ bool FRogueClimbCeilingTest::RunTest(const FString& Parameters)
 	M->RefreshFootProbes();
 	TestTrue(TEXT("Idle releases both feet"), M->IsHangControllingMove() && M->IsLowerBodyHanging()
 		&& M->IsLeftFootHanging() && M->IsRightFootHanging());
-	M->DeadHangArmSimTimeMs = M->LastPreSimTimeMs;
-	M->RefreshDeadHang(Mesh);
-	TestFalse(TEXT("Waits for the dead hang delay"), M->bDeadHangSuspended);
-	M->LastPreSimTimeMs += 1000.;
-	M->RefreshDeadHang(Mesh);
+	TestTrue(TEXT("Continuous entry owns the suspension clock"),
+		M->HangTransfer.Kind == URogueCharacterMoverComponent::EHangTransfer::SmoothEntry);
+	for (int32 Frame = 2; Frame <= 60; ++Frame)
+	{
+		Push(FVector::ZeroVector);
+		M->LastPreSimTimeMs += 1000. / 60.;
+		M->RefreshHangTraverse(Cmd);
+		M->RefreshFootProbes();
+		M->RefreshDeadHang(Mesh);
+		if (Frame == 24)
+		{
+			TestTrue(TEXT("Halfway through smooth entry at 0.4 seconds"),
+				FMath::IsNearlyEqual(M->DeadHangAlpha, 0.5f, 0.01f) && M->ResolveClimbMoveInput(FVector::ForwardVector).IsZero());
+		}
+	}
+	TestTrue(TEXT("Smooth entry finishes without rearming the idle delay"), !M->HangTransfer.Active() && M->DeadHangAlpha > 0.99f);
 	TestTrue(TEXT("Suspension owns the body solve without a second mesh shift"),
 		M->bDeadHangSuspended && M->DeadHangAlpha > 0.f && M->DeadHangDropWorld.IsZero()
 		&& Capsule->GetComponentTransform().Equals(SurfacePose));

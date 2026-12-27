@@ -10,7 +10,7 @@ This guide starts with the [mode lifecycle](#mode-lifecycle), [corner commitment
 
 `ForcedHang` is a dedicated Mover mode. It can interrupt braced climbing, an idle lower-body hang, ceiling travel, a corner turn or either [mantle](mantle.md#forced-hang-during-a-mantle). The [moving station](hang.md#forced-hang-on-a-moving-wall) lets you change the surface orientation before the climber recovers.
 
-Ordinary dead hangs and ceiling travel stay in `Climbing` until the release threshold is crossed.
+An ordinary lower-body hang stays in `Climbing`. Suspended ceiling travel uses [`HangTraverse`](hang.md#moving-between-a-wall-and-a-ceiling). Both can enter `ForcedHang`.
 
 ```mermaid
 stateDiagram-v2
@@ -28,10 +28,12 @@ stateDiagram-v2
         Recovering --> Swinging : Both footholds lost on wall
     }
     Climb --> ForcedHang : Release threshold crossed
+    HangTraverse --> ForcedHang : Release threshold crossed
     Corner --> ForcedHang : Catch at committed rest
     MantleUp --> ForcedHang : Catch at start or destination
     MantleDown --> ForcedHang : Grip the moving lip
     ForcedHang --> Climb : Recovery complete
+    ForcedHang --> HangTraverse : Ceiling support restored
     ForcedHang --> Corner : Valid middle rest
     ForcedHang --> Falling : Jump or lose climbable surface
 ```
@@ -102,12 +104,12 @@ The pelvis gap is relevant when returning to a brace. Requiring a nearby wall or
 | Owner | Decision |
 | --- | --- |
 | [`URogueCharacterMoverComponent`](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_ForcedHang.cpp) | Sample the ride before carry. In pre-simulation, resolve the catch and advance the phase once. The [ceiling sequencer](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_HangTraverse.cpp) knows which hands to secure during a step or turn. Foot probes start the wall recovery blend. |
-| [`URogueForcedHangTransition`](../../Source/ActionRoguelike/Player/Movement/RogueForcedHangTransition.cpp) | Read the prepared catch to switch between `ForcedHang` and either `Climbing` or the corner turn. Mover may evaluate transitions again in the same tick, so this decision never moves a grip or advances a clock. |
+| [`URogueForcedHangTransition`](../../Source/ActionRoguelike/Player/Movement/RogueForcedHangTransition.cpp) | Read the prepared catch to switch between `ForcedHang` and `Climbing`, `HangTraverse` or the corner turn. Mover may evaluate transitions again in the same tick, so this decision never moves a grip or advances a clock. |
 | [`URogueForcedHangMode`](../../Source/ActionRoguelike/Player/Movement/RogueForcedHangMode.cpp) | Hold the capsule at its surface standoff. Reuse the climb's swept motion and orientation without adding travel from the stick, an interrupted stride or the swinging pelvis. |
-| [`URogueClimbTransition`](../../Source/ActionRoguelike/Player/Movement/RogueClimbTransition.cpp) | Jump and surface loss take priority in both modes. The internal hand-off never restarts grab entry or triggers a re-grab cooldown. |
+| [`URogueClimbTransition`](../../Source/ActionRoguelike/Player/Movement/RogueClimbTransition.cpp) | Jump and surface loss take priority in all three surface modes. The internal hand-off never restarts grab entry or triggers a re-grab cooldown. |
 | [Swing solver](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp) and [Control Rig](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.cpp) | Advance the shared physics state and pose the skeleton. Neither chooses which movement mode runs next. |
 
-The two modes have separate tags, `Mover.Climb.Sustained` and `Mover.Climb.ForcedHang`. Both keep `IsClimbing()` true so the existing AnimBP, anchors, surface map and camera retain the same frame. `IsForcedHanging()` reads the committed mode on either a wall or a ceiling. During pre-simulation, `HasForcedHangCatch()` answers which pose to prepare before Mover commits that switch.
+`Climbing` and `HangTraverse` share `Mover.Climb.Sustained`. `ForcedHang` uses `Mover.Climb.ForcedHang`. All three keep `IsClimbing()` true so the existing AnimBP, anchors, surface map and camera retain the same frame. `IsForcedHanging()` reads the committed mode on either a wall or a ceiling. During pre-simulation, `HasForcedHangCatch()` answers which pose to prepare before Mover commits that switch.
 
 ## Body swing physics
 

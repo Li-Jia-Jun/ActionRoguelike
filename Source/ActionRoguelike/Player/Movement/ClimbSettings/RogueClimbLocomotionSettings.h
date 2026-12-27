@@ -251,6 +251,42 @@ struct ACTIONROGUELIKE_API FClimbHangSettings
 	}
 };
 
+/** Distances are to the midpoint of the palms measured along the destination face. */
+USTRUCT(BlueprintType)
+struct ACTIONROGUELIKE_API FClimbHangTransferSettings
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Transfer", meta = (ForceUnits = "cm", ClampMin = "5"))
+	float CeilingGripOffset = 20.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Transfer", meta = (ForceUnits = "cm", ClampMin = "5"))
+	float WallGripOffset = 20.f;
+
+	// Probe from the braced idle hand row on a wall, or the planted palms on a ceiling.
+	// The destination grips must still be reachable from the planned brace.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Transfer", meta = (ForceUnits = "cm", ClampMin = "5"))
+	float JunctionReach = 60.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Transfer", meta = (ForceUnits = "s", ClampMin = "0.01"))
+	float HandTime = 0.29f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Transfer", meta = (ForceUnits = "s", ClampMin = "0"))
+	float FourContactHold = 0.13f;
+
+	// Sharp junction only. Lower into suspension or bring the feet back to the wall.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Transfer", meta = (DisplayName = "Sharp Body Time", ForceUnits = "s", ClampMin = "0.05"))
+	float BodyTime = 0.45f;
+
+	// Release the feet and lower into a hang on a continuous overhang.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Transfer", meta = (ForceUnits = "s", ClampMin = "0.05"))
+	float SmoothEntryTime = 0.8f;
+
+	// Rebuild an upright brace from the last two overhead grips on a continuous surface.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Transfer", meta = (ForceUnits = "s", ClampMin = "0.05"))
+	float SmoothExitTime = 0.8f;
+};
+
 USTRUCT(BlueprintType)
 struct ACTIONROGUELIKE_API FClimbCeilingSettings
 {
@@ -266,6 +302,9 @@ struct ACTIONROGUELIKE_API FClimbCeilingSettings
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ceiling", meta = (EditCondition = "bClimbCeilings && bClimbSuspendedIdle"))
 	FClimbHangSettings HangClimb;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ceiling", meta = (EditCondition = "bClimbCeilings && bClimbSuspendedIdle"))
+	FClimbHangTransferSettings SurfaceTransfer;
 
 	// Within this angle of a flat underside the climber keeps its heading. Leave beyond slope + hysteresis.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ceiling", meta = (ForceUnits = "degrees", ClampMin = "0.0", ClampMax = "89.0"))

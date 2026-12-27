@@ -587,7 +587,7 @@ public:
 	// ClimbUpTraversalMaxRollDegrees from gravity's up. The mantle heads for gravity-upright poses, the corner turn for its corner
 	// line's; their first strike eases the rest.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|Moving Surface")
-	bool IsClimbUpUpright() const { return !HasForcedHangCatch() && !bClimbOnCeiling && !bClimbWaitingForTurn && FMath::Abs(GetClimbUpRollDegrees()) <= Profile().Orientation.ClimbUpTraversalMaxRollDegrees; }
+	bool IsClimbUpUpright() const { return !IsHangControllingMove() && !bClimbOnCeiling && !bClimbWaitingForTurn && FMath::Abs(GetClimbUpRollDegrees()) <= Profile().Orientation.ClimbUpTraversalMaxRollDegrees; }
 
 	// The climber rides a fast-spinning rigid mover as its world: the settle and the turn in place work toward the mover's own up,
 	// not gravity's (RefreshClimbUp).
@@ -608,7 +608,7 @@ public:
 	bool IsReturningToCorner() const { return ForcedHang.bReturningToCorner; }
 
 	// A ceiling stride may pull the capsule. A forced hang just rides the wall.
-	bool IsHangControllingMove() const { return bHangControlsMove || HasForcedHangCatch(); }
+	bool IsHangControllingMove() const { return bHangControlsMove || HangTransfer.Active() || HasForcedHangCatch(); }
 	FVector GetHangMoveDelta() const { return HangMoveDelta; }
 
 	// Includes the tick before the limb sequencer lifts a hand.
@@ -1182,6 +1182,43 @@ protected:
 	// PredictiveLockStanceValue - when the direction changes, and from idle). Sets bClimbMoveBlocked.
 	void RefreshClimbStrideCheck(const FMoverInputCmdContext& InputCmd);
 
+	// Smooth transfers follow the connected surface. Sharp transfers bridge two faces.
+	// Rebase only when the rig fully owns the suspended body.
+	enum class EHangTransfer : uint8 { None, SmoothEntry, SmoothExit, SharpEntry, SharpExit };
+	struct FHangSurfaceTransfer
+	{
+		EHangTransfer Kind = EHangTransfer::None;
+		bool Active() const { return Kind != EHangTransfer::None; }
+		bool IsEntry() const { return Kind == EHangTransfer::SmoothEntry || Kind == EHangTransfer::SharpEntry; }
+		bool IsSharp() const { return Kind == EHangTransfer::SharpEntry || Kind == EHangTransfer::SharpExit; }
+		FTransform WallPose = FTransform::Identity;
+		FTransform RoofPose = FTransform::Identity;
+		FClimbHandGrip Wall[RogueClimbLimb::Count];
+		FClimbHandGrip Start[RogueClimbLimb::Count];
+		FClimbHandGrip Roof[2];
+		FVector EntryCenter = FVector::ZeroVector;
+		FVector Crease = FVector::ZeroVector;
+		float Time = 0.f;
+		float Look = 0.f;
+		float Suspension = 0.f;
+		float Feet[2] = {};
+		float EntryLegHang[2] = {};
+		float EntryWeight[RogueClimbLimb::Count] = {};
+		float PrepareAlpha = 0.f;
+		float Hands[2] = {};
+		int32 Lead = 0;
+		bool bFinished = false;
+	};
+	FHangSurfaceTransfer HangTransfer;
+	FVector HangConsumedInput = FVector::ZeroVector;
+	bool TryHangTransfer(const FMoverInputCmdContext& InputCmd, EHangTransfer SmoothRequest);
+	bool IsHangApproachBlocked(const FVector& Mid, const FVector& Ahead, const FVector& Crease, const FVector& OtherNormal);
+	bool PlanHangWallPose(FHangSurfaceTransfer& Plan, const FVector& Mid, const FVector& Normal);
+	bool PlanSharpJunction(FHangSurfaceTransfer& Plan, bool bFromRoof);
+	void AdvanceHangTransfer();
+	void ApplyHangTransferPins();
+	void CarryHangTransfer(const FRogueRideMotion& Motion);
+	void DrawHangTransfer() const;
 	void RefreshHangTraverse(const FMoverInputCmdContext& InputCmd);
 	void SecureCeilingCatch();
 	double HangLoadRatio(double& OutAcceleration) const;
@@ -1192,7 +1229,7 @@ protected:
 	bool CatchCornerRest(RogueCornerRide::Type Spot);
 	bool CatchMantle();
 	void RefreshForcedCornerFrame();
-	void PlaceForcedHangFrame(const FTransform& Pose, const FVector& Surface);
+	void PlaceHangFrame(const FTransform& Pose, const FVector& Surface);
 	void SecureForcedHangGrips(const FClimbHandGrip* Grips);
 	bool TrySecureWallGrips();
 	bool FindForcedHangGrip(int32 Limb, FClimbHandGrip& OutGrip) const;
@@ -1269,6 +1306,7 @@ protected:
 	void AddClimbVisualEase(const FTransform& MeshLocal, const FVector& CameraWorld);
 	// Lays the root offset over the mesh (its base visual transform x ClimbMeshEase) and the camera boom.
 	void ApplyClimbVisualEase();
+	void FinishHangRebase();
 
 	// The seed rows' heights from the capsule centre along its up (cm): the average of ClimbIdleClip's two baked hand holds /
 	// foot holds; the fallback heights without contact data. Pose-independent (rigid with the body). True = from the idle clip.

@@ -14,7 +14,7 @@
 #include "MoverDataModelTypes.h"
 #include "MoverTypes.h"
 #include "RogueGameTypes.h"
-#include "RogueClimbMode.h"
+#include "RogueHangTraverseMode.h"
 #include "RogueSharedGameplayTags.h"
 #include "StaticMeshCompiler.h"
 #include "Tests/AutomationCommon.h"
@@ -696,7 +696,23 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 			return false;
 		}
 	}
-	for (int32 Step = 0; Step <= 60; ++Step)
+	// The forward column must obey the live map's turn limit even beyond the
+	// idle grid. Probe the same stretch of the curve with both limits.
+	const FVector CurveStart = Entry + FVector(0, 450, 250);
+	if (!CheckSurface(CurveStart, -FVector::RightVector, FVector::UpVector))
+	{
+		return false;
+	}
+	auto BendBlocked = [&]()
+	{
+		return Mover->IsHangApproachBlocked(CurveStart, FVector::UpVector, CurveStart + FVector::UpVector * 55., FVector::DownVector);
+	};
+	TestFalse(TEXT("The approach march follows a traversable bend"), BendBlocked());
+	{
+		TGuardValue<float> StrictTurn(TestProfile->SurfaceMap.ClimbSurfaceMapMaxTurnPerCell, 0.1f);
+		TestTrue(TEXT("The same bend stops a march with a tighter cell turn limit"), BendBlocked());
+	}
+	for (int32 Step = 1; Step <= 60; ++Step)
 	{
 		const FQuat Bend(FVector::ForwardVector, FMath::DegreesToRadians(1.5 * Step));
 		const FVector N = Bend.RotateVector(-FVector::RightVector);
@@ -715,11 +731,11 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Flat ceiling reached from the curved entry"), Mover->IsClimbingCeiling());
 
 	// At this end of the curve the transported heading is -Y. A suspended D reaches +X.
-	// Run the real climb mode for the pulls, including wall contact regulation and the swept move.
-	UBaseMovementMode* Mode = NewObject<URogueClimbMode>(Mover);
-	Mover->MovementModes.Add(URogueClimbMode::ModeName, Mode);
+	// Run the suspended movement mode for the pulls, including wall contact regulation and the swept move.
+	UBaseMovementMode* Mode = NewObject<URogueHangTraverseMode>(Mover);
+	Mover->MovementModes.Add(URogueHangTraverseMode::ModeName, Mode);
 	Mover->RefreshSharedSettings();
-	Mode->OnRegistered(URogueClimbMode::ModeName);
+	Mode->OnRegistered(URogueHangTraverseMode::ModeName);
 	Mover->CacheOwnerCharacter = Body;
 	Mover->ClimbQueryParams.AddIgnoredActor(Body);
 	Mover->CacheWalkingCapsuleSize();
@@ -759,6 +775,7 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 	{
 		Input.SetMoveInput(EMoveInputType::DirectionalIntent, Mover->ResolveClimbMoveInput(Stick));
 		Mover->LastPreSimTimeMs += 1000.0 / 60.0;
+		Mover->FinishHangRebase();
 		Mover->RefreshClimbSurface(TimeStep, Cmd);
 		Mover->RefreshClimbUp(Cmd);
 		Mover->RefreshHangTraverse(Cmd);
@@ -772,6 +789,7 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 			Params.TimeStep.StepMs = 1000.f / 60.f;
 			Params.TimeStep.BaseSimTimeMs = Mover->LastPreSimTimeMs;
 			Params.StartState.InputCmd = Cmd;
+			Params.StartState.SyncState.MovementMode = URogueHangTraverseMode::ModeName;
 			auto& Sync = Params.StartState.SyncState.SyncStateCollection.FindOrAddMutableDataByType<FMoverDefaultSyncState>();
 			Sync.SetTransforms_WorldSpace(Capsule->GetComponentLocation(), Capsule->GetComponentRotation(),
 				Capsule->GetComponentVelocity(), FVector::ZeroVector, nullptr);
@@ -781,7 +799,7 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 		}
 		Mover->HandlePostFinalize(FMoverSyncState(), FMoverAuxStateContext());
 		const FRogueHangPhysicsModelDrive& Drive = Mover->LeftHandPin.HangDrive;
-		if (Mover->IsHangControllingMove())
+		if (Mover->IsHangControllingMove() && !Drive.bTransferring)
 		{
 			bSupportMatches &= Drive.bEnabled && Drive.Phase == Mover->HangStep.Phase
 				&& Drive.Supports(0) == Mover->LeftHandPin.bPinned && Drive.Supports(1) == Mover->RightHandPin.bPinned;
@@ -808,6 +826,11 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 	{
 		const bool bPlanted = L.bPinned && R.bPinned;
 		Tick(FVector::ZeroVector);
+		if (Frame == 24)
+		{
+			TestTrue(TEXT("An unpinned leg eases from its braced pose without planting"),
+				FMath::IsNearlyEqual(Mover->LeftFootPin.HangAlpha, 0.5f, 0.01f) && Mover->LeftFootPin.Weight == 0.f);
+		}
 		IdleReleases += bPlanted && (!L.bPinned || !R.bPinned);
 		bSupportedAtRest &= (L.bPinned || R.bPinned) && Capsule->GetComponentLocation().Equals(Origin, 0.01)
 			&& KeepsWallFacing();
@@ -1197,6 +1220,19 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 			bFollowedCurve &= KeepsWallFacing() && (L.bPinned || R.bPinned) && OnRoof(L) && OnRoof(R);
 		}
 	}
+	auto FinishRecovery = [&]()
+	{
+		TestTrue(TEXT("The curve hands off through upright recovery"),
+			Mover->HangTransfer.Kind == URogueCharacterMoverComponent::EHangTransfer::SmoothExit);
+		for (int32 Frame = 0; Frame < 90 && Mover->HangTransfer.Active(); ++Frame)
+		{
+			Tick(W);
+		}
+		TestTrue(TEXT("Wall up is upright before locomotion resumes"), Mover->ClimbUp.Z > 0. && !Mover->HangTransfer.Active());
+		TestTrue(TEXT("Held W cannot reverse this transfer"), Mover->ResolveClimbMoveInput(W).IsZero());
+		Mover->ResolveClimbMoveInput(FVector::ZeroVector);
+	};
+	FinishRecovery();
 	AddInfo(FString::Printf(TEXT("W exit at %s, surface normal %s"), *(Capsule->GetComponentLocation() - BendCenter).ToCompactString(),
 		*Mover->ClimbFrameNormal.ToCompactString()));
 	TestTrue(TEXT("W follows facing back to the braced wall without swapping grips"),
@@ -1208,6 +1244,9 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 	const FQuat WallBend(BendAxis, FMath::DegreesToRadians(69.0));
 	const FVector N = WallBend.RotateVector(-FVector::RightVector);
 	const FVector Up = WallBend.RotateVector(FVector::UpVector);
+	Mover->ClimbFrameLocation = BendCenter - N * 450.0;
+	Mover->ClimbFrameNormal = N;
+	Mover->ClimbUp = Up;
 	Capsule->SetWorldLocationAndRotation(BendCenter - N * (450.0 - Mover->GetClimbStandoff()),
 		FRotationMatrix::MakeFromZX(Up, -N).ToQuat());
 	const FVector LeftN = FQuat(BendAxis, 49.0 / 450.0).RotateVector(N);
@@ -1216,6 +1255,21 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 	Hold(R, BendCenter - RightN * 450.0 + Right * 24);
 	L.Normal = L.LastPinNormal = LeftN;
 	R.Normal = R.LastPinNormal = RightN;
+	auto FinishEntry = [&]()
+	{
+		// The fixture just teleported to a new surface with fresh grips.
+		Mover->bClimbMapHeld = Mover->bDeadHangSuspended = false;
+		Mover->DeadHangAlpha = 0.f;
+		Tick(FVector::ZeroVector);
+		TestTrue(TEXT("The bend keeps the continuous frame"),
+			Mover->HangTransfer.Kind == URogueCharacterMoverComponent::EHangTransfer::SmoothEntry);
+		for (int32 Frame = 0; Frame < 90 && Mover->HangTransfer.Active(); ++Frame)
+		{
+			Tick(FVector::ZeroVector);
+		}
+		TestTrue(TEXT("Ready for a fresh turn input"), !Mover->HangTransfer.Active() && Mover->DeadHangAlpha > 0.99f);
+	};
+	FinishEntry();
 	double CurveStagger = -1.0;
 	bool bTurnStarted = false;
 	for (int32 Frame = 0; Frame < 850 && Capsule->GetComponentLocation().Y > Entry.Y - 40; ++Frame)
@@ -1268,6 +1322,7 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 		Hold(L, LoopCenter - HandN * Radius - Right * 24);
 		Hold(R, LoopCenter - HandN * Radius + Right * 24);
 		L.Normal = L.LastPinNormal = R.Normal = R.LastPinNormal = HandN;
+		FinishEntry();
 		bool bStayedSuspended = true;
 		bTurnStarted = false;
 		for (int32 Frame = 0; Frame < 2500; ++Frame)
@@ -1281,12 +1336,93 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 			bStayedSuspended &= Mover->IsHangControllingMove() && (L.bPinned || R.bPinned)
 				&& Mover->IsLowerBodyHanging();
 		}
+		FinishRecovery();
 		AddInfo(FString::Printf(TEXT("Loop exit %s, heading %s"),
 			*(Capsule->GetComponentLocation() - LoopCenter).ToCompactString(), *Mover->ClimbUp.ToCompactString()));
 		TestTrue(TEXT("S then W hands the new grip order to an upright climb on the far wall"),
 			bTurnStarted && bStayedSuspended && L.Location.X < R.Location.X && !Mover->bHangFacingReversed
 			&& Mover->ClimbUp.Z > 0 && !Mover->IsHangControllingMove() && Mover->CanClimbNow()
 			&& Capsule->GetComponentLocation().Y < LoopCenter.Y - Radius * 0.45);
+	}
+	// Approach the square crease on its wall. No curved entry or simulated jump
+	// straight to the roof. Exercise the mixed-contact interval in both directions.
+	Mover->bClimbMapHeld = Mover->bClimbOnCeiling = Mover->bHangFacingReversed = false;
+	Mover->bHangControlsMove = Mover->bDeadHangSuspended = false;
+	Mover->DeadHangAlpha = 0.f;
+	// Use the real braced pose on this section. The bare ACharacter above has no
+	// foot sockets, so its next ordinary idle tick cannot confirm either foothold.
+	USkeletalMesh* Manny = LoadObject<USkeletalMesh>(nullptr,
+		TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple"));
+	const auto* DefaultProfile = LoadObject<URogueClimbProfile>(nullptr,
+		TEXT("/Game/ActionRougelike/Player/DA_Climb_Default.DA_Climb_Default"));
+	if (!TestNotNull(TEXT("Manny"), Manny) || !TestNotNull(TEXT("Player climb profile"), DefaultProfile))
+	{
+		Mode->OnUnregistered();
+		return false;
+	}
+	TestProfile->BracedClimbing.ClimbIdleClip = DefaultProfile->BracedClimbing.ClimbIdleClip;
+	Body->GetMesh()->SetSkeletalMeshAsset(Manny);
+	Body->GetMesh()->SetRelativeLocationAndRotation(FVector(0, 0, -88.), FRotator(0, -90, 0));
+	Mover->SetPrimaryVisualComponent(Body->GetMesh());
+	Mover->SetBaseVisualComponentTransform(Body->GetMesh()->GetRelativeTransform());
+	const FVector Junction(Entry.X, WallY, CeilingZ);
+	double HandHeight, FootHeight;
+	Mover->GetClimbSeedRowHeights(HandHeight, FootHeight);
+	const FVector Brace = Junction - FVector::UpVector * (HandHeight + 55.);
+	Mover->ClimbUp = FVector::UpVector;
+	Mover->ClimbFrameLocation = Brace;
+	Mover->ClimbFrameNormal = FVector::RightVector;
+	Capsule->SetWorldLocationAndRotation(Brace + FVector::RightVector * Mover->GetClimbStandoff(), (-FVector::RightVector).Rotation());
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		auto& Foot = Mover->GetLimbPin(Side);
+		auto& Palm = Mover->GetLimbPin(Side + 2);
+		const FVector Offset = FVector::ForwardVector * (Side ? 21. : -21.);
+		// The left hand trails too far to use it as the origin of the reach check.
+		Hold(Palm, Brace + Offset + FVector::UpVector * (HandHeight - (Side ? 0. : 30.)));
+		Hold(Foot, Brace + Offset + FVector::UpVector * FootHeight);
+		Palm.Normal = Palm.LastPinNormal = Foot.Normal = Foot.LastPinNormal = FVector::RightVector;
+	}
+	for (bool bEnter : { true, false })
+	{
+		bool bSawBridge = false, bSawLeft = false, bSawRight = false, bSupport = true;
+		for (int32 Frame = 0; Frame < 120; ++Frame)
+		{
+			Tick(W);
+			if (Frame == 0)
+			{
+				using ETransfer = URogueCharacterMoverComponent::EHangTransfer;
+				TestTrue(TEXT("Sharp junction selected on approach despite staggered palms"),
+					Mover->HangTransfer.Kind == (bEnter ? ETransfer::SharpEntry : ETransfer::SharpExit));
+			}
+			bSawBridge |= Mover->HangTransfer.Active() && Mover->LeftFootPin.bPinned && Mover->RightFootPin.bPinned
+				&& L.bPinned && R.bPinned && L.Normal.Z < -0.99 && R.Normal.Z < -0.99;
+			bSawLeft |= !L.bPinned && R.bPinned;
+			bSawRight |= !R.bPinned && L.bPinned;
+			bSupport &= Mover->CanClimbNow() && (L.bPinned || R.bPinned);
+		}
+		AddInfo(FString::Printf(TEXT("Sharp %s end %s L %s R %s"), bEnter ? TEXT("entry") : TEXT("exit"),
+			*(Capsule->GetComponentLocation() - Junction).ToCompactString(),
+			*(L.Location - Junction).ToCompactString(), *(R.Location - Junction).ToCompactString()));
+		TestTrue(TEXT("Both feet on wall and both hands overhead"), bSawBridge);
+		TestTrue(TEXT("One palm moves at a time"), bSawLeft && bSawRight && bSupport);
+		TestTrue(TEXT("Transfer finishes on the destination face"), Mover->IsClimbingCeiling() == bEnter && !Mover->HangTransfer.Active());
+		TestEqual(bEnter ? TEXT("Both feet release on the roof") : TEXT("Wall footholds persist after recovery"), Mover->IsLowerBodyHanging(), bEnter);
+		TestTrue(TEXT("Held W stops on destination"), Mover->ResolveClimbMoveInput(W).IsZero());
+		if (bEnter)
+		{
+			TestTrue(FString::Printf(TEXT("Roof grips and facing %s"), *Facing().ToCompactString()),
+				FMath::IsNearlyEqual(L.Location.Y - WallY, 20., 0.5) && Facing().Y < -0.99);
+			TestTrue(TEXT("A small change still counts as the held direction"),
+				Mover->ResolveClimbMoveInput(FVector(0.95, 0.3, 0.)).IsZero());
+			TestTrue(TEXT("Rotating the stick past the original sector resumes input"),
+				!Mover->ResolveClimbMoveInput(FVector(0.8, 0.6, 0.)).IsZero());
+		}
+		else
+		{
+			TestTrue(TEXT("Recovered with feet below hands"), Mover->LeftFootPin.Location.Z < L.Location.Z && Mover->ClimbUp.Z > 0.99);
+		}
+		Mover->ResolveClimbMoveInput(FVector::ZeroVector);
 	}
 	TestTrue(TEXT("The rig receives the planted supports throughout travel"), bSupportMatches);
 	Mode->OnUnregistered();
