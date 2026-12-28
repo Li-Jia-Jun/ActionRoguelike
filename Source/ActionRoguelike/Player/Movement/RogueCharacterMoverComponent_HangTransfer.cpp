@@ -416,11 +416,15 @@ void URogueCharacterMoverComponent::AdvanceHangTransfer()
 		// under gravity once both hands have landed and the feet unload.
 		const float Overhead = (T.Hands[0] + T.Hands[1]) * 0.5f;
 		T.Suspension = FMath::Lerp(0.32f * (bEnter ? Overhead : 1.f - Overhead), 1.f, Load);
-		T.Look = bEnter ? T.PrepareAlpha * (1.f - Load) : 0.f;
 		if (bEnter)
 		{
+			// Look through the first reach without delaying the palms or the body.
+			const float LookTime = FMath::Clamp(Settings.LookUpTime, 0.01f, ReleaseStart);
+			T.Look = Ease(Time, 0.f, LookTime) * (1.f - Load);
 			const FVector WallN = -T.WallPose.GetRotation().GetForwardVector();
-			const FVector Goal = FMath::Lerp(T.EntryCenter, T.WallPose.GetLocation(), Ease(Time, 0.f, Prepare + Reach));
+			// Come up under the supporting hand before the reaching hand passes
+			// the shoulder. Waiting for touchdown can lock the support elbow.
+			const FVector Goal = FMath::Lerp(T.EntryCenter, T.WallPose.GetLocation(), Ease(Time, 0.f, Prepare + Reach * 0.5f));
 			HangMoveDelta = FVector::VectorPlaneProject(Goal - GetUpdatedComponent()->GetComponentLocation(), WallN);
 		}
 	}
@@ -448,8 +452,11 @@ void URogueCharacterMoverComponent::ApplyHangTransferPins()
 		const auto& From = T.Start[Limb];
 		const auto& To = bEnter ? T.Roof[Side] : T.Wall[Limb];
 		const float U = T.Hands[Side];
-		// Pull away from both inside faces during the reach. Keep the supporting palm fixed.
-		const FVector Peel = (From.Normal + To.Normal).GetSafeNormal();
+		// The diagonal to the roof already clears both faces. Arc out past
+		// the shoulder instead of folding the reaching wrist into the chest.
+		const FVector Peel = T.Kind == EHangTransfer::SharpEntry
+			? T.WallPose.GetRotation().GetRightVector() * (Side ? 1. : -1.)
+			: (From.Normal + To.Normal).GetSafeNormal();
 		const double Lift = T.IsSharp() ? Profile().Ceiling.HangClimb.ReachLift : 0.;
 		Hand.Location = FMath::Lerp(From.Location, To.Location, U) + Peel * (4. * U * (1. - U) * Lift);
 		Hand.Normal = FMath::Lerp(From.Normal, To.Normal, U).GetSafeNormal();

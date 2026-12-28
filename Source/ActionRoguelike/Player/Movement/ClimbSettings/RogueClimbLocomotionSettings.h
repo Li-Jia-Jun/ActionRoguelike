@@ -268,6 +268,15 @@ struct ACTIONROGUELIKE_API FClimbHangTransferSettings
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Transfer", meta = (ForceUnits = "cm", ClampMin = "5"))
 	float JunctionReach = 60.f;
 
+	// Sharp entry only. The gaze can keep rising during the hand reaches.
+	// It reaches its target by the time the feet start to release.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Transfer", meta = (ForceUnits = "s", ClampMin = "0.01"))
+	float LookUpTime = 0.4f;
+
+	// Target pitch above horizontal during sharp entry. Returns to Head Look's Upward Pitch as the body lowers.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Transfer", meta = (ForceUnits = "deg", ClampMin = "0", ClampMax = "40"))
+	float LookUpPitch = 38.f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Transfer", meta = (ForceUnits = "s", ClampMin = "0.01"))
 	float HandTime = 0.29f;
 

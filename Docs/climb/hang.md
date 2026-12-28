@@ -29,7 +29,7 @@ The [transfer planner](../../Source/ActionRoguelike/Player/Movement/RogueCharact
 
 **Sharp entry and exit.** On a wall the probe starts at the braced idle hand height, so a trailing hand during a stride cannot delay detection. Reach is checked from the shoulders at the planned brace. On a ceiling the probe starts at the actual grip midpoint. The wall capsule stays active throughout the mixed pose. The horizontal capsule switches in or out while fully suspended, when the hands and gravity determine the visible body pose.
 
-1. Going up, look up, move each palm to the underside and keep the feet braced.
+1. Going up, look toward the ceiling and keep the feet braced. The body rises under the supporting hand by the midpoint of the first reach to keep that elbow bent. Each palm arcs out to its own side using **Hang Climb → Reach Lift** for clearance. If staggered grips briefly prevent the rig from finding a suspended pose, the neck and head keep tracking the gaze from the braced torso.
 2. Pause with both palms overhead and both feet on the wall. The rig poses the body kinematically during this exchange.
 3. Release the feet, lower the pelvis and resume the hanging swing.
 4. Coming back, keep the actual ceiling grips. Bring one foot and then the other onto the wall before moving the hands down one at a time.
@@ -42,6 +42,8 @@ Tune **Locomotion → Ceiling → Surface Transfer** on the climb profile.
 | Smooth Exit Time | 0.8 s | Return to the upright wall pose on a bend |
 | Junction Reach | 60 cm | Probe distance from the hand row toward a sharp junction |
 | Ceiling Grip Offset, Wall Grip Offset | 20 cm each | Distance from the crease along each face |
+| Look Up Time | 0.4 s | Time to raise the gaze during sharp entry. The hands can start reaching while the head turns. The gaze peaks by the start of foot release |
+| Look Up Pitch | 38° | Target angle above horizontal during sharp entry. As the body lowers, the gaze returns to **Hang Climb → Head Look → Upward Pitch** |
 | Hand Time | 0.29 s | Each hand crossing a sharp junction |
 | Four Contact Hold | 0.13 s | Pause with both feet and both hands planted |
 | Sharp Body Time | 0.45 s | Release or recover the lower body at a sharp junction |

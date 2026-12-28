@@ -30,7 +30,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	}
 
 	// Use the same wrist-to-palm nulls as the rig's effector calculation. Read everything from the incoming
-	// pose, never the component's previously evaluated bones. Only write the pose once a solution exists.
+	// pose, never the component's previously evaluated bones. Only write the body once a solution exists.
 	auto Bone = [Rig](FName Name) { return Rig->GetIndex(FRigElementKey(Name, ERigElementType::Bone)); };
 	struct FArm
 	{
@@ -111,6 +111,50 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		ShoulderToWristGoal[Side] = WristGoal - Shoulder;
 	}
 
+	const bool bBetweenSteps = Swing.bActive && Swing.PreviousDrive.Phase == ERogueHangPhase::Settle
+		&& HangDrive.Phase == ERogueHangPhase::Idle;
+	auto AimHead = [&](const FQuat& AimFrame, const FQuat& NeckBase)
+	{
+		// Ease in the body's frame so reversing a stride never sends the gaze around
+		// the back of the head. Keep looking through the idle tick between two steps.
+		const float Dt = ExecuteContext.GetDeltaTime<float>();
+		const FClimbHangLookSettings& Look = HangDrive.HeadLook;
+		const float MaxYaw = FMath::Clamp(Look.MaxYaw, 0.f, 90.f);
+		const float Aim = FMath::Clamp(HangDrive.LookYawDegrees, -MaxYaw, MaxYaw);
+		if (Dt > 0.1f || !HangDrive.bEnabled || Look.SmoothingTime <= UE_SMALL_NUMBER)
+		{
+			LookYaw = HangDrive.bEnabled ? Aim : 0.f;
+			LookYawRate = 0.f;
+		}
+		else if (Dt > 0.f && !bBetweenSteps)
+		{
+			FMath::CriticallyDampedSmoothing(LookYaw, LookYawRate, Aim, 0.f, Dt, Look.SmoothingTime);
+		}
+		// Use Manny's reference shoulder line to recover each bone's neutral axes.
+		// An additive neck rotation would leave the idle clip's head turns intact.
+		const FVector RefRight = Rig->GetInitialGlobalTransform(Arms[1].Shoulder).GetLocation()
+			- Rig->GetInitialGlobalTransform(Arms[0].Shoulder).GetLocation();
+		const FQuat RefInverse = FRotationMatrix::MakeFromZY(FVector::UpVector, RefRight).ToQuat().Inverse();
+		const float Pitch = HangDrive.bEnabled ? Look.UpwardPitch : HeadLift;
+		const FQuat Gaze = AimFrame * FRotator(FMath::Clamp(Pitch, 0.f, 40.f), LookYaw, 0.f).Quaternion();
+		auto AimBone = [&](FName Name, double Fraction)
+		{
+			const int32 Index = Bone(Name);
+			if (Index == INDEX_NONE)
+			{
+				return;
+			}
+			FTransform Pose = Rig->GetGlobalTransform(Index);
+			const FQuat Neutral = RefInverse * Rig->GetInitialGlobalTransform(Index).GetRotation();
+			const FQuat Desired = FQuat::Slerp(NeckBase, Gaze, Fraction) * Neutral;
+			Pose.SetRotation(FQuat::Slerp(Pose.GetRotation(), Desired, FMath::Max<double>(Alpha, HangDrive.TransferLook)).GetNormalized());
+			Rig->SetGlobalTransform(Index, Pose, true);
+		};
+		AimBone(TEXT("neck_01"), 0.30);
+		AimBone(TEXT("neck_02"), 0.65);
+		AimBone(TEXT("head"), 1.0);
+	};
+
 	// Each shoulder-to-wrist vector centers a sphere of valid body shifts with radius Spans[Side].
 	// The offsets recover the resting grips during a reach. Only the pull moves this reference pair.
 	const FVector Down = -Up;
@@ -127,6 +171,12 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			UE_LOG(LogTemp, Log, TEXT("[HangRig] id=%u evalFrame=%llu solve=noRest"), HangDrive.Wall.TraceId, GFrameCounter);
 		}
 		Swing.bActive = false;
+		// Staggered wall grips can briefly have no shared hanging position.
+		// Keep looking up from the incoming torso while the feet still support it.
+		if (HangDrive.bTransferring && HangDrive.TransferLook > 0.f)
+		{
+			AimHead(From, From);
+		}
 		return;
 	}
 	const int32 Spine = Bone(TEXT("spine_05"));
@@ -134,8 +184,6 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	// A planted pair can retract along the swing ray even before the force model
 	// changes. Never replace the entire side swing with the lowest two-arm pose.
 	const bool bRadialReach = bSwing && (bWallHang || HangDrive.Phase == ERogueHangPhase::Idle);
-	const bool bBetweenSteps = Swing.bActive && Swing.PreviousDrive.Phase == ERogueHangPhase::Settle
-		&& HangDrive.Phase == ERogueHangPhase::Idle;
 	FQuat SpineTilt = FQuat::Identity;
 	FQuat ChestTilt = FQuat::Identity;
 	FQuat LegTilt = FQuat::Identity;
@@ -388,26 +436,6 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			ClearKnee(Bone(TEXT("thigh_r")), Bone(TEXT("calf_r")));
 		}
 	}
-	// Ease in the body's frame so reversing a stride never sends the gaze around
-	// the back of the head. Keep looking through the idle tick between two steps.
-	const float Dt = ExecuteContext.GetDeltaTime<float>();
-	const FClimbHangLookSettings& Look = HangDrive.HeadLook;
-	const float MaxYaw = FMath::Clamp(Look.MaxYaw, 0.f, 90.f);
-	const float Aim = FMath::Clamp(HangDrive.LookYawDegrees, -MaxYaw, MaxYaw);
-	if (Dt > 0.1f || !HangDrive.bEnabled || Look.SmoothingTime <= UE_SMALL_NUMBER)
-	{
-		LookYaw = HangDrive.bEnabled ? Aim : 0.f;
-		LookYawRate = 0.f;
-	}
-	else if (Dt > 0.f && !bBetweenSteps)
-	{
-		FMath::CriticallyDampedSmoothing(LookYaw, LookYawRate, Aim, 0.f, Dt, Look.SmoothingTime);
-	}
-	// Use Manny's reference shoulder line to recover each bone's neutral axes.
-	// An additive neck rotation would leave the idle clip's head turns intact.
-	const FVector RefRight = Rig->GetInitialGlobalTransform(Arms[1].Shoulder).GetLocation()
-		- Rig->GetInitialGlobalTransform(Arms[0].Shoulder).GetLocation();
-	const FQuat RefInverse = FRotationMatrix::MakeFromZY(FVector::UpVector, RefRight).ToQuat().Inverse();
 	FQuat LookFrame = Tilt * From;
 	FQuat NeckFrame = ChestTilt * LookFrame;
 	if (!SwingUp.IsNearlyZero())
@@ -419,25 +447,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		LookFrame = FQuat::Slerp(LookFrame, SwingFrame, Follow);
 		NeckFrame = FQuat::Slerp(NeckFrame, SwingFrame, Follow);
 	}
-	const float Pitch = HangDrive.bTransferring ? FMath::Lerp(Look.UpwardPitch, 38.f, HangDrive.TransferLook)
-		: HangDrive.bEnabled ? Look.UpwardPitch : HeadLift;
-	const FQuat Gaze = LookFrame * FRotator(FMath::Clamp(Pitch, 0.f, 40.f), LookYaw, 0.f).Quaternion();
-	auto AimBone = [&](FName Name, double Fraction)
-	{
-		const int32 Index = Bone(Name);
-		if (Index == INDEX_NONE)
-		{
-			return;
-		}
-		FTransform Pose = Rig->GetGlobalTransform(Index);
-		const FQuat Neutral = RefInverse * Rig->GetInitialGlobalTransform(Index).GetRotation();
-		const FQuat Desired = FQuat::Slerp(NeckFrame, Gaze, Fraction) * Neutral;
-		Pose.SetRotation(FQuat::Slerp(Pose.GetRotation(), Desired, FMath::Max<double>(Alpha, HangDrive.TransferLook)).GetNormalized());
-		Rig->SetGlobalTransform(Index, Pose, true);
-	};
-	AimBone(TEXT("neck_01"), 0.30);
-	AimBone(TEXT("neck_02"), 0.65);
-	AimBone(TEXT("head"), 1.0);
+	AimHead(LookFrame, NeckFrame);
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
 		const FArm& Arm = Arms[Side];

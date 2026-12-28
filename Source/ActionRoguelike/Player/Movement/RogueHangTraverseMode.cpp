@@ -23,7 +23,9 @@ void URogueHangTraverseMode::GenerateMove_Implementation(const FMoverTickStartDa
 	check(Sync);
 	const float Dt = TimeStep.StepMs * 0.001f;
 	OutProposedMove.DirectionIntent = FVector::ZeroVector;
-	OutProposedMove.LinearVelocity = SurfaceContactVelocity(*Mover, *Sync, Dt);
+	// PlaceHangFrame already fit the capsule on the new face in pre-sim.
+	// The incoming sync position still measures the gap from the previous face.
+	OutProposedMove.LinearVelocity = Mover->IsHangRebasing() ? FVector::ZeroVector : SurfaceContactVelocity(*Mover, *Sync, Dt);
 	if (Dt > UE_SMALL_NUMBER)
 	{
 		OutProposedMove.LinearVelocity += Mover->GetHangMoveDelta() / Dt;

@@ -609,6 +609,7 @@ public:
 
 	// A ceiling stride may pull the capsule. A forced hang just rides the wall.
 	bool IsHangControllingMove() const { return bHangControlsMove || HangTransfer.Active() || HasForcedHangCatch(); }
+	bool IsHangRebasing() const { return HangVisualBeforeRebase.IsSet(); }
 	FVector GetHangMoveDelta() const { return HangMoveDelta; }
 
 	// Includes the tick before the limb sequencer lifts a hand.

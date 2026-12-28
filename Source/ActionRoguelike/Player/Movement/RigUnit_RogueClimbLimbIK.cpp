@@ -78,13 +78,17 @@ FRigUnit_RogueClimbLimbIK_Execute()
 
 	const float DeltaTime = ExecuteContext.GetDeltaTime<float>();
 	const float Alpha = FMath::Clamp(Weight, 0.0f, 1.0f);
+	// A wall-to-ceiling handoff can rotate the mesh frame while the pose stays
+	// still in world space. Carry the bend with the chain's parent (clavicle or
+	// pelvis), then compare it with this frame's swivel circle in rig space.
+	const FQuat ParentRotation = Hierarchy->GetParentTransformByIndex(CachedItemA.GetIndex()).GetRotation();
 	if (Alpha <= SMALL_NUMBER)
 	{
 		// FK this frame. Remember the FK bend so the swivel eases in from it (MaxSwivelSpeed) when the weight returns.
 		const FVector FKAxis = (FKEnd - Root).GetSafeNormal();
 		const FVector FKBend = FRogueLimbSwivelSolver::ComputeReferenceBend(Root, FKEnd, Hinge, FKAxis);
 		WorkData.bHasPreviousBend = !FKBend.IsNearlyZero();
-		WorkData.PreviousBend = FKBend;
+		WorkData.PreviousBend = ParentRotation.UnrotateVector(FKBend);
 		return;
 	}
 
@@ -128,7 +132,7 @@ FRigUnit_RogueClimbLimbIK_Execute()
 
 	double Previous = 0.0;
 	const bool bHasPrevious = WorkData.bHasPreviousBend && DeltaTime < RogueClimbLimbIK::MaxContinuousDeltaTime
-		&& Solver.SwivelOf(WorkData.PreviousBend, Previous);
+		&& Solver.SwivelOf(ParentRotation.RotateVector(WorkData.PreviousBend), Previous);
 	const double MaxStep = (MaxSwivelSpeed > 0.0f && DeltaTime > 0.0f) ? FMath::DegreesToRadians(static_cast<double>(MaxSwivelSpeed)) * DeltaTime : 0.0;
 	const double Preferred = FMath::DegreesToRadians(static_cast<double>(PreferredSwivelOffset));
 	bool bSwivelAllowed = true;
@@ -161,7 +165,7 @@ FRigUnit_RogueClimbLimbIK_Execute()
 		Hierarchy->SetGlobalTransform(CachedEffectorItem, TransformC, bPropagateToChildren);
 	}
 
-	WorkData.PreviousBend = Solver.BendAt(Chosen);
+	WorkData.PreviousBend = ParentRotation.UnrotateVector(Solver.BendAt(Chosen));
 	WorkData.bHasPreviousBend = true;
 	Swivel = static_cast<float>(FMath::RadiansToDegrees(Chosen));
 	bAllowed = bSwivelAllowed;

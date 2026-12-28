@@ -599,6 +599,11 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	Drive.bForwardTransfer = HangStep.bForwardTransfer;
 	Drive.LookYawDegrees = LookYaw;
 	Drive.HeadLook = Settings.HeadLook;
+	if (HangTransfer.Kind == EHangTransfer::SharpEntry)
+	{
+		Drive.HeadLook.UpwardPitch = FMath::Lerp(Settings.HeadLook.UpwardPitch,
+			Profile().Ceiling.SurfaceTransfer.LookUpPitch, Drive.TransferLook);
+	}
 	Drive.ReachDelta = FVector::ZeroVector;
 	// Use the same blend as the support forces. A wall release starts at full
 	// forced weight, while a ceiling catch keeps the running simulation intact.

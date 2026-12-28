@@ -184,7 +184,7 @@ flowchart LR
 - Otherwise the candidates are the preferred (if allowed) plus every allowed / blocked **edge**, refined by bisection.
   - The best on the **current side** wins, unless another is closer to the preferred by more than `ArcHysteresis`.
   - Current side = reachable from last frame's swivel the short way without crossing a blocked region.
-- **Speed cap** (`MaxSwivelSpeed`): a forced change of side sweeps instead of flipping.
+- **Speed cap** (`MaxSwivelSpeed`) limits swivel relative to the limb's parent. The solver saves the bend in the local space of the clavicle or pelvis, then brings it into the current rig frame before comparing angles. When the capsule rotates from wall to ceiling under a stationary pose, the previous bend still points the same way in the world.
 - Nothing allowed → the least-violating swivel, with `bAllowed = false`.
 - *Why per side, not per arc:* with the preferred inside a blocked region, both edges can belong to one wrap-around arc. The speed cap would then move between them the short way, through the blocked region.
 

@@ -1383,6 +1383,10 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 		Hold(Foot, Brace + Offset + FVector::UpVector * FootHeight);
 		Palm.Normal = Palm.LastPinNormal = Foot.Normal = Foot.LastPinNormal = FVector::RightVector;
 	}
+	// Extend the look past the first hand's takeoff without moving the reach clock.
+	TestProfile->Ceiling.SurfaceTransfer.LookUpTime = 0.6f;
+	TestProfile->Ceiling.SurfaceTransfer.LookUpPitch = 32.f;
+	TestProfile->Ceiling.HangClimb.HeadLook.UpwardPitch = 16.f;
 	for (bool bEnter : { true, false })
 	{
 		bool bSawBridge = false, bSawLeft = false, bSawRight = false, bSupport = true;
@@ -1394,6 +1398,18 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 				using ETransfer = URogueCharacterMoverComponent::EHangTransfer;
 				TestTrue(TEXT("Sharp junction selected on approach despite staggered palms"),
 					Mover->HangTransfer.Kind == (bEnter ? ETransfer::SharpEntry : ETransfer::SharpExit));
+			}
+			const auto& Drive = L.HangDrive;
+			if (bEnter && Frame == 18)
+			{
+				TestTrue(TEXT("First hand reaches while the gaze is halfway up"),
+					L.bPinned != R.bPinned && FMath::IsNearlyEqual(Drive.TransferLook, 0.5f, 0.001f)
+					&& FMath::IsNearlyEqual(Drive.HeadLook.UpwardPitch, 24.f, 0.01f));
+			}
+			if (Frame == 36)
+			{
+				TestTrue(TEXT("Only sharp entry uses the configured look-up pitch"),
+					FMath::IsNearlyEqual(Drive.HeadLook.UpwardPitch, bEnter ? 32.f : 16.f, 0.01f));
 			}
 			bSawBridge |= Mover->HangTransfer.Active() && Mover->LeftFootPin.bPinned && Mover->RightFootPin.bPinned
 				&& L.bPinned && R.bPinned && L.Normal.Z < -0.99 && R.Normal.Z < -0.99;
