@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "Animation/AnimSequence.h"
+#include "Animation/BlendSpace.h"
 #include "Animation/Skeleton.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/BoxComponent.h"
@@ -721,8 +722,14 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 			return false;
 		}
 	}
-	for (int32 Travel = 15; Travel <= 330; Travel += 15)
+	// The curve and sharp wall share a roof. Keep the flat run clear of the
+	// wall even at the tip of the capsule one predicted stride ahead.
+	const double Clearance = Capsule->GetScaledCapsuleHalfHeight() + TestProfile->BracedClimbing.ClimbStrideFallbackDistance;
+	const double FlatTravel = FMath::Min(330., Entry.Y - WallY - Clearance);
+	const int32 Steps = FMath::CeilToInt(FlatTravel / 15.);
+	for (int32 Step = 1; Step <= Steps; ++Step)
 	{
+		const double Travel = FlatTravel * Step / Steps;
 		if (!CheckSurface(Entry + FVector(0, -Travel, 700), FVector::DownVector, -FVector::RightVector))
 		{
 			return false;
@@ -746,7 +753,7 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 	TestProfile->Capsule.ClimbCapsuleRadius = 20.f;
 	TestProfile->Capsule.ClimbCapsuleHalfHeight = 50.f;
 	TestProfile->Capsule.ClimbWallStandoff = 38.f;
-	const FVector Roof = Entry + FVector(0, -330, 700);
+	const FVector Roof = Entry + FVector(0, -FlatTravel, 700);
 	const FVector Origin = Roof + FVector::DownVector * Mover->GetClimbStandoff();
 	Capsule->SetWorldLocation(Origin);
 	auto Hold = [](FClimbLimbPin& Pin, FVector Spot)
@@ -1202,9 +1209,10 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 	// Face the entry wall and press W until the wall takes over. At every exchange both
 	// hands must be on the radius of the fixture, including steps that straddle the flat seam.
 	const FVector BendCenter = Entry + FVector(0, 0, 250);
-	Capsule->SetWorldLocation(Origin - Forward * 300);
-	Hold(L, LeftHold - Forward * 300);
-	Hold(R, RightHold - Forward * 300);
+	const FVector ToSeam = -Forward * (FlatTravel - 30.);
+	Capsule->SetWorldLocation(Origin + ToSeam);
+	Hold(L, LeftHold + ToSeam);
+	Hold(R, RightHold + ToSeam);
 	bool bFollowedCurve = true;
 	auto OnRoof = [&](const FClimbLimbPin& Pin)
 	{
@@ -1442,6 +1450,68 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("The rig receives the planted supports throughout travel"), bSupportMatches);
 	Mode->OnUnregistered();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRogueClimbLegBlendTest, "ActionRoguelike.Climb.PerLegHang",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRogueClimbLegBlendTest::RunTest(const FString& Parameters)
+{
+	FTestWorldWrapper Scene;
+	if (!Scene.CreateTestWorld(EWorldType::GamePreview))
+	{
+		Scene.ForwardErrorMessages(this);
+		return false;
+	}
+	const auto* DefaultProfile = LoadObject<URogueClimbProfile>(nullptr,
+		TEXT("/Game/ActionRougelike/Player/DA_Climb_Default.DA_Climb_Default"));
+	if (!TestNotNull(TEXT("Player climb profile"), DefaultProfile))
+	{
+		return false;
+	}
+	ACharacter* Body = Scene.GetTestWorld()->SpawnActor<ACharacter>();
+	auto* Mover = NewObject<URogueCharacterMoverComponent>(Body);
+	auto* TestProfile = NewObject<URogueClimbProfile>(Mover);
+	Mover->ClimbProfile = TestProfile;
+	Mover->SetUpdatedComponent(Body->GetCapsuleComponent());
+	Mover->SetUpDirectionOverride(true, FVector::UpVector);
+	Mover->AddGameplayTag(RogueSharedGameplayTags::Mover_Climb_Sustained);
+	Mover->ClimbDominantSurfaceNormalCache = -FVector::ForwardVector;
+	Mover->bClimbPinsArmed = Mover->bCanMoveOnWall = true;
+	Mover->LastPreSimDeltaSeconds = 1.f / 60.f;
+
+	// Hold a moving clip at its first frame. Drop one planted
+	// foot, then give it purchase again while its stance curve is still high.
+	TestProfile->BracedClimbing.ClimbBlendSpace = DefaultProfile->BracedClimbing.ClimbBlendSpace;
+	TestProfile->FootIK.LegHangBlendTime = 6.f * Mover->LastPreSimDeltaSeconds;
+	FMoverDefaultSyncState Stride;
+	TGuardValue<const FMoverDefaultSyncState*> Intent(Mover->LastMoverDefaultSyncState, &Stride);
+	Stride.MoveDirectionIntent = FVector::UpVector;
+	Mover->ClimbSurfaceWarpWeight = 0.8f;
+	Mover->LeftFootProbe.bHanging = Mover->RightFootProbe.bHanging = false;
+	for (int32 Frame = 0; Frame < 15; ++Frame)
+	{
+		Mover->RefreshLimbPins();
+	}
+	const bool bLeft = Mover->LeftFootPin.Weight >= Mover->RightFootPin.Weight;
+	auto& Probe = bLeft ? Mover->LeftFootProbe : Mover->RightFootProbe;
+	const auto& Foot = bLeft ? Mover->LeftFootPin : Mover->RightFootPin;
+	const auto& Other = bLeft ? Mover->RightFootPin : Mover->LeftFootPin;
+	const float Stance = Foot.Weight;
+	const float OtherStance = Other.Weight;
+	TestTrue(TEXT("A moving clip has a loaded foot"), Mover->LastDominantClimbClip.IsValid() && Stance > 0.5f);
+	for (int32 Frame = 1; Frame <= 12; ++Frame)
+	{
+		Probe.bHanging = Frame <= 6;
+		Mover->RefreshLimbPins();
+		const float BraceAlpha = FMath::Abs(Frame - 6) / 6.f;
+		TestTrue(FString::Printf(TEXT("Independent foot blend, frame %d"), Frame),
+			FMath::IsNearlyEqual(Foot.Weight, Stance * BraceAlpha, 0.001f)
+			&& FMath::IsNearlyEqual(Foot.WarpWeight, 0.8f * BraceAlpha, 0.001f)
+			&& FMath::IsNearlyEqual(Foot.LegHangPoseWeight, 0.7f * (1.f - BraceAlpha), 0.001f)
+			&& FMath::IsNearlyEqual(Other.Weight, OtherStance) && Other.LegHangPoseWeight == 0.f);
+	}
 	return true;
 }
 #endif

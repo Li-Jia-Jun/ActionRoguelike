@@ -123,11 +123,15 @@ struct FClimbLimbPin
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
 	FRogueHangPhysicsModelDrive HangDrive;
 
-	// Each leg layer reads its foot's alpha directly. The same alpha fades out the surface warp.
+	// Feet use the full 0..1 transition for IK, surface warp and the per-leg pose.
 	// Hands stay pinned and use their alpha for the suspended pose.
 	// Ordinary wall hangs keep the hand alpha at zero and use ClimbBodyShift.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
 	float HangAlpha = 0.0f;
+
+	// Final per-leg hanging idle layer weight. Feed this directly to the AnimBP blend.
+	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
+	float LegHangPoseWeight = 0.0f;
 
 	// Fade the surface warp off dangling feet and the suspended arms. The hand IK still runs.
 	UPROPERTY(BlueprintReadOnly, Category = "Mover|Climbing|LimbIK")
@@ -494,7 +498,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool IsLowerBodyHanging() const { return bLowerBodyHanging; }
 
-	// Raw foothold decisions. For animation, read HangAlpha on LeftFootPin or RightFootPin.
+	// Raw foothold decisions. For animation, read LegHangPoseWeight on LeftFootPin or RightFootPin.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool IsLeftFootHanging() const { return LeftFootProbe.bHanging; }
 
@@ -818,6 +822,7 @@ protected:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FRogueClimbCeilingTest;
 	friend class FRogueClimbSharpCaseTest;
+	friend class FRogueClimbLegBlendTest;
 #endif
 
 	UFUNCTION()
@@ -1828,6 +1833,9 @@ protected:
 	float ClimbStanceFrom[RogueClimbLimb::Count] = {};
 	float ClimbStanceBlend = 1.f;
 	float ClimbStanceBlendRate = 0.f;
+
+	// Foot stance before the per-leg hang blend, for idle interpolation and clip switches.
+	float FootStanceWeight[2] = {};
 
 	// Sim time (ms) of the current pre-sim tick, set at the top of HandlePreSimulationTick; feeds the per-foot hang-flip
 	// debounce (FootHangCooldownSeconds).

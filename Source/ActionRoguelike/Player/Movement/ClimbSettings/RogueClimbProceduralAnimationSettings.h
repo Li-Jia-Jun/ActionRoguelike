@@ -94,11 +94,11 @@ struct ACTIONROGUELIKE_API FClimbFootIKSettings
 	float FootHangCooldownSeconds = 0.12f;
 
 	// Seconds for a full linear blend between braced and dangling on a regular climb, in either direction.
-	// The leg pose and surface warp share this timing. Zero switches immediately.
+	// The leg pose, foot IK and surface warp share this timing. Zero switches immediately.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Foot IK", meta = (ForceUnits = "s", ClampMin = "0.0"))
 	float LegHangBlendTime = 0.5f;
 
-	// How quickly a hanging foot releases its IK weight. Forced hangs also use this rate to drop the leg
+	// Foot IK release during suspension. Forced hangs also drop the leg at this rate
 	// before the recovery curve takes over. Exponential (1/s), about 95% in 3/speed seconds. Zero is instant.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Foot IK", meta = (ClampMin = "0.0"))
 	float FootHangBlendSpeed = 10.0f;

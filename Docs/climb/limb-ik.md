@@ -33,7 +33,7 @@ rig (anim):           input pose → weight shift → Climb Surface Warp → Cli
 - `LocalLocation` / `LocalNormal`: the target in **mesh-component space**. Feed these; a world position flings the rig.
 - `Location` / `Normal`: the raw world pin (debug, and the break test).
 - `Reach`: the limb's leash limit and contact point, for the [Climb Surface Warp](surface-warp.md#reach-rule) node.
-- Each foot pin's `HangAlpha` drives its leg layer and fades out its surface warp through `WarpWeight`. The mover uses `LegHangBlendTime` for ordinary transitions and the [forced-hang recovery curve](hang.md#forced-hang-on-a-moving-wall) when regaining purchase after a jolt. See [A hanging foot lets go](hang.md#a-hanging-foot-lets-go).
+- Each foot pin publishes `LegHangPoseWeight`, `WarpWeight` and IK `Weight`. The mover uses `LegHangBlendTime` for ordinary transitions and the [forced-hang recovery curve](hang.md#forced-hang-on-a-moving-wall) when regaining purchase after a jolt. See [A hanging foot lets go](hang.md#a-hanging-foot-lets-go).
 - An unpinned pin freezes its last `Location`, so a blend-out never aims at the world origin.
 
 ### Stance curves and the contact point
@@ -108,7 +108,7 @@ flowchart LR
 - **Behaviour at idle now:** a foot that stops over a void re-plants if the idle pose has a foothold (the retreat brings it to its idle grip). A foothold under the live foot but not under the idle foot reads as hanging.
 
 ### When the feet hang
-- **A hanging foot lets go:** its pin releases and its weight fades out at `FootHangBlendSpeed`; nothing approaches or locks until a foothold is back ([Hang](hang.md#a-hanging-foot-lets-go)).
+- **A hanging foot** releases its lock immediately. During ordinary climbing, the remaining braced fraction scales the stance curve on both loss and regain. The foot can only acquire a new target when purchase returns. See [the per-leg weights](hang.md#a-hanging-foot-lets-go).
 - **Full hang (both feet), no input:** the hands hold.
   - A gripping hand keeps its grip.
   - A hand caught mid-swing goes back to its **last grip** (`LastPinLocation`), not the idle clip's grip, and its weight eases to 1.

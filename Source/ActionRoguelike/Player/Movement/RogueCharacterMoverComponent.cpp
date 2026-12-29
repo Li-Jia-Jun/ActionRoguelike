@@ -2800,6 +2800,7 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		bClimbPinsArmed = true; // the turn hands back at the wall
 	}
 
+	const bool bBraced = bClimb && !bCorner && !IsHangControllingMove();
 	if (!bClimb && !bCorner)
 	{
 		if (!IsClimbing())
@@ -2961,6 +2962,14 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		float DominantWeight = 0.0f;
 		const UAnimSequence* DominantClip = bIdle ? Profile().BracedClimbing.ClimbIdleClip.Get() : GetDominantClimbClip(DominantWeight);
 
+		// Work in stance space until both feet have resolved. Feeding the previous
+		// frame's faded IK into a clip switch or idle interpolation compounds the fade.
+		if (bBraced)
+		{
+			LeftFootPin.Weight = FootStanceWeight[RogueClimbLimb::LeftFoot];
+			RightFootPin.Weight = FootStanceWeight[RogueClimbLimb::RightFoot];
+		}
+
 		// Blend from a snapshot only when entering a braced clip. A moving-to-moving
 		// change gets the pose's crossfade time. From idle, use one IK follow interval.
 		// Once the blend finishes, the curve owns the full weight through release.
@@ -3023,9 +3032,8 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		}
 	}
 
-	// The AnimBP leg layer and the rig's surface warp read one continuous alpha per foot.
-	// Ordinary climbs use the original linear ramp. A forced hang releases with the IK
-	// weight and joins the recovery curve when this foot finds purchase.
+	// Publish all three leg weights together. Forced hangs, ceiling transfers and
+	// corners have their own pin timing, so only ordinary climbing gates the stance.
 	for (int32 Limb : { RogueClimbLimb::LeftFoot, RogueClimbLimb::RightFoot })
 	{
 		FClimbLimbPin* Pin = AllPins[Limb];
@@ -3052,7 +3060,14 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 				? FMath::FInterpTo(Pin->HangAlpha, 1.f, LastPreSimDeltaSeconds, Feet.FootHangBlendSpeed)
 				: 1.f;
 		}
-		Pin->WarpWeight = ClimbSurfaceWarpWeight * (1.0f - Pin->HangAlpha);
+		const float BraceAlpha = 1.f - Pin->HangAlpha;
+		Pin->LegHangPoseWeight = 0.7f * Pin->HangAlpha;
+		Pin->WarpWeight = ClimbSurfaceWarpWeight * BraceAlpha;
+		FootStanceWeight[Limb] = Pin->Weight;
+		if (bBraced)
+		{
+			Pin->Weight = FootStanceWeight[Limb] * BraceAlpha;
+		}
 	}
 
 	// Convert each world pin into the MESH COMPONENT's space for the Control Rig (its effectors are component-space;
@@ -5263,18 +5278,26 @@ void URogueCharacterMoverComponent::ResolveLimbPinPredictive(FClimbLimbPin& Pin,
 {
 	const auto& FootIKSettings = Profile().FootIK;
 	const auto& LimbIKSettings = Profile().LimbIK;
-	// Release IK toward the last target while the leg drops. When a foothold returns,
-	// the stance weight comes back at the IK follow rate or along the forced-hang recovery curve.
-	if (IsFootHanging(Limb))
+	// Release the logical lock immediately. During a normal drop the last target
+	// fades with the leg, and a moving clip can still release it earlier in swing.
+	const bool bHangingFoot = IsFootHanging(Limb);
+	if (bHangingFoot)
 	{
 		Pin.bPinned = false;
 		Pin.bApproaching = false;
 		Pin.bRegripSwing = false;
 		Pin.bClipSwitchRegripped = false;
-		Pin.Weight = (FootIKSettings.FootHangBlendSpeed > 0.0f && LastPreSimDeltaSeconds > 0.0f)
-			? FMath::FInterpTo(Pin.Weight, 0.0f, LastPreSimDeltaSeconds, FootIKSettings.FootHangBlendSpeed)
-			: 0.0f;
-		return;
+		if (IsHangControllingMove())
+		{
+			Pin.Weight = (FootIKSettings.FootHangBlendSpeed > 0.0f && LastPreSimDeltaSeconds > 0.0f)
+				? FMath::FInterpTo(Pin.Weight, 0.0f, LastPreSimDeltaSeconds, FootIKSettings.FootHangBlendSpeed)
+				: 0.0f;
+			return;
+		}
+		if (bIdle || !DominantClip)
+		{
+			return;
+		}
 	}
 
 	// FULL HANG, no input (the dead hang's ground - bDeadHang): the hands HOLD. A gripping hand keeps its grip (no idle retreat
@@ -5358,6 +5381,12 @@ void URogueCharacterMoverComponent::ResolveLimbPinPredictive(FClimbLimbPin& Pin,
 	// plant. This is "transition-to decides": the regime is chosen by code (bIdle / mode), the weight by the destination clip's
 	// own curve. An absent stance curve evaluates to 0 -> W 0 -> dormant below (the per-limb opt-in still holds).
 	const float W = FMath::Clamp(EvaluateClipCurve(*DominantClip, StanceCurveName, PhaseTime), 0.f, 1.f);
+	if (bHangingFoot)
+	{
+		// Never pick up a new plant against a missing foothold.
+		Pin.Weight = FMath::Min(Pin.Weight, StanceWeight(Limb, W));
+		return;
+	}
 	if (W <= (bFollowStanceCurve ? KINDA_SMALL_NUMBER : FootIKSettings.FootPlantIdleInputDeadzone))
 	{
 		// Swing / not yet planted per the destination clip: release and let the clip play.
