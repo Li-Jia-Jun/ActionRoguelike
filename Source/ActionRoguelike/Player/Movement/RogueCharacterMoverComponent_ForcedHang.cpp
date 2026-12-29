@@ -470,7 +470,7 @@ void URogueCharacterMoverComponent::PlaceHangFrame(const FTransform& Pose, const
 	ClimbReferenceUp = GetUpDirection();
 	bClimbUpValid = bClimbFrameValid = true;
 	ClimbStepClearance = ClimbUpRollDegrees = ClimbUpGravityRollDegrees = 0.f;
-	bClimbMapHeld = bClimbMoveBasisValid = bClimbWaitingForTurn = false;
+	bClimbMapHeld = bClimbWaitingForTurn = false;
 }
 
 /**
@@ -785,7 +785,7 @@ void URogueCharacterMoverComponent::SecureForcedHangGrips(const FClimbHandGrip* 
 		Pin.Location = Pin.LastPinLocation = Grip.Location;
 		Pin.Normal = Pin.LastPinNormal = Grip.Normal;
 		Pin.bPinned = Pin.bHasLastPin = true;
-		Pin.bApproaching = Pin.bRegripSwing = Pin.bClipSwitchRegripped = false;
+		Pin.bApproaching = Pin.bRegripSwing = false;
 		Pin.LeashPlantDistance = -1.f;
 
 		// The old pin can be on a different part of a moving mesh. Use the body ride for

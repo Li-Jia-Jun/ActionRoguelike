@@ -131,8 +131,7 @@ struct ACTIONROGUELIKE_API FClimbLimbIKSettings
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Limb IK", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float LimbStanceThreshold = 0.5f;
 
-	// A limb whose NEW grip (the new clip's plant on a clip switch; its idle grip in the idle retreat) is within this of its
-	// current one keeps the current one - a hop that short just looks restless.
+	// Skip a short re-grip during idle retreat when the current hold is already this close (cm).
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Limb IK", meta = (ForceUnits = "cm", ClampMin = "0.0"))
 	float LimbRegripMinDistance = 8.0f;
 
@@ -148,7 +147,7 @@ struct ACTIONROGUELIKE_API FClimbLimbIKSettings
 	// The target is followed in the body's frame while APPROACHING a plant (it rides with the body, so the body's travel adds
 	// no lag) and in world while HELD (a held pin doesn't move, so a settled plant gets none): only real jumps are eased - an
 	// acquire, a relocation, a direction change. A limb that was invisible last tick (weight 0) starts AT its target, never from
-	// a stale point. Direction changes use the blendspace window instead (bClipSwitchBlend). Lock and
+	// a stale point. Direction changes use DirectionBlendTime or InertialIKBlendTime. Lock and
 	// release use the RAW stance value, so pin timing is unaffected. A re-grip arc replaces the target follow while in flight.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Limb IK", meta = (ClampMin = "0.0"))
 	float LimbIKFollowSpeed = 15.0f;
@@ -169,24 +168,6 @@ struct ACTIONROGUELIKE_API FClimbLimbIKSettings
 	// each frame against the live root (folding in the body's travel - no fall-short); at/above it the pin freezes in world.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Limb IK", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float PredictiveLockStanceValue = 0.95f;
-
-	// BLENDSPACE CLIP SWITCH (e.g. W then D: Up -> Up-Right mid-strike): the dominant clip - and with it every limb's destination
-	// landing - changes at once. For as long as the POSE takes to crossfade (GetClimbClipSwitchBlendTime: read off
-	// ClimbBlendSpace's own smoothing, so there's nothing to keep in sync) the limbs blend instead of popping: the IK follow
-	// runs at a rate covering ~95% of that time for the target AND the weight, and the weight eases OUT instead of dropping
-	// to 0 when the new clip says the limb is mid-swing. Progress within ONE clip is unaffected (its plant-to-plant jumps
-	// happen at weight 0). Off = the old instant switch (the follow keeps LimbIKFollowSpeed).
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Limb IK")
-	bool bClipSwitchBlend = true;
-
-	// CLIP-SWITCH RE-GRIP (case "locked + new clip in stance"): on a switch, a LOCKED limb the new clip also has in stance
-	// would otherwise keep its old hold - a pose that suits the old clip, not the new one. Instead it re-grips: it lets go
-	// and travels the re-grip arc (lift, travel, place + peel) onto the new clip's plant. All qualifying limbs go at once -
-	// while moving the policy follows the input instantly; scheduling is for idle only. Once per limb per plant (a flickering
-	// switch can't make it hop); a new plant within LimbRegripMinDistance keeps the hold. Off = keep the hold (the reach
-	// leash keeps it in reach until the clip swings it).
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Limb IK")
-	bool bRegripOnClipSwitch = true;
 
 	// Arm void fallback: when a hand is in its stance but found no grip, sample along the segment from the intended (void)
 	// grip back to the last good grip and pin to the climbable hit NEAREST the void (most reach). These are the two sample

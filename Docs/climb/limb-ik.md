@@ -47,13 +47,13 @@ rig (anim):           input pose → weight shift → Climb Surface Warp → Cli
 - **Bake, offline:** `URogueClimbContactBaker` (an Animation Modifier) finds each plant at the stance curve's rising crossing of `PlantDetectThreshold`.
   - It stores the contact's **component-space** landing in `URogueClimbContactMetaData`: two per limb on two-strike clips, with holds that wrap the loop seam handled circularly.
   - The pose is sampled as the game plays it, with the clip's own root lock applied (`bIncorporateRootMotionIntoPose` off), so landings are root-relative. That matters for the root-locked corner clips ([predicted corner pins](corner-turns.md#predicted-pins)); in-place clips are unaffected.
-  - It also stamps a monotonic `ClimbPhase` 0 → 1 curve, because a stance value repeats and a phase value doesn't. Turn `bStampPhaseCurve` off for the idle clip: only move clips may carry it ([Speed blending](climb-locomotion.md#speed-blending)).
+  - The optional `ClimbPhase` ramp helps inspect the final pose. Braced locomotion samples each clip at its own explicit time.
 - **Destination clip:**
-  - Moving = the dominant blendspace sample (`GetDominantClimbClip`; from the raw intent, so the IK switches at the stick's clip change while the pose crossfades; note the axis swap, BS input = `(Intent.Y, Intent.X)`).
+  - Moving uses the incoming sequence selected from **Braced Climbing → Direction Clips**. A pending direction takes over when the mover accepts the turn.
   - Idle = `ClimbIdleClip`, baked the same way.
 - **Per limb, per tick:**
-  1. Phase = the clean move phase (`GetClimbMovePhase`: `ClimbPhase / ClimbMoveWeight`, so the centre idle and the idle state don't dilute it; see [Speed blending](climb-locomotion.md#speed-blending)).
-  2. `W` = the **destination clip's own** stance curve at that phase, never the blended pose (crossfades smear it).
+  1. Use `BracedPlayback.ToTime` in seconds for a move and zero for the stationary idle grip.
+  2. Read `W` from the incoming clip's stance curve. This determines when to lock or release. The [direction blend mode](climb-locomotion.md#comparing-the-blend-modes) controls how the visible weight follows that decision.
   3. Plant = the nearest in phase, circularly (`FindNearestPlant`).
   4. While unlocked: target = `MeshXform · Landing`, warped through the surface map and traced onto the wall (`ResolvePlantTarget`). It's re-resolved every tick, so the body's travel is folded in.
   5. `W ≥ PredictiveLockStanceValue` **and the target within the limb's full reach** → world-lock. The [reach leash](idle-retreat.md) then keeps the held pin within the limb's reach.
@@ -74,12 +74,12 @@ flowchart LR
 
 ### IK follow
 - **Continuous braced climb.** Each hand and foot uses its move clip’s stance curve directly, including the rise and release. Filtering that weight a second time used to leave residual IK when the pin unlocked. A four-frame release could end with over 40% IK still applied.
-- **Starting and changing direction.** When starting a braced move or entering a corner turn, the mover crossfades each limb’s current weight to its incoming clip’s live curve over one follow interval (about 67 ms at 15/s, immediate at 0). Changing direction during a braced move uses the blendspace transition time. The last frame lands on the curve even if it is falling during the blend.
+- **Starting and changing direction.** A braced start from full idle or a corner entry blends each current weight into the incoming live curve over one follow interval (about 67 ms at 15/s, immediate at 0). A moving crossfade mixes both live curves over `DirectionBlendTime`. Inertialization snapshots each current weight and eases into the incoming curve over `InertialIKBlendTime`. A quick re-press while fading to idle starts at frame zero and [blends from the current pin weights](climb-locomotion.md#from-input-to-animation). A foot's per-leg hang blend is applied once afterwards.
 - **Targets and other poses.** `LimbIKFollowSpeed` (default 15/s, **Procedural Animation → Limb IK**) smooths target positions and controls weight easing for idle and dead-hang grips. It sets the duration of the initial handoff above. Once that ends, the clip controls the weight directly.
 - **Exponential** (`VInterpTo` / `FInterpTo`): each tick closes speed × dt of the gap. That's ~63% after 1/speed and ~95% after 3/speed (0.2 s at 15). 0 = raw.
 - **Frames:** a held pin is followed **in world** (it doesn't move). An approaching one is followed **in the body's frame**, so the body's own travel adds no lag.
 - A limb **not shown last tick** (weight 0) starts **at** its target. A [re-grip swing](idle-retreat.md) on such a limb starts from its **animated contact** (the socket), not from its last shown target, which is a frozen grip from an earlier climb (or nothing).
-- During a direction change, the target follows at the clip-switch rate. The stance weight uses the finite crossfade above.
+- During a direction change, visible targets and stance share the IK blend alpha. Each frame covers `(alpha − previousAlpha) / (1 − previousAlpha)` of the remaining target distance. An interrupted inertial blend starts again at the last visible target.
 - In `SKM_Manny_Climb_CtrlRig` the pin weight interpolates the effector target once. The solver runs on that target for weights above 0.0001. A larger cutoff can skip the last part of a release.
 - During braced movement the arm reach cap uses shoulder-to-wrist length and accounts for the rotated palm socket offset. This keeps a downward grip from straightening the elbow prematurely.
 - **Why it replaced the target spring:** the spring started stale on an approach's first tick and trailed body-moving targets by ~0.18 s × speed, then slid into the hold after the lock. Both came from easing in the wrong frame and resetting on the wrong tick.

@@ -3,7 +3,6 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "Animation/AnimSequence.h"
-#include "Animation/BlendSpace.h"
 #include "Animation/Skeleton.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/BoxComponent.h"
@@ -1483,11 +1482,10 @@ bool FRogueClimbLegBlendTest::RunTest(const FString& Parameters)
 
 	// Hold a moving clip at its first frame. Drop one planted
 	// foot, then give it purchase again while its stance curve is still high.
-	TestProfile->BracedClimbing.ClimbBlendSpace = DefaultProfile->BracedClimbing.ClimbBlendSpace;
+	TestProfile->BracedClimbing.DirectionClips = DefaultProfile->BracedClimbing.DirectionClips;
 	TestProfile->FootIK.LegHangBlendTime = 6.f * Mover->LastPreSimDeltaSeconds;
-	FMoverDefaultSyncState Stride;
-	TGuardValue<const FMoverDefaultSyncState*> Intent(Mover->LastMoverDefaultSyncState, &Stride);
-	Stride.MoveDirectionIntent = FVector::UpVector;
+	Mover->BracedPlayback.ToClip = TestProfile->BracedClimbing.DirectionClips.Up;
+	Mover->BracedIntent = FVector2D(1, 0);
 	Mover->ClimbSurfaceWarpWeight = 0.8f;
 	Mover->LeftFootProbe.bHanging = Mover->RightFootProbe.bHanging = false;
 	for (int32 Frame = 0; Frame < 15; ++Frame)

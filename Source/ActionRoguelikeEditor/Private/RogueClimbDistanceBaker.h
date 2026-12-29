@@ -11,7 +11,7 @@ class UAnimSequence;
 /**
  * Offline baker for the climb-walk distance-curve locomotion. It reads the ROOT bone of a ROOT-MOTION clip - whose root
  * track IS the authored body travel - accumulates the path length over the clip, and stamps a monotonic DistanceCurveName
- * (default "ClimbDistance", in centimetres) onto the IN-PLACE clip the blendspace actually plays. At runtime the mover
+ * (default "ClimbDistance", in centimetres) onto the IN-PLACE clip the sequence evaluator plays. At runtime the mover
  * differences that curve and divides by dt to drive the body's along-wall speed, so the baked stride is what keeps the
  * planted feet from skating.
  *
@@ -36,7 +36,7 @@ public:
 	TObjectPtr<UAnimSequence> SourceRootMotionClip;
 
 	// The curve stamped on the in-place clip (cumulative along-wall travel in cm). Must match the mover component's
-	// ClimbDistanceCurveName. The runtime differences this live, so it has to be the curve the blendspace blends.
+	// ClimbDistanceCurveName. The runtime differences each clip independently.
 	UPROPERTY(EditAnywhere, Category = "Climb")
 	FName DistanceCurveName = FName("ClimbDistance");
 
@@ -57,9 +57,8 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Climb", meta = (ClampMin = "0.0"))
 	float DistanceScale = 1.0f;
 
-	// Also stamps a CONSTANT 1 curve of this name on the clip - the "this is a move clip" marker. Its blended value tells the
-	// mover component how much of the pose is move clips, so it can blend the clips' speeds instead of differencing the blended
-	// distance (see ClimbMoveWeightCurveName). Bake it on every MOVE clip only - never on the idle. None = skip it.
+	// Optional diagnostic curve, constant 1 on movement clips. Its blended value shows
+	// how much of the final pose is movement. The mover owns the actual playheads.
 	UPROPERTY(EditAnywhere, Category = "Climb")
 	FName MoveWeightCurveName = FName("ClimbMoveWeight");
 

@@ -113,7 +113,7 @@ The carry turns the capsule with the skin, but the climb mode then turned the bo
   - **It's flattened onto the climb frame.**
   - **The roll** is measured about the frame's normal N: atan2((G × U) · N, G · U), where G is gravity's up flattened onto the frame. + = the head turned toward the climber's right (clockwise, seen from behind).
   - **Moving settle** rotates U toward the reference at `ClimbUpSettleSpeed` once the roll is inside the move limit. At rest U rides the surface. Near the underside of a ceiling it follows the bend even when gravity has no projection onto the face.
-    - **It's timed, not tied to travel.** The pose eases out of idle in about 0.5 s (`ClimbIdleBlendSpeed`), so most of a big roll (45° in 0.75 s) turns out as the body gets going. The limbs still planted carry that part of the turn, and the first strides re-grip in the turned frame.
+    - **Turn timing.** The torso turns over time as the body gets going. The planted limbs carry the first part of the turn and subsequent strides re-grip in the turned frame. The AnimBP blends from idle while the mover advances the braced sequence.
     - **Kept that way on purpose:** in PIE the turn on planted limbs reads well. Tying it to the body's travel (degrees per cm) was considered and not taken.
 - **Traversals wait for upright** (`IsClimbUpUpright`: a roll within `ClimbUpTraversalMaxRollDegrees`). This gates `CanBeginCornerTurn` and the mantle-up transition.
   - Their poses are gravity-upright.

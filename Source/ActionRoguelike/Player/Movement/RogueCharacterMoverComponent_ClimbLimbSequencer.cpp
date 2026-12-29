@@ -218,12 +218,9 @@ void URogueCharacterMoverComponent::BuildIdleRetreatPlan(const UAnimSequence* Id
 		return;
 	}
 
-	// The idle grips, picked + resolved exactly as the predictive resolver will (same plant at the live phase, same target
-	// trace), so the spot measured to here is where a released limb re-locks.
-	float Phase01 = 0.0f;
-	GetClimbMovePhase(Phase01); // the clean move phase (not diluted by the centre idle / the idle state)
+	// Use the same stationary grip as the predictive resolver.
 	const float ClipLength = static_cast<float>(IdleClip->GetPlayLength());
-	const float PhaseTime = Phase01 * ClipLength;
+	const float PhaseTime = 0.f;
 
 	// 1) Which limbs need to move, and how far. Only a GRIPPING limb (still pinned at its move grip) is a candidate - a limb
 	//    caught mid-swing already retreated on the idle edge, so by now it's pinned at its idle grip (displacement ~0).

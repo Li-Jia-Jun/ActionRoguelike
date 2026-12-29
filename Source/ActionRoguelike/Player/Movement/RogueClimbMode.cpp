@@ -41,6 +41,9 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 
 	// Directional move
 	FVector WallMoveDir = FVector::ZeroVector;
+	FVector MoveUp, MoveRight;
+	FVector2D Travel;
+	const bool bHasBracedTravel = MoverComp->GetBracedTravelVelocity(Travel);
 	{
 		// No surface to climb: propose a stop. SimulationTick will queue the exit to Falling.
 		if (WallNormal.IsNearlyZero())
@@ -59,9 +62,9 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 		// (GetClimbMoveBasis: the frame's basis turned onto the surface a little ahead in the stick's direction), so a move round
 		// a curve follows the curve; the plane's basis without a frame.
 		const FVector StickIntent = CharacterInputs && !MoverComp->IsHangControllingMove() ? CharacterInputs->GetMoveInput() : FVector::ZeroVector;
-		FVector MoveUp = WallUp;
-		FVector MoveRight = WallRight;
-		MoverComp->GetClimbMoveBasis(FVector2D(StickIntent.X, StickIntent.Y), MoveUp, MoveRight);
+		MoveUp = WallUp;
+		MoveRight = WallRight;
+		MoverComp->GetClimbMoveBasis(bHasBracedTravel ? Travel : FVector2D(StickIntent.X, StickIntent.Y), MoveUp, MoveRight);
 		WallMoveDir = (MoveUp * StickIntent.X) + (MoveRight * StickIntent.Y);
 		if (WallMoveDir.SizeSquared() > 1.0f)
 		{
@@ -122,15 +125,11 @@ void URogueClimbMode::GenerateMove_Implementation(const FMoverTickStartData& Sta
 
 	OutProposedMove = UAirMovementUtils::ComputeControlledFreeMove(MoveParams);
 
-	// Along-wall SPEED comes from the anim: the body advances by the ClimbDistance curve's per-tick change (its slope IS the
-	// surge; the input magnitude is already in the anim playrate, so there's no reference speed), keeping the solver's
-	// DIRECTION. ClimbMaxSpeed only caps a spiking blended curve. Invalid when the push is idle (or a clip lacks the curve):
-	// the solver's own velocity then stands - with no input it decelerates the body to a stop; a curveless clip moving under
-	// input runs at plain solver speed (push x ClimbMaxSpeed), a visible tell that the curve is missing.
-	float DistanceSpeed = 0.0f;
-	if (MoverComp->GetClimbAlongWallSpeed(DistanceSpeed))
+	// The two clips can contribute travel in different directions. A release
+	// explicitly supplies zero travel, while entry still uses free-move braking.
+	if (bHasBracedTravel)
 	{
-		OutProposedMove.LinearVelocity = OutProposedMove.LinearVelocity.GetSafeNormal() * FMath::Min(DistanceSpeed, Braced.ClimbMaxSpeed);
+		OutProposedMove.LinearVelocity = (MoveUp * Travel.X + MoveRight * Travel.Y).GetClampedToMaxSize(Braced.ClimbMaxSpeed);
 	}
 
 	OutProposedMove.LinearVelocity += SurfaceContactVelocity(*MoverComp, *StartingSyncState, DeltaSeconds, bEntryApproach);

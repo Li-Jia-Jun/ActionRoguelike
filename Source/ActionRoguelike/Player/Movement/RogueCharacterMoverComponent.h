@@ -154,8 +154,7 @@ struct FClimbLimbPin
 	int32 PredictSelectedPlant = 0;    // the baked plant index currently approached/locked (phase-picked; for debug/clarity)
 	bool bApproaching = false;         // unpinned and aiming at a plant the resolver re-resolves every tick (the reach leash leaves it alone)
 	FVector DisplayedWorld = FVector::ZeroVector; // the world IK target actually handed to the rig last tick (after the reach cap) - a re-grip swing starts here
-	bool bClipSwitchRegripped = false; // already re-gripped on a clip switch this plant - cleared when the clip next swings it (stops a flickering switch hopping it)
-	bool bRegripSwing = false;         // on a re-grip swing (an idle-retreat step, a clip-switch re-grip, the leash's last resort), travelling to its new grip (cleared on arrival)
+	bool bRegripSwing = false;         // on a re-grip swing (an idle-retreat step or the leash's last resort), travelling to its new grip (cleared on arrival)
 
 	// --- re-grip swing (the lift-travel-place arc; see EvaluateRegripSwing) ---
 	FVector RegripSwingFrom = FVector::ZeroVector;        // the world IK target at release - where the arc starts
@@ -453,7 +452,7 @@ public:
 	// or the frame there overhangs too far (or turns past ClimbStrideMaxTurnDegrees). Latched per hand swing - checked as a
 	// hand's contact period ends (its stance curve, the IK weight, drops below PredictiveLockStanceValue), when the direction
 	// changes, and from idle: the climb mode holds still, as at a release - it never falls - while the stick still reaches the
-	// corner turn and the mantle. (The StrikeCommit / StrikeEnd markers only auto-complete a released strike.)
+	// corner turn and the mantle. Reach and pull markers govern turns and releases independently of this check.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool IsClimbMoveBlocked() const { return bClimbMoveBlocked && IsClimbing(); }
 
@@ -524,48 +523,29 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool IsInClimbState() const;
 	
-	// The RAW climb move intent in wall-relative axes: X = up(+)/down(-) the wall, Y = right(+)/left(-). Derived from
-	// GetMovementIntent() projected onto the wall basis, then circle->square remapped so full diagonals reach the blendspace
-	// corners. The limb pins' destination clip reads this (the clip you're heading into decides the plants). Feed the
-	// blendspace with GetClimbBlendInput instead.
+	// Wall-relative intent for the braced state transitions. Zero when traversal is blocked.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	FVector2D GetClimbMoveIntent() const;
 
-	// The climb blendspace's INPUT (same axes as GetClimbMoveIntent): the intent eased in polar terms (RefreshClimbBlendInput).
-	// The direction ROTATES toward the stick the shorter way (ClimbDirectionBlendSpeed), so the input walks the edge of the square
-	// - only two neighbouring direction clips ever blend; the push eases separately (ClimbIdleBlendSpeed), toward the centre
-	// idle on release; a change past ClimbStopAndGoAngle goes through the centre (a stop, then a go). Feed this to the
-	// blendspace AXES with the blendspace's own smoothing OFF (Sample Smoothing "Weight Speed" 0, no axis interpolation):
-	// then its weights are a pure function of this input, and the component reads the same weights for the body speed.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
-	FVector2D GetClimbBlendInput() const { return ClimbBlendInput; }
+	FClimbBracedPlayback GetClimbPlayback() const;
 
-	// Round (pre-square) climb push amount (0..1), direction-independent: 1 at any full push. Feed this to the blendspace
-	// PLAYRATE (x your motion-speed scale); the body follows the anim via ClimbDistance, so the playrate IS the climb speed.
-	// Do NOT use |GetClimbMoveIntent()| for playrate - its square mapping reaches sqrt(2) on diagonals and would make
-	// diagonal climbing play (and therefore move) too fast.
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	float GetClimbMoveSpeedFraction() const;
 
-	// The climb move input to feed the simulation this frame - called by the player's ProduceInput with the raw stick while
-	// climbing or corner turning. Everything downstream reads it (the body's direction, the blendspace input, the limbs'
-	// destination clip, the strike commit), so it filters once for all of them. Normally the raw input, passed through.
-	// DIRECTION SETTLE: a change to another of the 8 climb directions only counts once held ClimbDirectionSettleSeconds (until
-	// then the last settled input is returned), so the blip of releasing two keys on different frames never lands.
-	// STRIKE COMMIT: if the stick is released while the strike in progress is past its StrikeCommit marker, it keeps returning
-	// the last settled input until the clip crosses that strike's StrikeEnd marker - so the climb finishes pulling over
-	// instead of stopping mid-strike - then lets go.
+	// Filter brief key changes and defer a new direction through a loaded pull.
 	FVector ResolveClimbMoveInput(const FVector& RawInput);
 
 	// True while a released stick is being held to finish a committed strike (see ResolveClimbMoveInput).
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing")
 	bool IsClimbStrikeCommitting() const { return bClimbStrikeCommitting && IsClimbing(); }
 
-	// The along-wall SPEED (cm/s) for this tick, derived from the authored ClimbDistance curve's per-tick advance (its slope
-	// IS the surge; no reference speed). Returns false when the push is idle or no ClimbDistance curve is on the pose - then
-	// the climb mode keeps the solver's own velocity (decelerates to a stop with no input). Refreshed each pre-sim tick by
-	// RefreshClimbDistanceSpeed().
-	bool GetClimbAlongWallSpeed(float& OutSpeed) const { OutSpeed = ClimbAlongWallSpeedThisTick; return bClimbDistanceSpeedValid; }
+	// Curve-derived motion in wall coordinates. A crossfade blends the two travel vectors.
+	bool GetBracedTravelVelocity(FVector2D& OutVelocity) const
+	{
+		OutVelocity = BracedTravelVelocity;
+		return bHasBracedTravel;
+	}
 
 	// THE CLIMB FRAME in world space (RefreshClimbFrame: the surface map's surface under the body + the body strip's normal).
 	// Meaningful when CanClimbNow() is true.
@@ -638,16 +618,11 @@ public:
 
 	/**
 	 * The climb's MOVE BASIS along the surface: the surface's up and right where the body is heading - ClimbMoveLookahead cm
-	 * along the surface from the body, in the stick's direction (StickUpRight: X = up the wall, Y = right) - the climb frame's
+	 * along the surface from the body, along the blended travel (StickUpRight: X = up the wall, Y = right) - the climb frame's
 	 * up / right turned by the minimal rotation onto the normal there, blended back to the frame's by how much surface is
-	 * there. So a move round a curve follows the curve, not the body's average plane. Caches the basis for
-	 * GetLastClimbMoveBasis. False (outputs untouched) without a frame: use the plane's basis.
+	 * there. If the frame is missing, leave the plane basis in the outputs.
 	 */
 	bool GetClimbMoveBasis(const FVector2D& StickUpRight, FVector& OutWallUp, FVector& OutWallRight) const;
-
-	// The basis the climb mode last moved along (GetClimbMoveBasis), so the move intent reads back in the same wall axes it was
-	// built in. False = none (the plane's basis was used).
-	bool GetLastClimbMoveBasis(FVector& OutWallUp, FVector& OutWallRight) const;
 
 	// --- Contextual-entry queries (used by URogueClimbTransition) ---
 
@@ -823,6 +798,7 @@ protected:
 	friend class FRogueClimbCeilingTest;
 	friend class FRogueClimbSharpCaseTest;
 	friend class FRogueClimbLegBlendTest;
+	friend class FRogueClimbDirectionTest;
 #endif
 
 	UFUNCTION()
@@ -982,21 +958,8 @@ protected:
 	// climber's up turned from where it was built, the skin under a held limb moved away from it, ...), or nullptr to hold it.
 	const TCHAR* GetClimbMapRebuildReason(const FMoverInputCmdContext& InputCmd, const FVector& Center) const;
 
-	// The along-wall speed from the clips (GetClimbAlongWallSpeed). SPEED BLENDING when the move clips carry the
-	// ClimbMoveWeight curve: each clip's OWN ClimbDistance advance between last tick's and this tick's move phase, weighted
-	// like the pose (the blendspace's weights for GetClimbBlendInput, x the move presence) - root-motion style, so a weight
-	// change (a re-press, a direction change) never adds or removes speed. Without that curve: the legacy read, the blended
-	// ClimbDistance differenced across ticks. Resets when not climbing (the climb mode then keeps the solver's own velocity).
-	void RefreshClimbDistanceSpeed();
-
-	// Eases ClimbBlendInput toward the intent (GetClimbBlendInput): polar - the direction rotates, the push eases, a reversal
-	// goes through the centre. Before RefreshClimbDistanceSpeed, which reads the blendspace weights for it.
-	void RefreshClimbBlendInput();
-
-	// The clean MOVE phase (0..1): ClimbPhase / ClimbMoveWeight - exact through the centre idle sample and the move <-> idle
-	// state crossfade, as long as only the move clips carry those curves. Without ClimbMoveWeight (or with almost no move clip
-	// in the pose): the raw ClimbPhase. False when there's no ClimbPhase at all.
-	bool GetClimbMovePhase(float& OutPhase01) const;
+	void RefreshBracedClimb(const FMoverInputCmdContext& InputCmd, float DeltaSeconds);
+	bool IsBracedPull() const;
 
 	// Per-foot foothold probes (run each pre-sim tick while climbing; from GetFootProbeOrigin). Populates
 	// LeftFootProbe/RightFootProbe and, from them, bLowerBodyHanging (BOTH feet without a foothold). Self-gates on
@@ -1023,7 +986,7 @@ protected:
 	// Resolve world contacts after the foot probes, then publish the IK targets and weights.
 	void RefreshLimbPins();
 
-	// Crossfade only the handoff between clips. A live curve owns the weight after that.
+	// Blend from the current stance on a braced start or corner entry. Direction changes use two live curves.
 	void BeginStanceBlend(float Rate);
 	void AdvanceStanceBlend();
 	float StanceWeight(int32 Limb, float CurveValue) const;
@@ -1035,8 +998,8 @@ protected:
 	// PREDICTIVE limb resolution (the sustained climb). It aims the limb at its BAKED landing for the current stance
 	// (URogueClimbContactMetaData on DominantClip), resolved against the live mesh root (MeshXform) and traced onto the real
 	// surface - re-resolved each frame through the approach (so the body's forward travel is folded in, no fall-short) then
-	// WORLD-LOCKED at full contact (W >= PredictiveLockStanceValue). The plant (big/small strike) is picked by the live
-	// ClimbPhase curve. During a stride the clip's own stance curve controls both fades.
+	// WORLD-LOCKED at full contact (W >= PredictiveLockStanceValue). The incoming playhead selects the plant.
+	// During direction changes the stance weight follows the same two playheads and blend as the pose.
 	void ResolveLimbPinPredictive(FClimbLimbPin& Pin, int32 Limb, FName StanceCurveName, const UAnimSequence* DominantClip,
 		const FTransform& MeshXform, const FVector& WallNormal, const FVector& PlanePoint,
 		float ProbeRadius, float ProbeReach, float ProbeBackoff, bool bIdle) const;
@@ -1259,10 +1222,6 @@ protected:
 	// that hand plants. NAME_None (from idle, a turn) = either hand's next hold, the body at the farther one.
 	bool ValidateClimbStride(const FVector& StickUpRight, const UAnimSequence* Clip, float PhaseTime, FName LeadHand);
 
-	// The climb clip the blendspace plays for a SQUARE-mapped intent (GetClimbMoveIntent's shape; X = up the wall, Y = right):
-	// the heaviest sample there. GetDominantClimbClip asks it with the current intent; the stride check with the stick's.
-	UAnimSequence* GetClimbClipForIntent(const FVector2D& Intent, float& OutWeight);
-
 	// The capsule fits at (Center, facing into FaceNormal) - a skin-shrunk overlap (ClimbFitSkin), so resting one radius off a
 	// face, or a hair's penetration, isn't a miss.
 	bool DoesClimbCapsuleFit(const FVector& Center, const FVector& FaceNormal) const;
@@ -1325,7 +1284,7 @@ protected:
 
 	// Unpin a limb for a RE-GRIP swing: the resolver re-locks it this same tick (idle grip at idle, the current clip's plant
 	// while moving) and it travels there on the re-grip arc (bRegripSwing until it lands). Every lock-to-lock move goes
-	// through this: the idle sequencer, the clip-switch re-grip and the reach leash's last resort (a limb it can't keep on
+	// through this: the idle sequencer and the reach leash's last resort (a limb it can't keep on
 	// its face within reach).
 	void BeginRegripSwing(FClimbLimbPin& Pin) const;
 
@@ -1340,11 +1299,6 @@ protected:
 	// rest - that limb joins the re-grip queue, so the drag only holds it there until its step; moving (a strike), the drag
 	// lasts until the clip swings the limb.
 	void LeashLimbTargetsWithinReach(const USkeletalMeshComponent* Mesh, bool bPredictive);
-
-	// Clip-switch re-grip (bRegripOnClipSwitch), run on the switch tick before the resolvers: every LOCKED limb the new clip
-	// also has in stance, whose new plant is farther than LimbRegripMinDistance, re-grips onto it - all at once.
-	void RegripLockedLimbsOnClipSwitch(const UAnimSequence* Clip, const FTransform& MeshXform, const FVector& WallNormal,
-		const FVector& PlanePoint);
 
 	// Take a limb that left out of turn (the reach leash's last-resort re-grip) out of the rest of the idle-retreat plan.
 	void DropLimbFromRetreatPlan(int32 Limb);
@@ -1380,31 +1334,10 @@ protected:
 	// at LimbReachLimitMidAngle, softly past LimbReachSoftStartMidAngle. Returns Target unchanged when within reach / off / no data.
 	FVector CapToLimbReach(const USkeletalMeshComponent* Mesh, int32 Limb, const FVector& Target);
 
-	// The highest-weight climb clip for the current blendspace input (GetClimbMoveIntent), queried off ClimbBlendSpace (the
-	// component drives that input, so it can self-serve without AnimBP plumbing). Null when no BS / no samples. OutWeight = its weight.
-	UAnimSequence* GetDominantClimbClip(float& OutWeight);
-
-	// How long the climb POSE takes to crossfade on a clip switch (0 when bClipSwitchBlend is off): ClimbBlendSpace's Sample
-	// Smoothing Weight Speed if set, else its axes' Input Interpolation time, else (its smoothing off, the component easing
-	// the input) one neighbouring clip = 45 / ClimbDirectionBlendSpeed. The limb IK's clip-switch blend uses it, so it always
-	// matches the pose.
-	float GetClimbClipSwitchBlendTime() const;
-
 	// The rate (1/s) the climb's presentation outputs - the limb IK weights, the weight shift, the IK wall plane - ease out at
 	// on the hand-off into a mantle up: ~95% over the mantle montage's own Blend In, so they fade exactly as the montage takes
 	// over the pose. 0 = drop at once: any other exit (a fall, a jump-off - the body leaves the wall) or a 0 blend-in.
 	float GetClimbExitFadeSpeed() const;
-
-	// Inside the blendspace clip-switch window (GetClimbClipSwitchBlendTime after the last switch)?
-	bool IsInClimbClipSwitchBlend() const;
-
-	// Follow rate for targets and non-stride weights. Braced strides use the authored weight directly.
-	float GetLimbIKFollowSpeed() const;
-
-	// True when the strike in progress on the dominant climb clip is past its commit marker: the most recent strike marker at
-	// or before the live phase (circular - the clip loops) is a commit, not an end. False without markers / a clip / a phase.
-	// bLogDecision logs the clip, phase and outcome (or why it couldn't decide) - used on the first check after a release.
-	bool IsPastClimbStrikeCommit(bool bLogDecision = false);
 
 	// The baked limb-contact entry for LimbId on Clip (reads the clip's URogueClimbContactMetaData), or null if unbaked.
 	const FRogueClimbLimbContact* GetLimbContact(const UAnimSequence* Clip, FName LimbId) const;
@@ -1694,15 +1627,14 @@ protected:
 	// The stride check failed (RefreshClimbStrideCheck): the climb mode holds still. Latched per strike - the key below.
 	bool bClimbMoveBlocked = false;
 	bool bClimbStrideCheckValid = false;
+	bool bClimbStrideStartsClip = false; // the probe and playback share this tick's entry decision
 	int32 ClimbStrideCheckDirection = INDEX_NONE;
-	TWeakObjectPtr<const UAnimSequence> ClimbStrideCheckClip;
-	// The playhead (seconds into the stride's clip) last tick: a strike-end marker crossed since then starts a new strike.
+	TWeakObjectPtr<UAnimSequence> ClimbStrideCheckClip;
+	// Entry time for this tick, also used to detect hand lift-off on the next tick.
 	float ClimbStridePrevPhaseTime = 0.0f;
 	// The side a blocked stride heads (+1 right, -1 left, 0 = none / up-down): the corner probe on that side reaches to where
 	// the hand row ends (CornerBlockedMaxReach).
 	float ClimbStrideBlockedSide = 0.0f;
-	// The last live move phase (0..1): where the clip stands frozen at idle, so where the next stride starts from.
-	float ClimbStrideLastPhase = 0.0f;
 	FVector ClimbStrideCheckLocation = FVector::ZeroVector;
 	// The last stride check's verdict, for the debug draw (every tick while the stick is held).
 	struct FClimbStrideCheckDebug
@@ -1791,11 +1723,6 @@ protected:
 	float ClimbStepClearance = 0.0f;
 	// The surface point of the cell that set it (debug).
 	FVector ClimbStepClearancePoint = FVector::ZeroVector;
-	// The basis the climb mode last moved along (GetClimbMoveBasis / GetLastClimbMoveBasis).
-	mutable FVector ClimbMoveBasisUp = FVector::ZeroVector;
-	mutable FVector ClimbMoveBasisRight = FVector::ZeroVector;
-	mutable bool bClimbMoveBasisValid = false;
-	// One warning per session when a seed row falls outside the map (ClimbSurfaceMapBottom..Top).
 	mutable bool bWarnedSeedRowOutsideMap = false;
 
 	// Strength of the pose's surface warp for the Control Rig's Climb Surface Warp node (its Weight pin): 1 while climbing
@@ -1821,13 +1748,8 @@ protected:
 	FVector LastPublishedBodyShiftWorld = FVector::ZeroVector;
 	bool bDeadHangWasActive = false;
 
-	// Cache index for UBlendSpace::GetSamplesFromBlendInput (perf; seeded INDEX_NONE). Used by GetDominantClimbClip.
-	int32 ClimbBSTriangulationCache = INDEX_NONE;
-
-	// Blendspace clip-switch detection (RefreshLimbPins): the dominant clip on the last MOVING tick (cleared at idle / off the
-	// sustained climb, so idle<->move edges don't count) and the sim time of the last switch (opens the GetClimbClipSwitchBlendTime window).
+	// Last moving clip, cleared whenever control leaves a braced stride.
 	TWeakObjectPtr<const UAnimSequence> LastDominantClimbClip;
-	double ClimbClipSwitchMs = -1.0e9;
 
 	// Crossfade from the previous pose's IK weights to the incoming clip's live curves.
 	float ClimbStanceFrom[RogueClimbLimb::Count] = {};
@@ -1916,9 +1838,6 @@ protected:
 	bool bRetreatLeadReleased = false;
 	bool bRetreatFollowReleased = false;
 
-	// Last tick's idle state (an idle<->move edge clears every limb's bClipSwitchRegripped) and the cached straight reach per
-	// limb (reference pose; rebuilt when the mesh asset changes - the reach leash and the reach cap measure against it).
-	bool bLimbPinsWasIdle = false;
 	// The climb's limb pins have armed (the entry ended, or a hand-off started the climb at the wall); dropped off the climb.
 	bool bClimbPinsArmed = false;
 	// The ENTRY phase (BeginClimbEntry): on, the body has reached the standoff, and when it began (sim ms).
@@ -1947,32 +1866,26 @@ protected:
 	double LeftFootHangUnlockSimTimeMs = 0.0;
 	double RightFootHangUnlockSimTimeMs = 0.0;
 
-	// Distance-driven along-wall speed state (RefreshClimbDistanceSpeed): the speed this tick + whether a ClimbDistance curve
-	// drove it, plus the previous curve value and the tracked loop stride (for the wrap).
-	float ClimbAlongWallSpeedThisTick = 0.0f;
-	bool bClimbDistanceSpeedValid = false;
-	float ClimbDistancePrev = 0.0f;
-	bool bHasClimbDistancePrev = false;
-	float ClimbDistanceStride = 0.0f;
-
-	// Speed blending (RefreshClimbDistanceSpeed): the clean move phase last tick, and the triangulation cache for querying the
-	// blendspace with ClimbBlendInput.
-	float ClimbMovePhasePrev = 0.0f;
-	bool bHasClimbMovePhasePrev = false;
-	int32 ClimbBlendInputTriangulationCache = INDEX_NONE;
-	mutable bool bWarnedClimbPhaseOnIdle = false;
-
-	// The blendspace input (RefreshClimbBlendInput): its direction (round, unit - same axes as the intent) and push (0..1),
-	// whether a reversal is passing through the centre, and the published square-mapped input.
-	FVector2D ClimbBlendDir = FVector2D(1.0, 0.0);
-	float ClimbBlendPush = 0.0f;
-	bool bClimbBlendReversing = false;
-	FVector2D ClimbBlendInput = FVector2D::ZeroVector;
+	// The incoming playhead owns the next plant and phase decisions from the
+	// switch onward. Keep the last evaluated pose through the idle state fade.
+	UPROPERTY(Transient)
+	FClimbBracedPlayback BracedPlayback;
+	FVector2D BracedIntent = FVector2D::ZeroVector;
+	FVector2D BracedFromHeading = FVector2D::ZeroVector;
+	FVector2D BracedTravelVelocity = FVector2D::ZeroVector;
+	// Crossfade shares one alpha for IK, pose and travel. Inertialization
+	// keeps the IK fade here while the AnimGraph handles the pose independently.
+	float BracedBlendElapsed = 0.f;
+	float BracedBlendDuration = 0.f;
+	float BracedIKAlpha = 1.f;
+	float BracedTargetBlendStep = 0.f; // fraction of the remaining target distance to cover this tick
+	bool bHasBracedTravel = false;
 
 	// Strike commit (ResolveClimbMoveInput): the last SETTLED commanded (non-idle) climb input - held after a release to finish
 	// a committed strike - and whether it is being held right now.
 	FVector ClimbLastMoveInput = FVector::ZeroVector;
 	bool bClimbStrikeCommitting = false;
+	bool bBracedRestartPending = false; // a released pull still has to finish, even if input has returned
 
 	// Direction settle (ResolveClimbMoveInput): another of the 8 directions waiting to be adopted (INDEX_NONE = none) and the
 	// game time it started.

@@ -89,15 +89,12 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Climb", meta = (ForceUnits = "s", ClampMin = "0.001"))
 	float PlantScanStep = 1.0f / 60.0f;
 
-	// The baker also STAMPS a monotonic 0->1 curve of this name on the clip (two keys: 0 at the start, 1 at the end), so the
-	// runtime can read the clip's PHASE live (via the anim instance, same path as the stance curves) and pick the upcoming
-	// plant robustly - a non-monotonic stance curve can't locate you in the clip, a monotonic one can. Must match the mover
-	// component's ClimbPhaseCurveName. Set to None to skip stamping it.
+	// Optional diagnostic ramp from 0 to 1. Braced movement uses explicit time
+	// for phase decisions. The ramp is useful when inspecting the resulting pose.
 	UPROPERTY(EditAnywhere, Category = "Climb")
 	FName PhaseCurveName = FName("ClimbPhase");
 
-	// Stamp the phase curve. Turn OFF for the IDLE clip: only move clips may carry it once they carry ClimbMoveWeight (the
-	// component divides one by the other for the clean move phase). Off also removes an existing one (apply reverts first).
+	// Stamp only on moving clips. Disable and reapply to remove it.
 	UPROPERTY(EditAnywhere, Category = "Climb")
 	bool bStampPhaseCurve = true;
 

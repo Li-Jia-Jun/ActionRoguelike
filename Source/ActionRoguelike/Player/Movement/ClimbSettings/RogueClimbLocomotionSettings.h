@@ -5,7 +5,6 @@
 #include "RogueClimbLocomotionSettings.generated.h"
 
 class UAnimSequence;
-class UBlendSpace;
 
 USTRUCT(BlueprintType)
 struct ACTIONROGUELIKE_API FClimbEntrySettings
@@ -86,6 +85,76 @@ struct ACTIONROGUELIKE_API FClimbEntrySettings
 	float ClimbReentryCooldownSeconds = 0.3f;
 };
 
+// Same clockwise order as ClimbDirection8, starting at wall up.
+USTRUCT(BlueprintType)
+struct ACTIONROGUELIKE_API FClimbDirectionClips
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Clips")
+	TObjectPtr<UAnimSequence> Up = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Clips")
+	TObjectPtr<UAnimSequence> UpRight = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Clips")
+	TObjectPtr<UAnimSequence> Right = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Clips")
+	TObjectPtr<UAnimSequence> DownRight = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Clips")
+	TObjectPtr<UAnimSequence> Down = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Clips")
+	TObjectPtr<UAnimSequence> DownLeft = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Clips")
+	TObjectPtr<UAnimSequence> Left = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Clips")
+	TObjectPtr<UAnimSequence> UpLeft = nullptr;
+
+	UAnimSequence* Get(int32 Direction) const;
+};
+
+UENUM(BlueprintType)
+enum class EClimbDirectionBlendMode : uint8
+{
+	Crossfade,
+	Inertialization
+};
+
+// One snapshot for Manny's braced state. Both paths use the mover's explicit clip time.
+USTRUCT(BlueprintType)
+struct ACTIONROGUELIKE_API FClimbBracedPlayback
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Climbing")
+	TObjectPtr<UAnimSequence> FromClip = nullptr;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Climbing")
+	TObjectPtr<UAnimSequence> ToClip = nullptr;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Climbing")
+	float FromTime = 0.f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Climbing")
+	float ToTime = 0.f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Climbing")
+	float Alpha = 1.f;
+
+	// Flip once per inertial handoff. Blend Poses by Bool requests a blend even
+	// when the new playhead restarts the very same animation sequence.
+	UPROPERTY(BlueprintReadOnly, Category = "Climbing")
+	bool bAlternatePose = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Climbing")
+	float InertializationTime = 0.f;
+};
+
 USTRUCT(BlueprintType)
 struct ACTIONROGUELIKE_API FClimbBracedClimbingSettings
 {
@@ -98,88 +167,54 @@ struct ACTIONROGUELIKE_API FClimbBracedClimbingSettings
 	float ClimbStrideMaxTurnDegrees = 0.0f;
 
 	// STRIDE CHECK: how far the destination lies (cm along the surface) when the clip can't say - no baked holds or no
-	// ClimbDistance curve - and how far the body moves before a clip without strike-end markers is checked again.
+	// ClimbDistance curve - and how far the body moves before a clip without hand stance curves is checked again.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing", meta = (ForceUnits = "cm", ClampMin = "1.0"))
 	float ClimbStrideFallbackDistance = 40.0f;
 
-	// The climb blendspace asset (the same one dragged into the AnimBP). The component queries it with the blend input it
-	// already drives (GetClimbMoveIntent) to find the dominant climb clip, so it can read that clip's baked limb-contact
-	// metadata - NO AnimBP plumbing needed. Required for limb IK while moving: null = no destination clip, so the moving
-	// limbs stay dormant (IK weight 0, the clip plays as authored).
+	// Each loop has one BigReach, BigPull, SmallReach and SmallPull notify.
+	// Start on the natural first reach, including small-first descents.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing")
-	TObjectPtr<UBlendSpace> ClimbBlendSpace = nullptr;
+	FClimbDirectionClips DirectionClips;
 
-	// Optional idle cling clip (your "climb idle" state's pose), BAKED like the move clips (flat 1.0 stance -> the baker's
-	// always-planted fallback gives one landing per limb = the authored cling grips). When set, while IDLE the limbs settle
-	// to these authored grips (its flat stance drives W=1) instead of holding wherever they last gripped. Null -> idle HOLDS
-	// the last pins (the simpler behavior). Must be baked AND must carry the ClimbPhase curve (the baker stamps both).
+	// Baked stationary grip targets used by the idle retreat.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing")
 	TObjectPtr<UAnimSequence> ClimbIdleClip = nullptr;
 
-	// Name of the monotonic 0->1 phase curve the baker stamps on each climb clip. Read live (blended, via the anim instance)
-	// to pick which baked plant (strike) a limb is approaching by CLIP POSITION - robust to where in the cycle climb was
-	// entered, unlike a rising-edge counter. Must match the baker's PhaseCurveName.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing")
-	FName ClimbPhaseCurveName = FName("ClimbPhase");
-
-	// Monotonic 0->stride float curve authored on every climb clip (cumulative along-wall travel in cm; flat = hold/reach,
-	// steep = pull - bake it from the root-motion sibling with URogueClimbDistanceBaker). The body advances by that curve's
-	// change each tick, so its slope IS the surge and there is NO reference speed (the input magnitude is already in the
-	// anim playrate). A clip missing it moves at plain solver speed (push x ClimbMaxSpeed).
+	// Each clip contributes its own distance increment along its own heading.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing")
 	FName ClimbDistanceCurveName = FName("ClimbDistance");
 
-	// A constant 1 curve on every MOVE clip and on nothing else (URogueClimbDistanceBaker stamps it). Its blended value = how
-	// much of the pose is move clips (the centre idle sample and the idle state carry none), so the component can undo that
-	// dilution: the clean move phase = ClimbPhase / this, and the body speed blends each clip's own advance (speed blending).
-	// Requires the idle clip(s) NOT to carry ClimbPhase. Missing = the legacy blended-distance read.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing", meta = (ClampMin = "0.01"))
+	float ClimbPlayRate = 1.f;
+
+	// Applies on the next accepted clip change or restart. Both modes respect the pull markers.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing")
-	FName ClimbMoveWeightCurveName = FName("ClimbMoveWeight");
+	EClimbDirectionBlendMode DirectionBlendMode = EClimbDirectionBlendMode::Crossfade;
 
-	// DIRECTION blend: how fast the clips turn to a new direction (deg/s, the shorter way). The input walks the edge of the
-	// square, so a turn crossfades neighbouring direction clips, 45 degrees apart, one after another: one neighbour takes
-	// 45 / this (120 -> 0.375 s). Also sizes the limbs' clip-switch window. 0 = instant.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing", meta = (ForceUnits = "deg/s", ClampMin = "0.0"))
-	float ClimbDirectionBlendSpeed = 120.0f;
+	// Crossfade both clips' poses, travel and stance. Zero switches immediately.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing", meta = (ForceUnits = "s", ClampMin = "0.0", EditCondition = "DirectionBlendMode == EClimbDirectionBlendMode::Crossfade"))
+	float DirectionBlendTime = 0.16f;
 
-	// IDLE blend: how fast the pose eases between idle (the blendspace centre) and moving - start, stop, re-press, and the dip
-	// through the centre on a stop-and-go (1/s, exponential: ~95% in 3 / this, 6 -> 0.5 s). 0 = instant.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing", meta = (ClampMin = "0.0"))
-	float ClimbIdleBlendSpeed = 6.0f;
+	// Ease the outgoing pose into the incoming animation before IK. Travel switches immediately.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing", meta = (ForceUnits = "s", ClampMin = "0.0", EditCondition = "DirectionBlendMode == EClimbDirectionBlendMode::Inertialization"))
+	float InertializationTime = 0.18f;
 
-	// STOP AND GO: a direction change bigger than this (deg) doesn't turn through the side clips - the pose eases to idle
-	// first (the idle blend), then out in the new direction - so a reversal reads as a stop, then a go.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing", meta = (ForceUnits = "deg", ClampMin = "0.0", ClampMax = "180.0"))
-	float ClimbStopAndGoAngle = 135.0f;
+	// Blend from the current pin weights and targets into the incoming stride, independently of the pose.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing", meta = (DisplayName = "Inertial IK Blend Time", ForceUnits = "s", ClampMin = "0.0", EditCondition = "DirectionBlendMode == EClimbDirectionBlendMode::Inertialization"))
+	float InertialIKBlendTime = 0.15f;
 
-	// DIRECTION SETTLE: a change to another of the 8 climb directions (45 degrees each) only counts once it has been held this
-	// long; until then the last settled input is fed on (ResolveClimbMoveInput). Releasing two keys rarely happens on the same
-	// frame - up-right briefly reads as up alone - and that blip would switch the limbs' destination clip and be replayed by
-	// the strike commit. A press from idle and a release are immediate; only a real turn waits (the pose takes 45 /
-	// ClimbDirectionBlendSpeed per neighbour anyway). 0 = off.
+	// Ignore brief direction changes when two keys are released a few frames apart.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing", meta = (ForceUnits = "s", ClampMin = "0.0"))
 	float ClimbDirectionSettleSeconds = 0.08f;
 
-	// --- Strike commit (finish the pull on release) ---
-	// The climb clips are two-strike: each strike is a reach, then a pull. Author two markers per strike on every climb clip:
-	// a commit marker (the point of no return - e.g. once the reaching limbs have planted) and an end marker (the end of the
-	// pull: four limbs planted, torso over them). Releasing the stick after a strike's commit marker keeps the climb going
-	// to that strike's end marker, so it stops in an authored four-point hold close to idle; releasing before it stops as
-	// before (blend to idle + retreat). A clip without the markers never commits. Either SYNC markers or plain NOTIFIES of
-	// these names work; sync markers additionally keep the blendspace's samples phase-aligned on diagonal blends.
+	// On release finish either pull, up to the next reach. Reaches can stop immediately.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing")
 	bool bCommitClimbStrikes = true;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing", meta = (EditCondition = "bCommitClimbStrikes"))
-	FName ClimbStrikeCommitMarkerName = FName("StrikeCommit");
-
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing", meta = (EditCondition = "bCommitClimbStrikes"))
-	FName ClimbStrikeEndMarkerName = FName("StrikeEnd");
-
 	// Safety CAP on the along-wall speed. The climb speed itself comes from the anim (the ClimbDistance curve advanced by the
-	// playrate - the body follows the anim), so this only catches a spiking blended curve. Keep it above (peak pull speed x max
-	// playrate), or it clips real pulls and the planted limbs skate. Also the solver's max speed (only its direction is used
-	// while the curve drives) and the plain speed of any clip missing ClimbDistance.
+	// playrate - the body follows the anim), so this only catches a spike in travel. Keep it above (peak pull speed x max
+	// playrate), or it clips real pulls and the planted limbs skate. Also the free-move speed cap during entry and for clips
+	// without a distance curve.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Braced Climbing", meta = (ForceUnits = "cm/s"))
 	float ClimbMaxSpeed = 150.0f;
 

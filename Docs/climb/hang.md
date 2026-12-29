@@ -302,7 +302,7 @@ Under **Procedural Animation → Foot IK**, **Leg Hang Blend Time** defaults to 
 ## Hang anim recipe (AnimBP)
 - **Upper body by motion, not geometry:** inside the lower-body hang blend,
   - **idle** = arms extended. The procedural dead hang now straightens the climb idle's arms on its own, so the dead-hang idle clip is optional.
-  - **moving** = the climb move blendspace's upper body ⊕ dangling legs, with the arms bent into the pull.
+  - **moving** = the braced move clips' upper body ⊕ dangling legs, with the arms bent into the pull.
   - Blend by the speed fraction: `HangPose = Blend(hang_idle, climb_move ⊕ dangle_legs, GetClimbMoveSpeedFraction())`, then `Blend(braced, HangPose, smoothed IsLowerBodyHanging())`.
 - **Per-leg hang** layers in `Manny_AnimBlueprint` read `LegHangPoseWeight` directly from `ClimbLeftFootPin` and `ClimbRightFootPin` before Control Rig. The full-body hang blend stays separate.
 - **Why rest vs motion, not wall contact:** a *stationary* bent-arm mid-pull is the uncanny pose; a moving one reads as effort. A torso-support "full-hang" state was tried and rejected.
