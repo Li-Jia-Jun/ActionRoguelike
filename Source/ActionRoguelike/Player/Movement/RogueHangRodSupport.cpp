@@ -29,7 +29,9 @@ namespace RogueHangSwing
 			return FQuat::MakeFromRotationVector(S.ChestAngle);
 		}
 		const FVector Reference = ShoulderMidpoint(Frame).GetSafeNormal(UE_SMALL_NUMBER, Frame.Up);
-		const FQuat Tilt = FQuat::FindBetweenNormals(Reference, ToPivot.GetSafeNormal());
+		const FQuat Tilt = Frame.Drive.Wall.bForced
+			? S.WallTilt(Frame, ToPivot.GetSafeNormal()) * FQuat::FindBetweenNormals(Reference, Frame.Up)
+			: FQuat::FindBetweenNormals(Reference, ToPivot.GetSafeNormal());
 		return Weight >= 1.0 ? Tilt : FQuat::Slerp(FQuat::MakeFromRotationVector(S.ChestAngle), Tilt, Weight);
 	}
 

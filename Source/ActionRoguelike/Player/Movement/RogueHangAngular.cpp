@@ -12,7 +12,8 @@ namespace RogueHangSwing
 		double Angle = 0.0;
 		double Soft = 0.0;
 
-		FBend(const FRogueHangPhysicsModelFrame& Frame, const FRogueHangCone& Cone, const FVector& Parent, const FVector& Child)
+		FBend(const FRogueHangPhysicsState& S, const FRogueHangPhysicsModelFrame& Frame, const FRogueHangCone& Cone,
+			const FVector& Parent, const FVector& Child)
 			: Direction(Child)
 		{
 			const double Cos = Parent | Child;
@@ -20,7 +21,8 @@ namespace RogueHangSwing
 			{
 				return;
 			}
-			const FVector Forward = FQuat::FindBetweenNormals(-Frame.Up, Parent).RotateVector(Frame.Forward);
+			const FQuat Tilt = Frame.Drive.Wall.bForced ? S.WallTilt(Frame, -Parent) : FQuat::FindBetweenNormals(-Frame.Up, Parent);
+			const FVector Forward = Tilt.RotateVector(Frame.Forward);
 			const FVector Tangent = (Child - Parent * Cos).GetSafeNormal(UE_SMALL_NUMBER, Forward);
 			Angle = FMath::Acos(Cos);
 			Limit = Cone.Angle(Forward | Tangent);
@@ -66,7 +68,7 @@ namespace RogueHangSwing
 		const FVector Lever = Rotation.RotateVector(Offset);
 		const FVector Rod = Lever - ToPivot;
 		const FVector Spine = S.Hip - S.Chest;
-		const FBend Bend(Frame, Sample.Drive.Wall.Limits.Shoulder, Rod.GetSafeNormal(), Spine.GetSafeNormal());
+		const FBend Bend(S, Frame, Sample.Drive.Wall.Limits.Shoulder, Rod.GetSafeNormal(), Spine.GetSafeNormal());
 		if (Bend.Axis.IsZero())
 		{
 			return;
@@ -88,7 +90,7 @@ namespace RogueHangSwing
 		const FVector Spine = S.Hip - S.Chest;
 		const FVector Down = -Sample.Frame.Up;
 		const FVector Legs = FQuat::MakeFromRotationVector(S.LegLean).RotateVector(Down);
-		const FBend Bend(Sample.Frame, Sample.Drive.Wall.Limits.Pelvis, Spine.GetSafeNormal(), Legs);
+		const FBend Bend(S, Sample.Frame, Sample.Drive.Wall.Limits.Pelvis, Spine.GetSafeNormal(), Legs);
 		if (!Bend.Axis.IsZero())
 		{
 			const FVector SpineRate = (Spine ^ (S.HipVelocity - S.ChestVelocity)) / FMath::Max(1.0, Spine.SizeSquared());

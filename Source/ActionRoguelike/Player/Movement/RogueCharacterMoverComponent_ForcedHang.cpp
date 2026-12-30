@@ -136,6 +136,7 @@ void URogueCharacterMoverComponent::SampleClimbRide(const FRogueRideMotion* Moti
 		Wall.TraceId = 0;
 	}
 	Wall.bStarting = false;
+	Wall.TravelSeconds = Dt;
 	Wall.LeftTravel = Wall.RightTravel = FVector::ZeroVector;
 	Wall.Chest = Chest;
 	Wall.Hip = Hip;

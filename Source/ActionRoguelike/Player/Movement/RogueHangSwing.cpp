@@ -189,9 +189,30 @@ namespace RogueHangSwing
 			Surface.Solve(S, Step, Iteration == 0);
 			TSupport::SolveConstraint(S, Sample);
 		}
+		if (Drive.Wall.bForced)
+		{
+			const FVector RodUp = (Drive.AtSupport(Sample.Wrist) - S.Chest).GetSafeNormal(UE_SMALL_NUMBER, Frame.Up);
+			S.RodTilt = S.WallTilt(Frame, RodUp);
+			// While inverted, carry the previous facing around the arc. Once
+			// hanging below the hands again, ease out any accumulated twist.
+			const double Upright = RodUp | Frame.Up;
+			if (Upright > 0.0)
+			{
+				const FQuat Neutral = FQuat::FindBetweenNormals(Frame.Up, RodUp);
+				S.RodTilt = FQuat::Slerp(S.RodTilt, Neutral, 1.0 - FMath::Exp(-12.0 * Upright * Step));
+			}
+		}
 		UpdateLegSwing(S, PrevHipVelocity, Down, Step);
 		LimitLegs(S, Sample);
 	}
+}
+
+// The rod moves a small angle per substep, even when it goes through world
+// down. Aim from that frame instead of rebuilding twist from gravity.
+FQuat FRogueHangPhysicsState::WallTilt(const FRogueHangPhysicsModelFrame& Frame, const FVector& Axis) const
+{
+	const FVector PreviousUp = RodTilt.RotateVector(Frame.Up);
+	return (FQuat::FindBetweenNormals(PreviousUp, Axis) * RodTilt).GetNormalized();
 }
 
 void FRogueHangPhysicsState::GetReachPose(const FRogueHangPhysicsModelFrame& Frame, int32 Lead, const FVector& LandingWrist, double Progress,
@@ -304,6 +325,13 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 	const FVector Current[] = { Frame.Arms[0].Wrist, Frame.Arms[1].Wrist };
 	FVector Speed[2] = { FVector::ZeroVector, FVector::ZeroVector };
 	const auto& Wall = Drive.Wall;
+	// A rig can evaluate the previous Mover sample. Divide its displacement
+	// by the matching sample duration, especially when the frame rate varies.
+	if ((Wall.bForced || Wall.bCeilingCatch) && Wall.TravelSeconds > UE_SMALL_NUMBER
+		&& DeltaTime > UE_SMALL_NUMBER && DeltaTime <= 0.1)
+	{
+		DeltaTime = Wall.TravelSeconds;
+	}
 	// Log the integrated state before wall clearance or IK can change the visible pose.
 	int32 Steps = 0;
 	double Step = 0.0;
@@ -364,8 +392,28 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 	}
 	const FVector Old[] = { PreviousLeft, PreviousRight };
 
-	// Start at rest on entry or after a discontinuity that would produce a false grip velocity.
-	if (!bActive || DeltaTime > 0.1 || FVector::Dist(Old[0], Current[0]) > 55.0 || FVector::Dist(Old[1], Current[1]) > 55.0)
+	// Fast rotation can carry a grip farther than the teleport threshold in
+	// a single frame. Trust large steps only when both the anchor motion and
+	// the preceding ride velocity explain them. Actual jumps still reseed.
+	auto GripJumped = [&](int32 Side)
+	{
+		constexpr double MaxJump = 55.0;
+		const FVector Delta = Current[Side] - Old[Side];
+		if (Delta.SizeSquared() <= MaxJump * MaxJump)
+		{
+			return false;
+		}
+		const auto& Previous = PreviousDrive.Wall;
+		if (!(Wall.bForced || Wall.bCeilingCatch) || Previous.TravelSeconds <= UE_SMALL_NUMBER)
+		{
+			return true;
+		}
+		const FVector Travel = Side ? Wall.RightTravel : Wall.LeftTravel;
+		const FVector Last = Side ? Previous.RightTravel : Previous.LeftTravel;
+		return FVector::Dist(Delta, Travel) > MaxJump
+			|| FVector::Dist(Delta, Last * (DeltaTime / Previous.TravelSeconds)) > MaxJump;
+	};
+	if (!bActive || DeltaTime > 0.1 || GripJumped(0) || GripJumped(1))
 	{
 		*this = FRogueHangPhysicsState();
 		bActive = true;

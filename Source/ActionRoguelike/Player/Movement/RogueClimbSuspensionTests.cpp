@@ -143,6 +143,52 @@ bool FRogueHangSwingTest::RunTest(const FString& Parameters)
 	}
 	// The 6 m/s sideways ride exposes uneven travel at 90 Hz. Allow the stronger launch another second to settle.
 	TestRide(90, FVector(0, 600, 0), 6);
+
+	// A fast pivot can carry both hands farther than 55 cm on a long frame.
+	// Replay a steady ride across a 60 -> 30 Hz change with the rig one tick behind.
+	Frame = Rest;
+	auto& Wall = Frame.Drive.Wall;
+	Wall.bForced = true;
+	// Match the rest pose's wrist separation to avoid an unrelated vertical
+	// correction from closing the hands during this velocity check.
+	Wall.RodHalfGrip = (Frame.Arms[1].Wrist - Frame.Arms[0].Wrist) * 0.5;
+	const FVector RideSpeed(0, 2400, 0);
+	Wall.TravelSeconds = 1.f / 60.f;
+	Wall.LeftTravel = Wall.RightTravel = RideSpeed * Wall.TravelSeconds;
+	FRogueHangPhysicsState Riding;
+	Riding.Advance(Frame, 0.0);
+	Riding.ChestVelocity = Riding.HipVelocity = RideSpeed;
+	auto Carry = [&](FVector Delta)
+	{
+		Wall.LeftTravel = Wall.RightTravel = Delta;
+		Frame.RestChest += Delta;
+		for (auto& Arm : Frame.Arms)
+		{
+			Arm.Wrist += Delta;
+			Arm.RestWrist += Delta;
+		}
+		Riding.Advance(Frame, 1.0 / 60);
+	};
+	Wall.TravelSeconds = 1.f / 30.f;
+	Carry(RideSpeed * Wall.TravelSeconds);
+	TestTrue(FString::Printf(TEXT("Fast grip travel preserves hip velocity (got %s)"), *Riding.HipVelocity.ToString()),
+		Riding.HipVelocity.Equals(RideSpeed, 1.0));
+	Carry(FVector(500, 0, 0));
+	TestTrue(TEXT("An abrupt base teleport still clears momentum"), Riding.HipVelocity.IsZero() && Riding.Chest.Equals(Frame.RestChest));
+
+	// Pass slightly off the inverted pole. A shortest arc from gravity alone
+	// would twist around the rod even though its direction barely changes.
+	for (int32 Degrees = 0; Degrees <= 200; ++Degrees)
+	{
+		const FVector Axis = (Frame.Up.RotateAngleAxis(Degrees, Frame.Forward) + Frame.Forward * 0.01).GetSafeNormal();
+		const FQuat Next = Riding.WallTilt(Frame, Axis);
+		if (Next.AngularDistance(Riding.RodTilt) > FMath::DegreesToRadians(1.1) || !Next.RotateVector(Frame.Up).Equals(Axis, 0.001))
+		{
+			AddError(FString::Printf(TEXT("Discontinuous rod orientation at %d degrees"), Degrees));
+			break;
+		}
+		Riding.RodTilt = Next;
+	}
 	return true;
 }
 
@@ -570,6 +616,22 @@ bool FRogueClimbSuspendedIdleTest::RunTest(const FString& Parameters)
 	}
 	AddInfo(FString::Printf(TEXT("Maximum swinging palm error %.3f cm"), MaxPalmError));
 	TestTrue(TEXT("Swing preserves palm contacts and the navigation root"), MaxPalmError < 0.5 && Location(TEXT("root")).Equals(OriginalRoot, 0.01));
+
+	// At a quarter turn on a moving wall, gravity can point along the raw
+	// clip's shoulders. A valid heading still defines the whole hanging frame.
+	ClipTime = 0.0;
+	Drive = FRogueHangPhysicsModelDrive();
+	Drive.bEnabled = Drive.Wall.bForced = true;
+	const FVector WallFacing = FVector::VectorPlaneProject(Forward, Across).GetSafeNormal();
+	const FVector Pivot = Rest + Across * 80.0;
+	L->LocalGravityUp = R->LocalGravityUp = Across;
+	L->LocalHangForward = R->LocalHangForward = WallFacing;
+	L->LocalLocation = Pivot - (Across ^ WallFacing) * 12.0;
+	R->LocalLocation = Pivot + (Across ^ WallFacing) * 12.0;
+	L->LocalHangOffset = R->LocalHangOffset = FVector::ZeroVector;
+	L->HangAlpha = R->HangAlpha = 1.f;
+	const FVector WallHip = EvaluateSwing();
+	TestTrue(TEXT("A vertical shoulder line still evaluates the suspended pose"), ((Pivot - WallHip) | Across) > 90.);
 	return true;
 }
 

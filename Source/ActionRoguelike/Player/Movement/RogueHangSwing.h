@@ -93,6 +93,9 @@ struct FRogueHangWallDrive
 	FVector LeftTravel = FVector::ZeroVector;
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	FVector RightTravel = FVector::ZeroVector;
+	// Duration of the anchor motion that produced these grip positions.
+	UPROPERTY(Transient)
+	float TravelSeconds = 0.f;
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	FRogueHangContact ChestContact;
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
@@ -286,6 +289,13 @@ struct FRogueHangPhysicsState
 	FVector ChestAngle = FVector::ZeroVector;
 	UPROPERTY()
 	FVector Spin = FVector::ZeroVector;
+
+	// A common orientation for wall swings. Transport the twist with the rod
+	// through inversion, where a shortest rotation from gravity loses its axis.
+	UPROPERTY()
+	FQuat RodTilt = FQuat::Identity;
+
+	FQuat WallTilt(const FRogueHangPhysicsModelFrame& Frame, const FVector& Axis) const;
 
 	// Both thighs share one damped angular spring driven by changes in hip velocity.
 	// The second pendulum is the hip swinging from the chest along the fixed-length spine.

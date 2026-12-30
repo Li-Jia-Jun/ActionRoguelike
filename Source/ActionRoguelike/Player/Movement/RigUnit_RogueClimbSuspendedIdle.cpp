@@ -62,14 +62,17 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	const FVector Shoulders[] = { Location(Arms[0].Shoulder), Location(Arms[1].Shoulder) };
 	const FVector Torso = ((Shoulders[0] + Shoulders[1]) * 0.5 - Pivot).GetSafeNormal();
 	const FVector Right = (Shoulders[1] - Shoulders[0]).GetSafeNormal();
-	if (Torso.IsZero() || Right.IsZero() || FMath::Abs(Right | Up) > 0.99 || FMath::Abs(Right | Torso) > 0.99)
+	// On a rolling wall the incoming shoulder line can pass straight through
+	// gravity. Only the fallback frame needs it to define a horizontal axis.
+	const FVector Heading = FVector::VectorPlaneProject(HangForward, Up).GetSafeNormal();
+	if (Torso.IsZero() || Right.IsZero() || FMath::Abs(Right | Torso) > 0.99
+		|| (Heading.IsZero() && FMath::Abs(Right | Up) > 0.99))
 	{
 		return;
 	}
 
 	// Blend directly into suspension with the same shoulder order throughout the bend.
 	const FQuat From = FRotationMatrix::MakeFromZY(Torso, Right).ToQuat();
-	const FVector Heading = FVector::VectorPlaneProject(HangForward, Up).GetSafeNormal();
 	const FQuat To = Heading.IsZero() ? FRotationMatrix::MakeFromZY(Up, Right).ToQuat()
 		: FRotationMatrix::MakeFromZX(Up, Heading).ToQuat();
 	const FQuat Tilt = FQuat::Slerp(FQuat::Identity, To * From.Inverse(), Alpha);
@@ -190,6 +193,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	FVector SwingUp = FVector::ZeroVector;
 	FVector ChestPush = FVector::ZeroVector;
 	FVector HipPush = FVector::ZeroVector;
+	FQuat WallHeadTilt = FQuat::Identity;
 	FVector BeforeReach = Shift;
 	// The worker can run before or after the mesh's next carry. Mixing that
 	// transform with older local pins creates a false stop followed by a double step.
@@ -230,6 +234,13 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			Swing.Advance(Frame, ExecuteContext.GetDeltaTime<float>());
 		}
 		LegTilt = FQuat::MakeFromRotationVector(World.InverseTransformVectorNoScale(Swing.LegLean));
+		if (bWallHang)
+		{
+			// The spring supplies direction. Take twist from the same frame as
+			// the pelvis so an inverted leg cannot spin around its own axis.
+			const FVector LegUp = World.TransformVectorNoScale(LegTilt.RotateVector(Up));
+			LegTilt = World.GetRotation().Inverse() * Swing.WallTilt(Frame, LegUp) * World.GetRotation();
+		}
 		FVector PoseChest = Swing.Chest, PoseHip = Swing.Hip;
 		if (HangDrive.bTransferring)
 		{
@@ -261,7 +272,10 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			PoseChest += Lift;
 			PoseHip += Lift;
 		}
-		SpineTilt = FQuat::FindBetweenNormals(Down, World.InverseTransformVectorNoScale((PoseHip - PoseChest).GetSafeNormal()));
+		const FVector SpineUp = (PoseChest - PoseHip).GetSafeNormal();
+		SpineTilt = bWallHang
+			? World.GetRotation().Inverse() * Swing.WallTilt(Frame, SpineUp) * World.GetRotation()
+			: FQuat::FindBetweenNormals(Up, World.InverseTransformVectorNoScale(SpineUp));
 
 		// The lower spine pivots at the pelvis. Counter-rotate at the clavicles' parent so
 		// the shoulder bar follows the simulated chest independently of the hip lag.
@@ -309,6 +323,8 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 				ShoulderToWristGoal[Side] += PalmOffset[Side] - Turn.RotateVector(PalmOffset[Side]);
 			}
 			AlignShoulders();
+			const FVector HeadUp = World.TransformVectorNoScale(SwingUp.GetSafeNormal());
+			WallHeadTilt = World.GetRotation().Inverse() * Swing.WallTilt(Frame, HeadUp) * World.GetRotation();
 		}
 		Shift += World.InverseTransformVector(PoseChest - Frame.RestChest) - RotationDelta(Chest);
 		BeforeReach = Shift;
@@ -383,12 +399,12 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	{
 		using namespace RogueHangTrace;
 		UE_LOG(LogTemp, Log, TEXT("[HangRig] id=%u evalFrame=%llu solve=%s limit=%s rigAlpha=%.5f mesh=%s meshQ=%s chestPush=%s hipPush=%s ")
-			TEXT("beforeReach=%s reachCorrection=%s rigHip=%s rigHipCS=%s"),
+			TEXT("beforeReach=%s reachCorrection=%s rigHip=%s rigHipCS=%s shoulderUp=%.5f"),
 			HangDrive.Wall.TraceId, GFrameCounter, Solution, Limit ? Limit : TEXT("none"), Alpha,
 			*Vec(World.GetLocation()), *Quat(World.GetRotation()),
 			*Vec(ChestPush), *Vec(HipPush), *Vec(World.TransformPosition(Pivot + BeforeReach * Alpha)),
 			*Vec(World.TransformVector((Shift - BeforeReach) * Alpha)), *Vec(World.TransformPosition(Body.GetLocation())),
-			*Vec(Body.GetLocation() * World.GetScale3D()));
+			*Vec(Body.GetLocation() * World.GetScale3D()), Right | Up);
 	}
 	Rig->SetGlobalTransform(Pelvis, Body, true);
 	if (bSwing)
@@ -442,7 +458,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	{
 		// Carry the whole neck with the torso. Only the local look offsets are
 		// distributed across the bones. AimBone already blends wall entry and recovery.
-		const FQuat SwingFrame = FQuat::FindBetweenNormals(Up, SwingUp.GetSafeNormal()) * To;
+		const FQuat SwingFrame = (bWallHang ? WallHeadTilt : FQuat::FindBetweenNormals(Up, SwingUp.GetSafeNormal())) * To;
 		const double Follow = bWallHang ? 1.0 : HangDrive.Wall.RodWeight;
 		LookFrame = FQuat::Slerp(LookFrame, SwingFrame, Follow);
 		NeckFrame = FQuat::Slerp(NeckFrame, SwingFrame, Follow);
