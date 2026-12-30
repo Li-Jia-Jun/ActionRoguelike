@@ -601,8 +601,9 @@ bool URogueCharacterMoverComponent::PrepareForcedHangRecovery()
 // Close the hands from their carried positions on a second jolt or lost foothold, keeping both anchors.
 void URogueCharacterMoverComponent::InterruptForcedHangRecovery()
 {
-	if (ForcedHang.IsWallRecovery())
+	if (ForcedHang.IsWallRecovery() || ForcedHang.Retreat.bActive)
 	{
+		ForcedHang.Retreat = {};
 		ForcedHang.Phase = EForcedHangPhase::Swinging;
 		ForcedHang.Destination = EHangReturn::None;
 		ForcedHang.SettledTime = 0.0;
@@ -618,9 +619,8 @@ void URogueCharacterMoverComponent::InterruptForcedHangRecovery()
 /**
  * Coordinate the return to braced climbing after RefreshFootProbes checks both feet.
  * 1. Classify foot purchase at the new pose. Losing the last hold during a brace requires another evaluation.
- * 2. Advance one recovery clock and evaluate the shared curve for the torso and legs.
- * 3. When each foot finds a hold, capture its pose and IK weight. Map the remaining curve to that foot's own
- *    progress so a late foot joins smoothly. The leg follows this progress and foot IK uses its square.
+ * 2. Capture each returning leg's current pose and weight. A late foothold can join independently.
+ * 3. Let the limb sequence drive the brace after pin resolution, or use the original timed blend.
  */
 void URogueCharacterMoverComponent::UpdateForcedHangRecovery(bool bLeftWasHanging, bool bRightWasHanging)
 {
@@ -640,7 +640,6 @@ void URogueCharacterMoverComponent::UpdateForcedHangRecovery(bool bLeftWasHangin
 		}
 	}
 
-	// Sample the curve once, before either the leg layers or the torso consume it.
 	const auto& Settings = Profile().ForcedHang;
 	const bool bStarting = !State.IsWallRecovery();
 	if (bStarting)
@@ -649,18 +648,25 @@ void URogueCharacterMoverComponent::UpdateForcedHangRecovery(bool bLeftWasHangin
 		State.RecoveryStartAlpha = DeadHangAlpha;
 		State.RecoveryTime = 0.0;
 		State.RecoveryProgress = 0.f;
+		if (Settings.bUseLimbRecovery && State.Destination != EHangReturn::Ground)
+		{
+			BeginHangRetreat();
+		}
 	}
 	const float Previous = State.RecoveryProgress;
-	State.RecoveryTime = Settings.RecoveryDuration > 0.f
-		? FMath::Min(1.0, State.RecoveryTime + static_cast<double>(LastPreSimDeltaSeconds) / Settings.RecoveryDuration) : 1.0;
-	const float Time = static_cast<float>(State.RecoveryTime);
-	const FRichCurve* Curve = Settings.RecoveryCurve.GetRichCurveConst();
-	const float Progress = Curve->GetNumKeys() > 0
-		? FMath::Clamp(Curve->Eval(Time), 0.f, 1.f) : FMath::SmoothStep(0.f, 1.f, Time);
-	State.RecoveryProgress = Time >= 1.f ? 1.f : Progress;
+	if (!State.Retreat.bActive)
+	{
+		State.RecoveryTime = Settings.RecoveryDuration > 0.f
+			? FMath::Min(1.0, State.RecoveryTime + static_cast<double>(LastPreSimDeltaSeconds) / Settings.RecoveryDuration) : 1.0;
+		const float Time = static_cast<float>(State.RecoveryTime);
+		const FRichCurve* Curve = Settings.RecoveryCurve.GetRichCurveConst();
+		const float Progress = Curve->GetNumKeys() > 0
+			? FMath::Clamp(Curve->Eval(Time), 0.f, 1.f) : FMath::SmoothStep(0.f, 1.f, Time);
+		State.RecoveryProgress = Time >= 1.f ? 1.f : Progress;
+	}
 
-	// A foot can regain purchase later than its partner. Use the remaining part of
-	// the curve, starting at its actual pose and IK weight on that frame.
+	// A late foot joins from its current pose. The sequencer gives it a full arc.
+	// In the timed blend it uses the remainder of the recovery curve.
 	for (int32 Limb : { RogueClimbLimb::LeftFoot, RogueClimbLimb::RightFoot })
 	{
 		if (IsFootHanging(Limb))
@@ -675,8 +681,11 @@ void URogueCharacterMoverComponent::UpdateForcedHangRecovery(bool bLeftWasHangin
 			Foot.StartWeight = Pin.Weight;
 			Foot.JoinedAt = Previous;
 		}
-		Foot.Progress = Foot.JoinedAt < 1.f
-			? FMath::Max(0.f, (State.RecoveryProgress - Foot.JoinedAt) / (1.f - Foot.JoinedAt)) : 1.f;
+		if (!State.Retreat.bActive)
+		{
+			Foot.Progress = Foot.JoinedAt < 1.f
+				? FMath::Max(0.f, (State.RecoveryProgress - Foot.JoinedAt) / (1.f - Foot.JoinedAt)) : 1.f;
+		}
 	}
 }
 
@@ -877,14 +886,16 @@ void URogueCharacterMoverComponent::FForcedHangState::Advance(float Dt, double L
 	QuietTime = bQuiet ? QuietTime + Dt : 0.0;
 	SettledTime = bQuiet && (Settings.RecoverySwingSpeed <= 0.f || SwingSpeed <= Settings.RecoverySwingSpeed)
 		? SettledTime + Dt : 0.0;
-	if (IsWallRecovery())
+	// Keep the rod loaded until both ceiling hands have arrived. A new jolt
+	// interrupts the retreat before Advance, just as it does for a wall brace.
+	if (IsWallRecovery() || (Retreat.bActive && RecoveryTime < 1.0))
 	{
 		return;
 	}
 	Phase = RestGripProgress < 1.f ? EForcedHangPhase::Catching
 		: bQuiet ? EForcedHangPhase::Settling : EForcedHangPhase::Swinging;
 	// A renewed load cancels a pending brace or reverses the ceiling support transfer.
-	if (!bQuiet)
+	if (!bQuiet && !Retreat.bActive)
 	{
 		Destination = EHangReturn::None;
 	}
@@ -910,6 +921,7 @@ void URogueCharacterMoverComponent::FForcedHangState::Advance(float Dt, double L
 // the first acceleration sample if another jolt arrived on the next frame.
 void URogueCharacterMoverComponent::FForcedHangState::EndCatch()
 {
+	Retreat = {};
 	Phase = EForcedHangPhase::Inactive;
 	ContactMap.bValid = false;
 	Wall.bForced = Wall.bCeilingCatch = Wall.bStarting = false;
@@ -1004,7 +1016,12 @@ void URogueCharacterMoverComponent::RefreshForcedHang()
 		if (State.Destination == EHangReturn::None && State.Phase == EForcedHangPhase::Settling
 			&& State.QuietTime >= Settings.RecoveryDelay && (Settings.RecoverySwingSpeed <= 0.f || State.SettledTime >= 0.08))
 		{
-			PrepareForcedHangRecovery();
+			if (PrepareForcedHangRecovery() && State.Destination == EHangReturn::Ceiling && Settings.bUseLimbRecovery)
+			{
+				State.Phase = EForcedHangPhase::Recovering;
+				State.RecoveryTime = State.RecoveryProgress = 0.f;
+				BeginHangRetreat();
+			}
 		}
 	}
 	if (Wall.bForced || bHangControlsMove)

@@ -588,6 +588,19 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	Drive.GripToWorld = MeshTransform;
 	Drive.DampingDebugId = Drive.bEnabled && RogueClimbDebug::IsOn(RogueHang::DebugDamping) ? GetUniqueID() : 0;
 	Drive.Wall = Drive.bEnabled ? ForcedHang.Wall : FRogueHangWallDrive();
+	const auto& Retreat = ForcedHang.Retreat;
+	if (Retreat.bActive)
+	{
+		const FQuat ToMesh = MeshTransform.GetRotation().Inverse();
+		Drive.Wall.LeftRecoveryWrist = ToMesh * Retreat.Wrist[0];
+		Drive.Wall.RightRecoveryWrist = ToMesh * Retreat.Wrist[1];
+		Drive.Wall.RecoveryHold = FVector2D(1. - Retreat.Progress[RogueClimbLimb::LeftHand],
+			1. - Retreat.Progress[RogueClimbLimb::RightHand]);
+		for (int32 Foot : { RogueClimbLimb::LeftFoot, RogueClimbLimb::RightFoot })
+		{
+			Drive.Wall.RecoveryLegHold[Foot] = 1. - FMath::Max(ForcedHang.RecoveryProgress, Retreat.Progress[Foot]);
+		}
+	}
 	Drive.Phase = HangStep.Phase;
 	Drive.Progress = HangStep.Progress;
 	Drive.bRightLeads = HangStep.bRightLeads && HangStep.Phase != EHangPhase::TurnFollow;

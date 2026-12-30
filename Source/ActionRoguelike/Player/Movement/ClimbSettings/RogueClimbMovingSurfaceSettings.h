@@ -146,7 +146,12 @@ struct ACTIONROGUELIKE_API FClimbForcedHangSettings
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm/s", ClampMin = "0"))
 	float RecoverySwingSpeed = 120.f;
 
-	// Seconds from finding a foothold to full bracing and control. Zero snaps to the brace.
+	// Return one support at a time using Idle Retreat, Regrip and Weight Shift. Disable for the simultaneous blend.
+	// Ground returns always use the timed blend.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang")
+	bool bUseLimbRecovery = true;
+
+	// Seconds for the simultaneous blend, including a return to lying on the ground. Zero snaps to the destination.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "s", ClampMin = "0"))
 	float RecoveryDuration = 1.f;
 

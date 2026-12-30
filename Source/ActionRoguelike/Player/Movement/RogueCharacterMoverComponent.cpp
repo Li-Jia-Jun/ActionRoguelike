@@ -1211,6 +1211,11 @@ void URogueCharacterMoverComponent::CarryClimbLimbsWithSkin(const FRogueRideMoti
 
 		if (Limb == RogueClimbLimb::LeftHand || Limb == RogueClimbLimb::RightHand)
 		{
+			if (ForcedHang.Retreat.bActive)
+			{
+				FQuat& Wrist = ForcedHang.Retreat.Wrist[Limb - RogueClimbLimb::LeftHand];
+				Wrist = (Motion.Rotation * Wrist).GetNormalized();
+			}
 			auto& Wall = ForcedHang.Wall;
 			FVector& Travel = Limb == RogueClimbLimb::LeftHand ? Wall.LeftTravel : Wall.RightTravel;
 			Travel = Motion.MovePoint(Pin.DisplayedWorld) - Pin.DisplayedWorld;
@@ -2474,7 +2479,10 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		// their rest holds one support at a time, and a limb the leash drags joins the re-grip queue - stepped before the resolvers, so
 		// a limb released this tick re-locks on its rest hold in the same tick. While a strike plays: the plan is dropped and the timer
 		// re-armed (a turn that settles with no input commits to idle only IdleRetreatDelaySeconds after it ends).
-		RefreshCornerRestSequencer();
+		if (!HasForcedHangCatch())
+		{
+			RefreshCornerRestSequencer();
+		}
 
 		struct FCornerLimb
 		{
@@ -2517,7 +2525,10 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 			}
 			else
 			{
-				const FVector FromLoc = Mesh ? Mesh->GetSocketLocation(CornerLimb.Socket) : Center;
+				// A dangling toe can be outside the reactive trace until halfway through
+				// its pickup. Resolve the destination before starting the arc.
+				const FVector FromLoc = ForcedHang.Retreat.bActive && !CornerLimb.bIsArm
+					? GetFootProbeOrigin(Limb, true) : (Mesh ? Mesh->GetSocketLocation(CornerLimb.Socket) : Center);
 				const FClimbHandGrip Grip = ProbeCorner(FromLoc, CornerLimb.ProbeRadius, CornerLimb.ProbeReach, CornerLimb.ProbeBackoff);
 				bHasTarget = ResolveCornerPinReactive(Pin, W, Grip, CornerLimb.bIsArm);
 			}
@@ -2525,7 +2536,18 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 			// Recovery owns foot pickup until the corner rest has fully returned.
 			if (!CornerLimb.bIsArm && ForcedHang.IsWallRecovery())
 			{
-				Pin.Weight = bHasTarget ? ForcedHang.Feet[Limb].BlendWeight(W) : 0.f;
+				if (ForcedHang.Retreat.bActive)
+				{
+					auto& Probe = Limb == RogueClimbLimb::LeftFoot ? LeftFootProbe : RightFootProbe;
+					if (Probe.bHanging && bHasTarget)
+					{
+						ForcedHang.Feet[Limb].StartHangAlpha = Pin.HangAlpha;
+						ForcedHang.Feet[Limb].StartWeight = Pin.Weight;
+					}
+					Probe.bHanging = ForcedHang.bCornerFootHanging[Limb] = !bHasTarget;
+					bLowerBodyHanging = LeftFootProbe.bHanging && RightFootProbe.bHanging;
+				}
+				Pin.Weight = bHasTarget ? (ForcedHang.Retreat.bActive ? W : ForcedHang.Feet[Limb].BlendWeight(W)) : 0.f;
 			}
 			else
 			{
@@ -2610,6 +2632,12 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		}
 	}
 
+	// Resolve all four live targets before choosing the nearest free foot.
+	if (Mesh && ForcedHang.Retreat.bActive && ForcedHang.RecoveryTime < 1.0)
+	{
+		AdvanceHangRetreat(*Mesh);
+	}
+
 	// Publish all three leg weights together. Forced hangs, ceiling transfers and
 	// corners have their own pin timing, so only ordinary climbing gates the stance.
 	for (int32 Limb : { RogueClimbLimb::LeftFoot, RogueClimbLimb::RightFoot })
@@ -2631,6 +2659,11 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		{
 			const auto& Foot = ForcedHang.Feet[Limb];
 			Pin->HangAlpha = Foot.StartHangAlpha * (1.f - Foot.Progress);
+			if (ForcedHang.Retreat.bActive)
+			{
+				// The arc starts at the actual toe, so IK can take over during the tuck.
+				Pin->Weight = FMath::Lerp(Foot.StartWeight, Pin->Weight, FMath::SmoothStep(0.f, 0.65f, Foot.Progress));
+			}
 		}
 		else
 		{
@@ -2642,7 +2675,8 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		Pin->LegHangPoseWeight = 0.7f * Pin->HangAlpha;
 		Pin->WarpWeight = ClimbSurfaceWarpWeight * BraceAlpha;
 		FootStanceWeight[Limb] = Pin->Weight;
-		if (bBraced)
+		// Each returning foot already has its own IK envelope along the toe arc.
+		if (bBraced && (!ForcedHang.Retreat.bActive || bHanging))
 		{
 			Pin->Weight = FootStanceWeight[Limb] * BraceAlpha;
 		}
@@ -2670,7 +2704,7 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 			Wall.GripNormal = (LeftHandPin.Normal + RightHandPin.Normal).GetSafeNormal(UE_SMALL_NUMBER, LeftHandPin.Normal);
 			Wall.GripHalfSpacing = 0.5 * FMath::Max(0.f, Grip.GripSpacing);
 			Wall.GripPalmInwardDegrees = FMath::Clamp(Grip.GripPalmInwardDegrees, 0.f, 90.f);
-			Wall.GripBlend = CatchAlpha * Close;
+			Wall.GripBlend = ForcedHang.Retreat.bActive ? 0. : CatchAlpha * Close;
 			GripCenter = (LeftHandPin.Location + RightHandPin.Location) * 0.5
 				- Wall.GripNormal * FMath::Clamp(Grip.GripPenetrationDepth, 0.f, 10.f);
 		}
@@ -2688,6 +2722,14 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 			{
 				// The transfer has already sampled its arc and interpolated the surface normal.
 				SmoothWorld = RawWorld;
+			}
+			else if (ForcedHang.Retreat.bActive && !IsFootHanging(Limb))
+			{
+				// The logical pins remain attached to the ride. Only the displayed targets travel.
+				const float U = ForcedHang.Retreat.Progress[Limb];
+				SmoothWorld = U >= 1.f ? RawWorld : U <= 0.f ? Pin->RegripSwingFrom
+					: Profile().Regrip.bRegripArc ? SampleRegripSwing(*Pin, RawWorld, SmoothNormal, U)
+					: FMath::Lerp(Pin->RegripSwingFrom, RawWorld, U);
 			}
 			else if (bCatching && (Limb == RogueClimbLimb::LeftHand || Limb == RogueClimbLimb::RightHand))
 			{
@@ -4913,7 +4955,7 @@ void URogueCharacterMoverComponent::ResolveLimbPinPredictive(FClimbLimbPin& Pin,
 	// IK that snaps off on the first swing frame. Target follow is independent.
 	if (!bHand && ForcedHang.IsWallRecovery())
 	{
-		Pin.Weight = ForcedHang.Feet[Limb].BlendWeight(W);
+		Pin.Weight = ForcedHang.Retreat.bActive ? W : ForcedHang.Feet[Limb].BlendWeight(W);
 	}
 	else if (bFollowStanceCurve)
 	{
@@ -5058,7 +5100,7 @@ void URogueCharacterMoverComponent::LeashLimbTargetsWithinReach(const USkeletalM
 		// hold down the wall). Once the feet take weight again, an interrupted stride can leave a grip
 		// beyond the returning shoulder's reach. Let the leash slide it just far enough to stay on the wall.
 		const bool bHangHand = IsDeadHangHoldingHand(Limb);
-		if (!IsLimbHeldForLeash(Pin) || IsFootHanging(Limb) || (bHangHand && !ForcedHang.IsWallRecovery()))
+		if (ForcedHang.Retreat.bActive || !IsLimbHeldForLeash(Pin) || IsFootHanging(Limb) || (bHangHand && !ForcedHang.IsWallRecovery()))
 		{
 			continue;
 		}
@@ -5658,7 +5700,9 @@ void URogueCharacterMoverComponent::RefreshDeadHang(const USkeletalMeshComponent
 		}
 
 		// Follow the solve smoothly while held (the pose breathes); while the alpha is still ~0, take it as is - the alpha eases.
-		DeadHangOffsetWorld = (DeadHangAlpha <= 0.01f || Dt <= 0.0f)
+		// On return to a lower-body hang the drop fades IN as the suspended pose fades out.
+		const float DropWeight = bLowerReturn ? ForcedHang.RecoveryProgress : DeadHangAlpha;
+		DeadHangOffsetWorld = (DropWeight <= 0.01f || Dt <= 0.0f)
 			? Offset
 			: FMath::VInterpTo(DeadHangOffsetWorld, Offset, Dt, DeadHangOffsetFollowSpeed);
 	}

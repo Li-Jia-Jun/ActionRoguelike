@@ -1049,6 +1049,9 @@ protected:
 	// the effector peel (RegripHandPeelAngle / RegripFootPeelAngle). Clears
 	// Pin.bRegripSwing when the swing completes (the sequencer's arrival).
 	FVector EvaluateRegripSwing(FClimbLimbPin& Pin, const FVector& To, FVector& OutNormal) const;
+	void SizeRegripSwing(FClimbLimbPin& Pin, const FVector& To) const;
+	float RegripSwingProgress(float Time01) const;
+	FVector SampleRegripSwing(const FClimbLimbPin& Pin, const FVector& To, FVector& OutNormal, float U) const;
 
 	// Idle-retreat WEIGHT SHIFT. A limb is UNLOADED from its sequencer step's start until it lands (IsLimbUnloaded), and a
 	// hanging foot counts as unloaded at idle (as if swinging). RefreshClimbWeightShift (end of RefreshLimbPins) shifts the body
@@ -1206,6 +1209,8 @@ protected:
 	void UpdateHangContacts();
 	void InterruptForcedHangRecovery();
 	void UpdateForcedHangRecovery(bool bLeftWasHanging, bool bRightWasHanging);
+	void BeginHangRetreat();
+	void AdvanceHangRetreat(const USkeletalMeshComponent& Mesh);
 	FVector GetHangRight() const;
 	bool PlanHangStep(const FVector2D& Heading);
 	bool PlanHangTurn();
@@ -1542,6 +1547,21 @@ protected:
 	bool bClimbOnCeiling = false;
 	enum class EForcedHangPhase : uint8 { Inactive, Catching, Swinging, Settling, Recovering };
 	enum class EHangReturn : uint8 { None, Wall, LowerBody, Ceiling, Ground, Corner };
+	// Recovery owns a separate step so idle input and the reach leash cannot
+	// release either of the two anchors carrying the rod. Indices are RogueClimbLimb.
+	struct FHangRetreat
+	{
+		bool bActive = false;
+		FClimbRetreatStep Step;
+		float Elapsed = 0.f;
+		float Progress[RogueClimbLimb::Count] = {};
+		FQuat Wrist[2] = { FQuat::Identity, FQuat::Identity };
+
+		bool IsMoving(int32 Limb) const
+		{
+			return (Limb == Step.Lead || Limb == Step.Follow) && Progress[Limb] < 1.f;
+		}
+	};
 	struct FForcedHangState
 	{
 		TWeakObjectPtr<USceneComponent> Source;
@@ -1564,7 +1584,7 @@ protected:
 		void Advance(float Dt, double LoadRatio, const FClimbForcedHangSettings& Settings);
 		void EndCatch();
 		const TCHAR* PhaseName() const;
-		double RecoveryTime = 0.0; // Normalized time, independent of the curve's output.
+		double RecoveryTime = 0.0; // Normalized limb progress or elapsed fraction of the timed blend.
 		float RecoveryStartAlpha = 0.f;
 		float RecoveryProgress = 0.f;
 		struct FFootRecovery
@@ -1578,6 +1598,7 @@ protected:
 			float BlendWeight(float Stance) const { return FMath::Lerp(StartWeight, Stance, FMath::Square(Progress)); }
 		};
 		FFootRecovery Feet[2];
+		FHangRetreat Retreat;
 		bool bPelvisNearWall = false;
 		FRogueHangWallDrive Wall;
 	};

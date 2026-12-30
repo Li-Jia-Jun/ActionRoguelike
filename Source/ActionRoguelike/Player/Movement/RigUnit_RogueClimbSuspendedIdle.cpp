@@ -59,6 +59,10 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	const double Alpha = FMath::Clamp<double>(Weight, 0.0, 1.0);
 	const FVector Up = GravityUp.GetSafeNormal();
 	const bool bWallHang = HangDrive.bEnabled && HangDrive.Wall.bForced;
+	if (!bWallHang)
+	{
+		LeftKneeClearance = RightKneeClearance = FQuat::Identity;
+	}
 	// Keep the outgoing swing's pose briefly while the first foot reaches.
 	// Never start a new swing or advance the masses during a four-contact transfer.
 	const double Carry = HangDrive.bTransferring ? FMath::SmoothStep(0.75, 1., Alpha) : 1.;
@@ -373,6 +377,18 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 				ShoulderToWristGoal[Side] += Offset + PalmOffset[Side] - Posed;
 			}
 		}
+		// During a staged recovery the actual palm targets come from Mover. Keep each
+		// wrist in its carried catch orientation until its own arc turns it onto the wall.
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			if (Wall.RecoveryHold[Side] > 0.)
+			{
+				const FQuat Held = Side == 0 ? Wall.LeftRecoveryWrist : Wall.RightRecoveryWrist;
+				const FQuat Before = WristRotation[Side];
+				WristRotation[Side] = FQuat::Slerp(Before, Held, Wall.RecoveryHold[Side]).GetNormalized();
+				ShoulderToWristGoal[Side] += PalmOffset[Side] - WristRotation[Side].RotateVector(Before.UnrotateVector(PalmOffset[Side]));
+			}
+		}
 		AlignShoulders(VisibleMid());
 		if (bWallHang)
 		{
@@ -479,13 +495,26 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			// The hanging clip bends the knees forward. Rotate a thigh away from the
 			// pelvis plane only as far as necessary, keeping the authored knee bend.
 			const auto& Plane = HangDrive.Wall.HipContact;
-			auto ClearKnee = [&](int32 Thigh, int32 Calf)
+			auto ClearKnee = [&](int32 Thigh, int32 Calf, FQuat& LastOffset, double Hold)
 			{
-				if (Thigh == INDEX_NONE || Calf == INDEX_NONE || !Plane.bConstrain)
+				if (Thigh == INDEX_NONE || Calf == INDEX_NONE)
 				{
 					return;
 				}
 				FTransform Leg = Rig->GetGlobalTransform(Thigh);
+				// Near a ledge the pelvis sample can change between solid and empty
+				// during pickup. Fade the existing thigh turn into the leg's own arc.
+				if (Hold >= 0.)
+				{
+					Leg.SetRotation((Leg.GetRotation() * FQuat::Slerp(FQuat::Identity, LastOffset, Hold)).GetNormalized());
+					Rig->SetGlobalTransform(Thigh, Leg, true);
+					return;
+				}
+				LastOffset = FQuat::Identity;
+				if (!Plane.bConstrain)
+				{
+					return;
+				}
 				const FVector Origin = World.TransformPosition(Leg.GetLocation());
 				const FVector Segment = World.TransformPosition(Location(Calf)) - Origin;
 				constexpr double KneeRadius = 8.0;
@@ -498,11 +527,13 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 				const double Across = FMath::Sqrt(FMath::Max(0.0, Segment.SizeSquared() - Minimum * Minimum));
 				const FVector Target = Plane.Normal * Minimum + Tangent * Across;
 				const FQuat Correction = FQuat::FindBetweenVectors(World.InverseTransformVector(Segment), World.InverseTransformVector(Target));
-				Leg.SetRotation((FQuat::Slerp(FQuat::Identity, Correction, FMath::Min(1.0, Alpha * 3.0)) * Leg.GetRotation()).GetNormalized());
+				const FQuat Before = Leg.GetRotation();
+				Leg.SetRotation((FQuat::Slerp(FQuat::Identity, Correction, FMath::Min(1.0, Alpha * 3.0)) * Before).GetNormalized());
+				LastOffset = (Before.Inverse() * Leg.GetRotation()).GetNormalized();
 				Rig->SetGlobalTransform(Thigh, Leg, true);
 			};
-			ClearKnee(Bone(TEXT("thigh_l")), Bone(TEXT("calf_l")));
-			ClearKnee(Bone(TEXT("thigh_r")), Bone(TEXT("calf_r")));
+			ClearKnee(Bone(TEXT("thigh_l")), Bone(TEXT("calf_l")), LeftKneeClearance, HangDrive.Wall.RecoveryLegHold.X);
+			ClearKnee(Bone(TEXT("thigh_r")), Bone(TEXT("calf_r")), RightKneeClearance, HangDrive.Wall.RecoveryLegHold.Y);
 		}
 	}
 	FQuat LookFrame = Tilt * From;

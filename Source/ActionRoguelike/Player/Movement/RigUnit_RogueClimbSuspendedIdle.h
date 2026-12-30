@@ -62,6 +62,13 @@ struct FRigUnit_RogueClimbSuspendedIdle : public FRigUnit_HighlevelBaseMutable
 	UPROPERTY()
 	FRogueHangPhysicsState Swing;
 
+	// Local-space offsets from the last live knee clearance solve.
+	UPROPERTY()
+	FQuat LeftKneeClearance = FQuat::Identity;
+
+	UPROPERTY()
+	FQuat RightKneeClearance = FQuat::Identity;
+
 	UPROPERTY()
 	float LookYaw = 0.f;
 

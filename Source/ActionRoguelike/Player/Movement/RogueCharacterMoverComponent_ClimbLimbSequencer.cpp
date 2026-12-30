@@ -724,33 +724,45 @@ void URogueCharacterMoverComponent::BeginRegripSwing(FClimbLimbPin& Pin) const
 	Pin.RegripSwingDuration = 0.0f;
 }
 
-FVector URogueCharacterMoverComponent::EvaluateRegripSwing(FClimbLimbPin& Pin, const FVector& To, FVector& OutNormal) const
+void URogueCharacterMoverComponent::SizeRegripSwing(FClimbLimbPin& Pin, const FVector& To) const
 {
 	const auto& RegripSettings = Profile().Regrip;
 	const FVector From = Pin.RegripSwingFrom;
+	const float Distance = FVector::Dist(From, To);
+	const float Rate = ClimbTurnInPlace.bActive ? Profile().TurnInPlace.ClimbTurnInPlacePlayRate : 1.0f;
+	Pin.RegripSwingDuration = FMath::Max(RegripSettings.RegripSwingMinDuration, Distance / RegripSettings.RegripSwingSpeed) / Rate;
+	Pin.RegripSwingLift = FMath::Min(Distance * RegripSettings.RegripSwingLiftRatio, RegripSettings.RegripSwingMaxLift);
+	const USceneComponent* Updated = GetUpdatedComponent();
+	const FVector Away = Updated ? 0.5f * (From + To) - Updated->GetComponentLocation() : FVector::ZeroVector;
+	Pin.RegripSwingPeelDir = FVector::VectorPlaneProject(Away, Pin.Normal).GetSafeNormal();
+}
 
-	// First tick of the swing (the resolver re-locked the target this tick, so the end is known): size it from the distance -
-	// a short re-grip is a quick little hop, a long one a slower, higher arc.
-	if (Pin.RegripSwingDuration <= 0.0f)
-	{
-		const float Distance = FVector::Dist(From, To);
-		const float Rate = ClimbTurnInPlace.bActive ? Profile().TurnInPlace.ClimbTurnInPlacePlayRate : 1.0f;
-		Pin.RegripSwingDuration = FMath::Max(RegripSettings.RegripSwingMinDuration, Distance / RegripSettings.RegripSwingSpeed) / Rate;
-		Pin.RegripSwingLift = FMath::Min(Distance * RegripSettings.RegripSwingLiftRatio, RegripSettings.RegripSwingMaxLift);
-
-		// Peel direction: from the body out to the swing, flattened onto the wall - fixed for the swing (the body holds still
-		// at idle), so a limb peels the same way whichever way it travels.
-		const USceneComponent* Updated = GetUpdatedComponent();
-		const FVector Away = Updated ? 0.5f * (From + To) - Updated->GetComponentLocation() : FVector::ZeroVector;
-		Pin.RegripSwingPeelDir = FVector::VectorPlaneProject(Away, Pin.Normal).GetSafeNormal();
-	}
-
-	// Progress: time through the swing, shaped by the authored profile (or a smoothstep ease-in/out).
-	const float Time01 = FMath::Clamp(static_cast<float>((LastPreSimTimeMs - Pin.RegripSwingStartMs) * 0.001 / Pin.RegripSwingDuration), 0.0f, 1.0f);
-	const float U = RegripSettings.RegripSwingProfile
+float URogueCharacterMoverComponent::RegripSwingProgress(float Time01) const
+{
+	const auto& RegripSettings = Profile().Regrip;
+	return RegripSettings.RegripSwingProfile
 		? FMath::Clamp(RegripSettings.RegripSwingProfile->GetFloatValue(Time01), 0.0f, 1.0f)
 		: FMath::SmoothStep(0.0f, 1.0f, Time01);
+}
 
+FVector URogueCharacterMoverComponent::EvaluateRegripSwing(FClimbLimbPin& Pin, const FVector& To, FVector& OutNormal) const
+{
+	if (Pin.RegripSwingDuration <= 0.f)
+	{
+		SizeRegripSwing(Pin, To);
+	}
+	const float Time01 = FMath::Clamp(static_cast<float>((LastPreSimTimeMs - Pin.RegripSwingStartMs) * 0.001 / Pin.RegripSwingDuration), 0.f, 1.f);
+	if (Time01 >= 1.f)
+	{
+		Pin.bRegripSwing = false;
+	}
+	return SampleRegripSwing(Pin, To, OutNormal, RegripSwingProgress(Time01));
+}
+
+FVector URogueCharacterMoverComponent::SampleRegripSwing(const FClimbLimbPin& Pin, const FVector& To, FVector& OutNormal, float U) const
+{
+	const auto& RegripSettings = Profile().Regrip;
+	const FVector From = Pin.RegripSwingFrom;
 	// Cubic Bezier with both handles straight out along the surface normals: the limb peels straight OFF the start grip,
 	// travels across, and comes straight DOWN onto the target. A cubic's midpoint only reaches 3/4 of its handle height, so
 	// the handles are scaled to make RegripSwingLift the arc's PEAK. P3 is the live target, so the arc tracks it if it moves.
@@ -787,11 +799,6 @@ FVector URogueCharacterMoverComponent::EvaluateRegripSwing(FClimbLimbPin& Pin, c
 	}
 #endif
 
-	// Landed: the sequencer's arrival for this limb (the spring, parked on the arc, takes over at rest).
-	if (Time01 >= 1.0f)
-	{
-		Pin.bRegripSwing = false;
-	}
 	return Point;
 }
 
@@ -801,6 +808,11 @@ FVector URogueCharacterMoverComponent::EvaluateRegripSwing(FClimbLimbPin& Pin, c
 
 bool URogueCharacterMoverComponent::IsLimbUnloaded(int32 Limb) const
 {
+	if (ForcedHang.Retreat.bActive)
+	{
+		// Both feet start free. A hand unloads on the lead-in and supports again on landing.
+		return Limb < RogueClimbLimb::LeftHand ? ForcedHang.Retreat.Progress[Limb] < 1.f : ForcedHang.Retreat.IsMoving(Limb);
+	}
 	// Unloaded = in the current step (once it has started, not during the gap before it), from the step's start until the
 	// limb lands: not yet released (the lead-in, when only the body moves), or released and still swinging.
 	if (!RetreatPlan.IsValidIndex(RetreatStepIndex) || LastPreSimTimeMs < RetreatStepStartMs)
@@ -873,6 +885,10 @@ void URogueCharacterMoverComponent::RefreshClimbWeightShift(const USkeletalMeshC
 			// grip, so it counts from where it left (only the along-wall part matters, so the swing's standoff is harmless). A
 			// hanging foot counts from its last hold, or - never held - from where the foot is.
 			FVector Grip = (bUnloaded && Pin.bRegripSwing) ? Pin.RegripSwingFrom : Pin.Location;
+			if (ForcedHang.Retreat.bActive && Limb >= RogueClimbLimb::LeftHand && ForcedHang.Retreat.Progress[Limb] < 1.f)
+			{
+				Grip = Pin.RegripSwingFrom;
+			}
 			if (bHangingFoot && !Pin.bHasLastPin && Mesh)
 			{
 				Grip = Mesh->GetSocketLocation(Limb == RogueClimbLimb::LeftFoot ? LimbSetupSettings.LeftFootSocketName : LimbSetupSettings.RightFootSocketName);

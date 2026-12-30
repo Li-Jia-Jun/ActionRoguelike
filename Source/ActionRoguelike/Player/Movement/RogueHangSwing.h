@@ -80,6 +80,17 @@ struct FRogueHangWallDrive
 	UPROPERTY()
 	float GripPalmInwardDegrees = 0.f;
 
+	// Rig-space wrist pose held until that hand leaves the compact grip.
+	UPROPERTY()
+	FVector2D RecoveryHold = FVector2D::ZeroVector;
+	// Negative uses live knee clearance. Otherwise fade the last hanging correction per leg.
+	UPROPERTY()
+	FVector2D RecoveryLegHold = FVector2D(-1., -1.);
+	UPROPERTY()
+	FQuat LeftRecoveryWrist = FQuat::Identity;
+	UPROPERTY()
+	FQuat RightRecoveryWrist = FQuat::Identity;
+
 	// Project without renormalizing. The hands meet continuously when the shoulder line is end-on.
 	FVector GripHalfOffset(const FVector& ShoulderRight) const
 	{
