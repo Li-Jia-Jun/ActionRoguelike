@@ -112,10 +112,17 @@ struct ACTIONROGUELIKE_API FClimbForcedHangSettings
 		return FMath::Lerp(Previous, Raw, Alpha);
 	}
 
-	// Palm center separation during a forced wall or ceiling swing. Zero shares the pivot.
-	// The original holds remain available for recovery and ordinary ceiling travel.
+	// Maximum separation along the swinging shoulders. The pair narrows when the shoulders turn into the surface.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm", ClampMin = "0", UIMax = "48"))
-	float GripSpacing = 10.f;
+	float GripSpacing = 8.f;
+
+	// Palm direction relative to the swinging chest. At 0 both face forward, at 90 they face each other.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (Units = "Degrees", ClampMin = "0", ClampMax = "90"))
+	float GripPalmInwardDegrees = 65.f;
+
+	// How far the outside of the posed hand sinks into the grip plane, replacing the usual pin offset.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm", ClampMin = "0", ClampMax = "10"))
+	float GripPenetrationDepth = 2.f;
 
 	// Distance along the surface from the grip midpoint to each edge of the square used for body contacts.
 	// The grid has 13 samples per axis. Increasing the extent also increases the space between samples.

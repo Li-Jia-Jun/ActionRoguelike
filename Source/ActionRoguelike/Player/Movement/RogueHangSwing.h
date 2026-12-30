@@ -64,16 +64,27 @@ struct FRogueHangWallDrive
 
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	bool bForced = false;
-	// A ceiling catch retains the roof facing and hand orientation. Only support changes.
+	// A ceiling catch retains the roof facing while blending to rod support.
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	bool bCeilingCatch = false;
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	float RodWeight = 0.f;
 
-	// From the support midpoint to the right grip at full rod weight, in world space.
-	// Both real anchors keep riding the surface independently during the catch.
+	// World-space grip plane. The original anchors carry the pivot even while the visible hands slide.
 	UPROPERTY()
-	FVector RodHalfGrip = FVector::ZeroVector;
+	FVector GripNormal = FVector::ZeroVector;
+	UPROPERTY()
+	double GripHalfSpacing = 0.;
+	UPROPERTY()
+	double GripBlend = 0.;
+	UPROPERTY()
+	float GripPalmInwardDegrees = 0.f;
+
+	// Project without renormalizing. The hands meet continuously when the shoulder line is end-on.
+	FVector GripHalfOffset(const FVector& ShoulderRight) const
+	{
+		return FVector::VectorPlaneProject(ShoulderRight, GripNormal) * GripHalfSpacing;
+	}
 
 	double SupportWeight() const { return bForced ? 1.0 : RodWeight; }
 
@@ -102,12 +113,6 @@ struct FRogueHangWallDrive
 	FRogueHangContact AbdomenContact;
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	FRogueHangContact HipContact;
-
-	// Visual wrist pivots in rig space. The world-space arm springs still use the unturned grips.
-	UPROPERTY(BlueprintReadOnly, Category="Climbing")
-	FVector LeftPalmNormal = FVector::ZeroVector;
-	UPROPERTY(BlueprintReadOnly, Category="Climbing")
-	FVector RightPalmNormal = FVector::ZeroVector;
 };
 
 /** Mover's commands for one animation update. Supports() selects the load-bearing arms.

@@ -385,7 +385,7 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 		// from an interrupted arc must not launch the body or run the landing lift.
 		PreviousLeft = Current[0] - Wall.LeftTravel;
 		PreviousRight = Current[1] - Wall.RightTravel;
-		PreviousDrive.Wall.RodHalfGrip = Wall.RodHalfGrip;
+		PreviousDrive.Wall.GripNormal = Wall.GripNormal;
 		PreviousDrive.Phase = ERogueHangPhase::Idle;
 		PreviousDrive.bForwardTransfer = false;
 		FRodSupport::BeginCatch(*this, Frame);
@@ -467,7 +467,6 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 	// Split the full interval evenly so the last substep lands on the current wrists.
 	Steps = FMath::CeilToInt32(DeltaTime / MaxStep);
 	Step = DeltaTime / Steps;
-	const FVector HalfSpeed = (Wall.RodHalfGrip - PreviousDrive.Wall.RodHalfGrip) / DeltaTime;
 	for (int32 Index = 1; Index <= Steps; ++Index)
 	{
 		const double T = static_cast<double>(Index) / Steps;
@@ -496,8 +495,8 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 			Sample.ArmDampingScale = FMath::Lerp(PreviousDrive.ArmDampingScale, Drive.ArmDampingScale, T);
 			Sample.ArmContraction = FMath::Lerp(PreviousDrive.ArmContraction, Drive.ArmContraction, T);
 		}
-		Sample.Wall.RodHalfGrip = FMath::Lerp(PreviousDrive.Wall.RodHalfGrip, Wall.RodHalfGrip, T);
-		const FSupportStep SupportStep{ Frame, Sample, Wrist, Speed, Step, HalfSpeed };
+		Sample.Wall.GripNormal = FMath::Lerp(PreviousDrive.Wall.GripNormal, Wall.GripNormal, T).GetSafeNormal(UE_SMALL_NUMBER, Wall.GripNormal);
+		const FSupportStep SupportStep{ Frame, Sample, Wrist, Speed, Step };
 		const FSurfaceStep Surface(*this, SupportStep, T, DeltaTime);
 		if (Wall.bForced || Wall.bCeilingCatch)
 		{

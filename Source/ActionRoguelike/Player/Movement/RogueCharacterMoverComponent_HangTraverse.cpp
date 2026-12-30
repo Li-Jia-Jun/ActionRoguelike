@@ -588,11 +588,6 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	Drive.GripToWorld = MeshTransform;
 	Drive.DampingDebugId = Drive.bEnabled && RogueClimbDebug::IsOn(RogueHang::DebugDamping) ? GetUniqueID() : 0;
 	Drive.Wall = Drive.bEnabled ? ForcedHang.Wall : FRogueHangWallDrive();
-	if (Drive.Wall.bForced)
-	{
-		Drive.Wall.LeftPalmNormal = LeftHandPin.LocalNormal;
-		Drive.Wall.RightPalmNormal = RightHandPin.LocalNormal;
-	}
 	Drive.Phase = HangStep.Phase;
 	Drive.Progress = HangStep.Progress;
 	Drive.bRightLeads = HangStep.bRightLeads && HangStep.Phase != EHangPhase::TurnFollow;

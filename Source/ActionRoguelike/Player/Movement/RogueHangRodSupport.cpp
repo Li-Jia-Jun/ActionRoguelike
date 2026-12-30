@@ -13,7 +13,8 @@ namespace RogueHangSwing
 		const auto& L = Frame.Arms[0];
 		const auto& R = Frame.Arms[1];
 		const FVector Rest = Frame.RestChest + ShoulderMidpoint(Frame) - (L.RestWrist + R.RestWrist) * 0.5;
-		const FVector Half = (R.ShoulderOffset - L.ShoulderOffset) * 0.5 - Frame.Drive.Wall.RodHalfGrip;
+		const FVector Bar = (R.ShoulderOffset - L.ShoulderOffset) * 0.5;
+		const FVector Half = Bar - Frame.Drive.Wall.GripHalfOffset(Bar.GetSafeNormal());
 		const FRodReach Reach = { { Rest - Half, Rest + Half }, { L.Span, R.Span } };
 		return Rest + Reach.Correction();
 	}
@@ -100,10 +101,12 @@ namespace RogueHangSwing
 		const FVector ToPivot = (Sample.Wrist[0] + Sample.Wrist[1]) * 0.5 - S.Chest;
 		const FQuat Rotation = ShoulderRotation(S, Sample.Frame, ToPivot, Weight);
 		const FVector Spin = ShoulderSpin(S, ToPivot, Sample);
-		// Keep sampling the original holds for carry. Interpolate only their offsets
-		// from the pivot and exclude changes in blend weight from the grip velocities.
-		const FVector Half = FMath::Lerp((Sample.Wrist[1] - Sample.Wrist[0]) * 0.5, Wall.RodHalfGrip, Weight);
-		const FVector HalfSpeed = FMath::Lerp((Sample.Speed[1] - Sample.Speed[0]) * 0.5, Sample.RodHalfSpeed, Weight);
+		// Under rod support the compact pair follows the shoulders. Only their rotation
+		// contributes relative speed. Closing the hands and posing the wrists add no impulse.
+		const FVector Bar = Sample.Frame.Arms[1].ShoulderOffset - Sample.Frame.Arms[0].ShoulderOffset;
+		const FVector Right = Rotation.RotateVector(Bar.GetSafeNormal());
+		const FVector Half = FMath::Lerp((Sample.Wrist[1] - Sample.Wrist[0]) * 0.5, Wall.GripHalfOffset(Right), Weight);
+		const FVector HalfSpeed = FMath::Lerp((Sample.Speed[1] - Sample.Speed[0]) * 0.5, Wall.GripHalfOffset(Spin ^ Right), Weight);
 		FVector Lever[2];
 		FRodReach Reach;
 		for (int32 Side = 0; Side < 2; ++Side)

@@ -2659,17 +2659,20 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		const bool bBlendTargets = bBraced && BracedTargetBlendStep > 0.f;
 		auto& Wall = ForcedHang.Wall;
 		const bool bCatching = HasForcedHangCatch();
-		FVector Inset = FVector::ZeroVector;
+		FVector GripCenter = FVector::ZeroVector;
+		const float CatchAlpha = FMath::SmoothStep(0.f, 1.f, ForcedHang.RestGripProgress);
+		const double Close = ForcedHang.IsWallRecovery() ? 1.0 - ForcedHang.RecoveryProgress : Wall.SupportWeight();
 		if (bCatching)
 		{
-			// Keep both surface anchors intact. A zero-width catch must still be able to
-			// recover the original pair, including the hand order after a ceiling turn.
-			const FVector Across = RightHandPin.Location - LeftHandPin.Location
-				+ (RightHandPin.Normal - LeftHandPin.Normal) * Profile().LimbIK.LimbPinSurfaceOffset;
-			const FVector Right = Across.GetSafeNormal(UE_SMALL_NUMBER, GetHangRight());
-			Wall.RodHalfGrip = Right * (0.5 * FMath::Max(0.f, Profile().ForcedHang.GripSpacing));
-			const double Close = ForcedHang.IsWallRecovery() ? 1.0 - ForcedHang.RecoveryProgress : Wall.SupportWeight();
-			Inset = (Across * 0.5 - Wall.RodHalfGrip) * Close;
+			// Blend to a common center on the raw surface. Only the rig knows this frame's
+			// shoulder order, so it adds the signed spacing after advancing the swing.
+			const auto& Grip = Profile().ForcedHang;
+			Wall.GripNormal = (LeftHandPin.Normal + RightHandPin.Normal).GetSafeNormal(UE_SMALL_NUMBER, LeftHandPin.Normal);
+			Wall.GripHalfSpacing = 0.5 * FMath::Max(0.f, Grip.GripSpacing);
+			Wall.GripPalmInwardDegrees = FMath::Clamp(Grip.GripPalmInwardDegrees, 0.f, 90.f);
+			Wall.GripBlend = CatchAlpha * Close;
+			GripCenter = (LeftHandPin.Location + RightHandPin.Location) * 0.5
+				- Wall.GripNormal * FMath::Clamp(Grip.GripPenetrationDepth, 0.f, 10.f);
 		}
 		for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
 		{
@@ -2688,10 +2691,7 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 			}
 			else if (bCatching && (Limb == RogueClimbLimb::LeftHand || Limb == RogueClimbLimb::RightHand))
 			{
-				// The swing follows the anchors. Ease the visible hands to the narrower grip.
-				const float Alpha = FMath::SmoothStep(0.f, 1.f, ForcedHang.RestGripProgress);
-				const FVector Grip = RawWorld + (Limb == RogueClimbLimb::LeftHand ? Inset : -Inset);
-				SmoothWorld = FMath::Lerp(Pin->RegripSwingFrom, Grip, Alpha);
+				SmoothWorld = FMath::Lerp(Pin->RegripSwingFrom, FMath::Lerp(RawWorld, GripCenter, Close), CatchAlpha);
 			}
 			else if (Pin->bRegripSwing && (Profile().Regrip.bRegripArc || HangStep.Phase != EHangPhase::Idle) && Pin->Weight > KINDA_SMALL_NUMBER)
 			{

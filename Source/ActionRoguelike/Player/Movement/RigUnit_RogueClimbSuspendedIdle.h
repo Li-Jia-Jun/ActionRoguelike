@@ -5,7 +5,7 @@
 #include "RigUnit_RogueClimbSuspendedIdle.generated.h"
 
 /** Manny's suspended pose, at rest and during a hand exchange. Runs after chest and pelvis offsets, before the limb warps and final hand IK.
- *  Inputs are in rig global space. The navigation root and both palm targets stay put. */
+ *  Palm targets are in rig global space. A forced catch resolves the final pair after the shoulders swing. */
 USTRUCT(meta = (DisplayName = "Climb Suspended Idle", Category = "Hierarchy", Keywords = "Climb,Hang,Ceiling", NodeColor = "0 1 1"))
 struct FRigUnit_RogueClimbSuspendedIdle : public FRigUnit_HighlevelBaseMutable
 {
@@ -51,6 +51,13 @@ struct FRigUnit_RogueClimbSuspendedIdle : public FRigUnit_HighlevelBaseMutable
 
 	UPROPERTY(meta = (Input, ClampMin = "90", ClampMax = "179", Units = "Degrees"))
 	float ElbowAngle = 164.0f;
+
+	// Feed the downstream arm effectors even on frames without suspension.
+	UPROPERTY(meta = (Output))
+	FVector LeftGripTarget = FVector::ZeroVector;
+
+	UPROPERTY(meta = (Output))
+	FVector RightGripTarget = FVector::ZeroVector;
 
 	UPROPERTY()
 	FRogueHangPhysicsState Swing;

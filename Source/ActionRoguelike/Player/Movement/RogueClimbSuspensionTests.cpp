@@ -151,7 +151,7 @@ bool FRogueHangSwingTest::RunTest(const FString& Parameters)
 	Wall.bForced = true;
 	// Match the rest pose's wrist separation to avoid an unrelated vertical
 	// correction from closing the hands during this velocity check.
-	Wall.RodHalfGrip = (Frame.Arms[1].Wrist - Frame.Arms[0].Wrist) * 0.5;
+	Wall.GripHalfSpacing = FVector::Dist(Frame.Arms[1].Wrist, Frame.Arms[0].Wrist) * 0.5;
 	const FVector RideSpeed(0, 2400, 0);
 	Wall.TravelSeconds = 1.f / 60.f;
 	Wall.LeftTravel = Wall.RightTravel = RideSpeed * Wall.TravelSeconds;
@@ -632,6 +632,31 @@ bool FRogueClimbSuspendedIdleTest::RunTest(const FString& Parameters)
 	L->HangAlpha = R->HangAlpha = 1.f;
 	const FVector WallHip = EvaluateSwing();
 	TestTrue(TEXT("A vertical shoulder line still evaluates the suspended pose"), ((Pivot - WallHip) | Across) > 90.);
+
+	// The pendulum has carried the holds past a half turn. The secured pair is
+	// reversed in body space, while the rig receives one common contact center.
+	const FVector WallRight = (Across ^ WallFacing).GetSafeNormal();
+	Drive.bHasGripFrame = true;
+	Drive.GripToWorld = FTransform::Identity;
+	Drive.Wall.GripBlend = 1.;
+	Drive.Wall.GripHalfSpacing = 4.;
+	Drive.Wall.GripPalmInwardDegrees = 65.f;
+	L->LocalLocation = R->LocalLocation = Pivot;
+	L->LocalHangOffset = WallRight * 12.;
+	R->LocalHangOffset = -L->LocalHangOffset;
+	for (const FVector& Normal : { -WallFacing, WallFacing })
+	{
+		Drive.Wall.GripNormal = Normal;
+		EvaluateSwing();
+		const FVector ShoulderRight = (Location(TEXT("upperarm_r")) - Location(TEXT("upperarm_l"))).GetSafeNormal();
+		const FVector Left = Location(TEXT("LeftPalm_CR"), ERigElementType::Null);
+		const FVector Right = Location(TEXT("RightPalm_CR"), ERigElementType::Null);
+		const FVector Split = FVector::VectorPlaneProject(Right - Left, Normal);
+		TestTrue(TEXT("Palm targets follow the shoulders with either face against the wall"), (Split | ShoulderRight) > 7.);
+		TestTrue(TEXT("Turning the palms keeps the wrists in order"),
+			((Location(TEXT("hand_r")) - Location(TEXT("hand_l"))) | ShoulderRight) > 0.);
+		TestTrue(TEXT("End-on shoulders bring the pair together"), Drive.Wall.GripHalfOffset(Normal).IsNearlyZero());
+	}
 	return true;
 }
 

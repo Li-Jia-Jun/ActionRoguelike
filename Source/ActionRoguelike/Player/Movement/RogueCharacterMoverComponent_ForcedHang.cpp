@@ -606,8 +606,11 @@ void URogueCharacterMoverComponent::InterruptForcedHangRecovery()
 		ForcedHang.Phase = EForcedHangPhase::Swinging;
 		ForcedHang.Destination = EHangReturn::None;
 		ForcedHang.SettledTime = 0.0;
-		LeftHandPin.RegripSwingFrom = LeftHandPin.DisplayedWorld;
-		RightHandPin.RegripSwingFrom = RightHandPin.DisplayedWorld;
+		// The suspended rig adds the moving split after Mover publishes the center.
+		// Restart from the last evaluated palms so a second jolt never stacks them.
+		const USkeletalMeshComponent* Mesh = CacheOwnerCharacter->GetMesh();
+		LeftHandPin.RegripSwingFrom = Mesh->GetSocketLocation(GetLimbReachTipName(RogueClimbLimb::LeftHand));
+		RightHandPin.RegripSwingFrom = Mesh->GetSocketLocation(GetLimbReachTipName(RogueClimbLimb::RightHand));
 		ForcedHang.RestGripProgress = 0.f;
 	}
 }

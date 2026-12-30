@@ -18,7 +18,6 @@ namespace RogueHangSwing
 		const FVector* Wrist;
 		const FVector* Speed;
 		double Dt;
-		FVector RodHalfSpeed; // Rotation of the compact grip pair, excluding the hand closing animation.
 
 		FVector StartWrist(int32 Side) const { return Wrist[Side] - Speed[Side] * Dt; }
 		FVector SupportVelocity() const { return Drive.AtSupport(Speed); }

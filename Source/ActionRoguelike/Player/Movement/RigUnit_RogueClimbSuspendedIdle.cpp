@@ -7,9 +7,54 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(RigUnit_RogueClimbSuspendedIdle)
 
+namespace
+{
+	// The palm null is inside the hand. Seat the nearest edge of the rotated hand
+	// on the requested contact plane even when the climber faces away from it.
+	FVector PoseGrip(const URigHierarchy& Rig, int32 Wrist, int32 Side, const FVector& Up, const FVector& Facing,
+		const FVector& Normal, double Blend, const FVector& PalmOffset, FQuat& WristRotation)
+	{
+		auto Bone = [&Rig](FName Name) { return Rig.GetIndex(FRigElementKey(Name, ERigElementType::Bone)); };
+		const int32 Middle = Bone(Side == 0 ? TEXT("middle_01_l") : TEXT("middle_01_r"));
+		const int32 Index = Bone(Side == 0 ? TEXT("index_01_l") : TEXT("index_01_r"));
+		const int32 Pinky = Bone(Side == 0 ? TEXT("pinky_01_l") : TEXT("pinky_01_r"));
+		if (Middle == INDEX_NONE || Index == INDEX_NONE || Pinky == INDEX_NONE)
+		{
+			return FVector::ZeroVector;
+		}
+
+		// Recover the mirrored hand axes from the reference skeleton. Finger animation
+		// and the incoming wrist twist must not feed back into the target orientation.
+		const FTransform Ref = Rig.GetInitialGlobalTransform(Wrist);
+		auto FromWrist = [&](int32 Knuckle) { return Rig.GetInitialGlobalTransform(Knuckle).GetLocation() - Ref.GetLocation(); };
+		const FVector Fingers = FromWrist(Middle);
+		const FVector First = FromWrist(Index);
+		const FVector Last = FromWrist(Pinky);
+		const FVector Palm = (Fingers ^ (First - Last)) * (Side == 0 ? -1. : 1.);
+		if (Palm.IsNearlyZero())
+		{
+			return FVector::ZeroVector;
+		}
+		const FQuat Basis = FRotationMatrix::MakeFromZX(Fingers, Palm).ToQuat();
+		const FQuat Turn = FRotationMatrix::MakeFromZX(Up, Facing).ToQuat() * Basis.Inverse();
+		const FQuat Goal = Turn * Ref.GetRotation();
+
+		// Approximate Manny's hand with a 3 cm wrist and 2 cm knuckles. Measure at
+		// full grip, then fade the offset once with the same weight as the spacing.
+		const FVector IntoHand = Turn.UnrotateVector(Normal);
+		const double Nearest = FMath::Min3(First | IntoHand, Fingers | IntoHand, Last | IntoHand);
+		const double WristClearance = FMath::Max(3., 2. - Nearest);
+		const FVector PosedOffset = Goal.RotateVector(WristRotation.UnrotateVector(PalmOffset));
+		WristRotation = FQuat::Slerp(WristRotation, Goal, Blend).GetNormalized();
+		return Normal * ((WristClearance + (PosedOffset | Normal)) * Blend);
+	}
+}
+
 FRigUnit_RogueClimbSuspendedIdle_Execute()
 {
 	DECLARE_SCOPE_HIERARCHICAL_COUNTER_RIGUNIT()
+	LeftGripTarget = LeftPalm;
+	RightGripTarget = RightPalm;
 	URigHierarchy* Rig = ExecuteContext.Hierarchy;
 	const double Alpha = FMath::Clamp<double>(Weight, 0.0, 1.0);
 	const FVector Up = GravityUp.GetSafeNormal();
@@ -288,10 +333,9 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 
 		// Aim at the visible wrist midpoint. Rotating a palm around a fixed contact
 		// can move its wrist several centimeters, especially in a sideways swing.
-		auto AlignShoulders = [&]()
+		auto AlignShoulders = [&](const FVector& WristMid)
 		{
-			const FVector WristMid = ShoulderMidpoint + (ShoulderToWristGoal[0] + ShoulderToWristGoal[1]) * 0.5;
-			const FVector ToPivot = World.TransformPosition(WristMid) - PoseChest;
+			const FVector ToPivot = WristMid - PoseChest;
 			const FQuat WorldTilt = RogueHangSwing::FRodSupport::ShoulderRotation(Swing, Frame, ToPivot, RodWeight);
 			ChestTilt = FQuat::Slerp(FQuat::Identity, World.GetRotation().Inverse() * WorldTilt * World.GetRotation(), Carry);
 			if (RodWeight > 0.0)
@@ -299,30 +343,39 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 				SwingUp = ShoulderMidpoint + RotationDelta(ShoulderMidpoint) - Pivot;
 			}
 		};
-		AlignShoulders();
-		if (bWallHang)
+		auto VisibleMid = [&]()
 		{
-			const FVector Normals[] = { HangDrive.Wall.LeftPalmNormal, HangDrive.Wall.RightPalmNormal };
+			return World.TransformPosition(ShoulderMidpoint + (ShoulderToWristGoal[0] + ShoulderToWristGoal[1]) * 0.5);
+		};
+		const auto& Wall = HangDrive.Wall;
+		if ((bWallHang || Wall.bCeilingCatch) && Wall.GripBlend > 0.)
+		{
+			// Keep left and right in the transported shoulder frame, even with the
+			// climber's back to the wall. Only the contact positions need the plane.
+			AlignShoulders((Frame.Arms[0].Wrist + Frame.Arms[1].Wrist) * 0.5);
+			const FVector GripRight = ChestTilt.RotateVector(ShoulderRight);
+			const FVector GripUp = ChestTilt.RotateVector(ShoulderUp);
+			const FVector GripForward = GripRight ^ GripUp;
+			const FVector Normal = World.InverseTransformVectorNoScale(Wall.GripNormal);
+			const FVector Half = World.InverseTransformVector(Wall.GripHalfOffset(World.TransformVectorNoScale(GripRight))) * Wall.GripBlend;
+			double SinIn, CosIn;
+			FMath::SinCos(&SinIn, &CosIn, FMath::DegreesToRadians(double(Wall.GripPalmInwardDegrees)));
 			for (int32 Side = 0; Side < 2; ++Side)
 			{
-				const FVector Normal = Normals[Side].GetSafeNormal();
-				const int32 Knuckle = Bone(Side == 0 ? TEXT("middle_01_l") : TEXT("middle_01_r"));
-				const FVector Hand = Knuckle != INDEX_NONE ? Location(Knuckle) - Location(Arms[Side].Wrist) : PalmOffset[Side];
-				const FVector FromHand = FVector::VectorPlaneProject(Hand, Normal);
-				const FVector ToBodyUp = FVector::VectorPlaneProject(SwingUp, Normal);
-				if (Normal.IsZero() || FromHand.IsNearlyZero() || ToBodyUp.IsNearlyZero())
-				{
-					continue;
-				}
-
-				// Pivot around the contact after simulation. The reach check and hand IK must
-				// agree on the new wrist position while the palm stays planted.
-				const double Angle = FMath::Atan2(Normal | (FromHand ^ ToBodyUp), FromHand | ToBodyUp);
-				const FQuat Turn(Normal, Alpha * Angle);
-				WristRotation[Side] = (Turn * WristRotation[Side]).GetNormalized();
-				ShoulderToWristGoal[Side] += PalmOffset[Side] - Turn.RotateVector(PalmOffset[Side]);
+				const double Sign = Side == 0 ? -1. : 1.;
+				const FVector Facing = GripForward * CosIn - GripRight * (Sign * SinIn);
+				const FQuat Before = WristRotation[Side];
+				const FVector Offset = Sign * Half + PoseGrip(*Rig, Arms[Side].Wrist, Side, GripUp, Facing,
+					Normal, Wall.GripBlend, PalmOffset[Side], WristRotation[Side]);
+				FVector& Target = Side == 0 ? LeftGripTarget : RightGripTarget;
+				Target += Offset;
+				const FVector Posed = WristRotation[Side].RotateVector(Before.UnrotateVector(PalmOffset[Side]));
+				ShoulderToWristGoal[Side] += Offset + PalmOffset[Side] - Posed;
 			}
-			AlignShoulders();
+		}
+		AlignShoulders(VisibleMid());
+		if (bWallHang)
+		{
 			const FVector HeadUp = World.TransformVectorNoScale(SwingUp.GetSafeNormal());
 			WallHeadTilt = World.GetRotation().Inverse() * Swing.WallTilt(Frame, HeadUp) * World.GetRotation();
 		}
