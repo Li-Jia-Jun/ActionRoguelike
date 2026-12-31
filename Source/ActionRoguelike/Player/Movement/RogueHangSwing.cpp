@@ -442,6 +442,38 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 	}
 	const FVector Old[] = { PreviousLeft, PreviousRight };
 
+	// The floor now carries the climber. Continuing to integrate gravity here
+	// can roll a settled ceiling catch over the wrists during a long wait.
+	// Keep the rod relative to the moving grip pair, retaining ride velocity
+	// for a second jolt. The normal swing resumes as soon as support is lost.
+	if (Wall.bGroundHold && bActive && DeltaTime > UE_SMALL_NUMBER)
+	{
+		// Use the actual surface motion. Both the mesh and the calculated
+		// wrists change frame when the get-up clip takes over.
+		const FVector LastPivot = (Old[0] + Old[1]) * 0.5;
+		const FVector Pivot = LastPivot + (Wall.LeftTravel + Wall.RightTravel) * 0.5;
+		const FQuat Turn = Wall.GroundTurn;
+		auto Carry = [&](FVector& Point, FVector& Velocity)
+		{
+			const FVector Next = Pivot + Turn.RotateVector(Point - LastPivot);
+			Velocity = (Next - Point) / DeltaTime;
+			Point = Next;
+		};
+		Carry(Chest, ChestVelocity);
+		Carry(Hip, HipVelocity);
+		RodTilt = (Turn * RodTilt).GetNormalized();
+		const FVector LegUp = Turn.RotateVector(FQuat::MakeFromRotationVector(LegLean).RotateVector(Frame.Up));
+		LegLean = FQuat::FindBetweenNormals(Frame.Up, LegUp).ToRotationVector();
+		Spin = LegRate = FVector::ZeroVector;
+		TwistRate = PelvisRate = 0.;
+		PreviousLeft = Current[0];
+		PreviousRight = Current[1];
+		PreviousDrive = Drive;
+		PreviousForward = Frame.Forward;
+		Trace(TEXT("ground"));
+		return;
+	}
+
 	// Fast rotation can carry a grip farther than the teleport threshold in
 	// a single frame. Trust large steps only when both the anchor motion and
 	// the preceding ride velocity explain them. Actual jumps still reseed.

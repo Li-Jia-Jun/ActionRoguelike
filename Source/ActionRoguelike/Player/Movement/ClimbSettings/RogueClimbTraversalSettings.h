@@ -333,6 +333,11 @@ struct ACTIONROGUELIKE_API FClimbGetUpSettings
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Get Up")
 	TObjectPtr<UAnimMontage> GetUpMontage = nullptr;
 
+	// Optional DefaultSlot alternative when a swing settles on the back. Keep both
+	// grips until a fresh press starts this montage. Unset keeps the prone recovery.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Get Up")
+	TObjectPtr<UAnimMontage> FaceUpGetUpMontage = nullptr;
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Get Up")
 	float GetUpMontagePlayRate = 1.0f;
 

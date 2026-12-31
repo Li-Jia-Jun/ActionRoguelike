@@ -69,6 +69,10 @@ struct FRigUnit_RogueClimbSuspendedIdle : public FRigUnit_HighlevelBaseMutable
 	UPROPERTY()
 	FQuat RightKneeClearance = FQuat::Identity;
 
+	// Settled leg rotations relative to their parents, carried through the slot handoff.
+	UPROPERTY()
+	TArray<FQuat> GroundLegPose;
+
 	UPROPERTY()
 	float LookYaw = 0.f;
 

@@ -234,7 +234,9 @@ void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdCont
 	}
 	// Decide once with this tick's ceiling eligibility. A catch owns both hands
 	// before a new step can consume input or the feet can begin to plant.
-	RefreshForcedHang(bCanSuspend && SmoothRequest == EHangTransfer::SmoothExit);
+	const auto* Inputs = InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
+	const bool bGetUpPressed = Inputs && (Inputs->bIsJumpJustPressed || !Inputs->GetMoveInput().IsNearlyZero());
+	RefreshForcedHang(bCanSuspend && SmoothRequest == EHangTransfer::SmoothExit, bGetUpPressed);
 	if (HasForcedHangCatch() || !IsClimbing() || !bCanClimb)
 	{
 		HangTransfer = {};
@@ -506,6 +508,10 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	Drive.GripToWorld = MeshTransform;
 	Drive.DampingDebugId = Drive.bEnabled && RogueClimbDebug::IsOn(RogueHang::DebugDamping) ? GetUniqueID() : 0;
 	Drive.Wall = Drive.bEnabled ? ForcedHang.Wall : FRogueHangWallDrive();
+	Drive.Wall.bGroundSupport = Drive.Wall.IsCatch() && Drive.Wall.HipContact.bConstrain
+		&& (Drive.Wall.HipContact.Normal | Up) >= GetMantleWalkableDot();
+	Drive.Wall.bGroundHold = ForcedHang.Phase == EForcedHangPhase::GroundHold || IsReleasingGroundGrip();
+	Drive.Wall.GroundTurn = ClimbCarryRotation;
 	if (HangStep.Turn.Active())
 	{
 		Drive.Wall.Turn = HangStep.Turn;

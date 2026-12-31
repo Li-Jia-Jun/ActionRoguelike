@@ -27,7 +27,7 @@ FTransitionEvalResult URogueClimbTransition::Evaluate_Implementation(const FSimu
 	if (Mode == URogueClimbMode::ModeName || Mode == URogueHangTraverseMode::ModeName || Mode == URogueForcedHangMode::ModeName)
 	{
 		// Leave climbing on a jump-off, or when there's no longer a climbable surface (climbed over the top / off a side).
-		const bool bJumpedOff = CharacterInputs && CharacterInputs->bIsJumpJustPressed;
+		const bool bJumpedOff = CharacterInputs && CharacterInputs->bIsJumpJustPressed && !MoverComp->IsReleasingGroundGrip();
 		if (bJumpedOff || !MoverComp->CanClimbNow())
 		{
 			const UCommonLegacyMovementSettings* Settings = MoverComp->FindSharedSettings<UCommonLegacyMovementSettings>();

@@ -12,6 +12,7 @@
 namespace
 {
 	constexpr int32 OrbitCase = static_cast<int32>(ERogueSwingTestMove::Orbit) + 1;
+	constexpr int32 BackLandingCase = static_cast<int32>(ERogueSwingTestMove::BackLanding) + 1;
 
 	// Sweep the grips around the climber without turning the wall. Two laps
 	// build up twist as the rod swings in different planes. Ease the start
@@ -57,7 +58,15 @@ namespace
 		{
 			// The front face points along local -X. Keep the rear roof clear of
 			// the deck when pitching the front upward.
-			if (Number == 8 || Number == 9)
+			if (Number == BackLandingCase)
+			{
+				// The longer radius carries the hips past the hands as the platform brakes.
+				Pivot = FVector(850., 0., HalfSize.Z);
+				Axis = FVector::RightVector;
+				Angle = UE_HALF_PI;
+				Duration = 1.9;
+			}
+			else if (Number == 8 || Number == 9)
 			{
 				Pivot = FVector(Number == 9 ? 700.0 : 0.0, 0., HalfSize.Z);
 				Axis = Number == 8 ? -FVector::RightVector : FVector::RightVector;
@@ -96,7 +105,7 @@ ARogueClimbSwingTestWall::ARogueClimbSwingTestWall()
 double ARogueClimbSwingTestWall::SpeedScale(int32 Number) const
 {
 	const float Scales[] = { SideSpeedScale, AwaySpeedScale, CruiseSpeedScale, YawSpeedScale, RollSpeedScale, UpSpeedScale, DownSpeedScale,
-		CeilingSpeedScale, GroundSpeedScale, InvertSpeedScale, OrbitSpeedScale };
+		CeilingSpeedScale, GroundSpeedScale, InvertSpeedScale, OrbitSpeedScale, BackLandingSpeedScale };
 	static_assert(UE_ARRAY_COUNT(Scales) == static_cast<int32>(ERogueSwingTestMove::Count));
 	return FMath::Max(0.01f, Scales[Number - 1]);
 }
@@ -247,7 +256,7 @@ void ARogueClimbSwingTestWall::Tick(float DeltaSeconds)
 			return;
 		}
 		const FKey Keys[] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven,
-			EKeys::Eight, EKeys::Nine, EKeys::I, EKeys::O };
+			EKeys::Eight, EKeys::Nine, EKeys::I, EKeys::O, EKeys::B };
 		static_assert(UE_ARRAY_COUNT(Keys) == static_cast<int32>(ERogueSwingTestMove::Count));
 		for (int32 Index = 0; Index < UE_ARRAY_COUNT(Keys); ++Index)
 		{

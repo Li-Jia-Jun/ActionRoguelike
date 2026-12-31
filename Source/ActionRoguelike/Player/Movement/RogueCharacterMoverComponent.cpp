@@ -1886,6 +1886,10 @@ void URogueCharacterMoverComponent::HandlePostFinalize(const FMoverSyncState& Sy
 	{
 		ClimbMeshEase = GetGetUpMeshEase();
 	}
+	else if (FaceUpMontage)
+	{
+		ClimbMeshEase = FaceUpMeshOffset;
+	}
 
 	// THE ORIENTATION SNAP: on the grab the climb mode turns the capsule onto the wall's frame in one tick (up to the lean
 	// limit on a slab or an overhang, the yaw the grab's facing tolerance allows); letting go, the air / walking mode stands
@@ -2000,7 +2004,19 @@ FVector URogueCharacterMoverComponent::ResolveClimbMoveInput(const FVector& RawI
 		}
 		HangConsumedInput = FVector::ZeroVector;
 	}
-	if (ForcedHang.bWaitForGroundRelease)
+	// A stick held through the swing cannot release the grip on landing.
+	// Pass just the new press through to the ground hold. The mode still owns motion.
+	if (HasForcedHangCatch())
+	{
+		const bool bDown = RawInput.Size() > Profile().FootIK.FootPlantIdleInputDeadzone;
+		const bool bPressed = bDown && !ForcedHang.bWaitForGroundRelease;
+		ForcedHang.bWaitForGroundRelease = bDown;
+		if (ForcedHang.Phase == EForcedHangPhase::GroundHold)
+		{
+			return bPressed ? RawInput : FVector::ZeroVector;
+		}
+	}
+	else if (ForcedHang.bWaitForGroundRelease)
 	{
 		ForcedHang.bWaitForGroundRelease = bLyingOnGround && !RawInput.IsNearlyZero();
 		if (ForcedHang.bWaitForGroundRelease)
@@ -2141,6 +2157,13 @@ void URogueCharacterMoverComponent::RefreshFootProbes()
 		}
 		bLowerBodyHanging = LeftFootProbe.bHanging && RightFootProbe.bHanging;
 		LeftFootHangUnlockSimTimeMs = RightFootHangUnlockSimTimeMs = LastPreSimTimeMs;
+		return;
+	}
+	if (IsReleasingGroundGrip())
+	{
+		// The slot crossfades from the suspended legs. A brace probe here would
+		// switch them to the climbing idle on the first frame of that blend.
+		UpdateForcedHangRecovery(bLeftWasHanging, bRightWasHanging);
 		return;
 	}
 	if (bHangControlsMove || (ForcedHang.Wall.bForced && ForcedHang.Destination == EHangReturn::None))
@@ -2433,6 +2456,13 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 				Pin->Weight = 0.0f;
 			}
 		}
+		ResetIdleRetreat();
+		LastDominantClimbClip.Reset();
+	}
+	else if (FaceUpMontage)
+	{
+		// Keep the moving hand anchors for the fading rod. The resting pose owns
+		// all four limbs, so never predict new prone holds from this montage.
 		ResetIdleRetreat();
 		LastDominantClimbClip.Reset();
 	}
@@ -2828,6 +2858,18 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 	PublishHangPose(Mesh ? Mesh->GetComponentTransform() : FTransform::Identity);
 	RefreshClimbWeightShift(Mesh);
 	RefreshLimbIKPlanes(Mesh);
+	if (FaceUpMontage)
+	{
+		for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
+		{
+			const bool bHand = Limb >= RogueClimbLimb::LeftHand;
+			AllPins[Limb]->Weight = bHand ? Suspension : 0.f;
+			AllPins[Limb]->WarpWeight = 0.f;
+		}
+		ClimbBodyShift = FVector::ZeroVector;
+		ClimbChestRotation = FRotator::ZeroRotator;
+		ClimbLimbIKPlanes.Reset();
+	}
 }
 
 void URogueCharacterMoverComponent::RefreshLimbIKPlanes(const USkeletalMeshComponent* Mesh)
@@ -3742,9 +3784,9 @@ bool URogueCharacterMoverComponent::GetClimbSeedRowHeights(double& OutHandHeight
 	}
 	const FVector Center = Updated->GetComponentLocation();
 	const FVector BodyUp = Updated->GetUpVector();
-	// The mantle can still be visually upright or outside the edge as the capsule
-	// takes the catch pose. Seed the map from the secured pose throughout that blend.
-	const FTransform MeshXform = HasForcedHangCatch() || HangTransfer.Active()
+	// The visible mesh can still be outside a mantle edge or rolled onto its
+	// back on the floor. Keep the braced probe rows in the secured capsule frame.
+	const FTransform MeshXform = HasForcedHangCatch() || HangTransfer.Active() || FaceUpMontage
 		? GetBaseVisualComponentTransform() * Updated->GetComponentTransform() : Mesh->GetComponentTransform();
 	auto AverageHeight = [&](FName LimbA, FName LimbB, double& OutHeight)
 	{
@@ -4761,7 +4803,7 @@ float URogueCharacterMoverComponent::GetClimbExitFadeSpeed() const
 	// Only the hand-off into a mantle up or a get-up: its montage crossfades the climb pose out over its own Blend In (Montage_Play
 	// uses the asset's), so the climb's IK and weight shift fade with it - FInterpTo's 3 time constants = ~95% in that time. With
 	// an Inertialization blend-in the time is the inertialization's, which settles over about the same span.
-	const UAnimMontage* Montage = IsMantling() ? Profile().MantleUp.MantleMontage.Get() : IsGettingUp() ? Profile().GetUp.GetUpMontage.Get() : nullptr;
+	const UAnimMontage* Montage = IsMantling() ? Profile().MantleUp.MantleMontage.Get() : IsGettingUp() ? GetGetUpMontage() : nullptr;
 	if (!Montage)
 	{
 		return 0.0f;

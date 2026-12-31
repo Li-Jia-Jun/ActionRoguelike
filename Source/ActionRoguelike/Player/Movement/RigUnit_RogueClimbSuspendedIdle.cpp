@@ -60,6 +60,10 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	const FVector Up = GravityUp.GetSafeNormal();
 	const bool bWallHang = HangDrive.bEnabled && HangDrive.Wall.bForced;
 	const bool bCatch = HangDrive.bEnabled && HangDrive.Wall.IsCatch();
+	if (!bCatch || !HangDrive.Wall.bGroundHold)
+	{
+		GroundLegPose.Reset();
+	}
 	if (!bWallHang)
 	{
 		LeftKneeClearance = RightKneeClearance = FQuat::Identity;
@@ -512,12 +516,36 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		CounterRotate(Spine, ChestTilt);
 		CounterRotate(Bone(TEXT("thigh_l")), LegTilt);
 		CounterRotate(Bone(TEXT("thigh_r")), LegTilt);
-		if (bWallHang)
+		// Once supported, retain the settled bend under the slot. Changing the
+		// capsule frame can otherwise replace the knees with the braced pose
+		// on the first frame of the get-up, while the hanging layer is visible.
+		if (HangDrive.Wall.bGroundHold)
+		{
+			const int32 Legs[] = { Bone(TEXT("thigh_l")), Bone(TEXT("calf_l")), Bone(TEXT("foot_l")),
+				Bone(TEXT("thigh_r")), Bone(TEXT("calf_r")), Bone(TEXT("foot_r")) };
+			const bool bCapture = GroundLegPose.IsEmpty();
+			for (int32 Index = 0; Index < UE_ARRAY_COUNT(Legs); ++Index)
+			{
+				const int32 Key = Legs[Index];
+				if (Key == INDEX_NONE) { GroundLegPose.Reset(); break; }
+				FTransform Local = Rig->GetLocalTransform(Key);
+				if (bCapture)
+				{
+					GroundLegPose.Add(Local.GetRotation());
+				}
+				else
+				{
+					Local.SetRotation(GroundLegPose[Index]);
+					Rig->SetLocalTransform(Key, Local);
+				}
+			}
+		}
+		if (bWallHang || HangDrive.Wall.bGroundSupport)
 		{
 			// The hanging clip bends the knees forward. Rotate a thigh away from the
 			// pelvis plane only as far as necessary, keeping the authored knee bend.
 			const auto& Plane = HangDrive.Wall.HipContact;
-			auto ClearKnee = [&](int32 Thigh, int32 Calf, FQuat& LastOffset, double Hold)
+			auto ClearLeg = [&](int32 Thigh, int32 Calf, FName Foot, FName Ball, FQuat& LastOffset, double Hold)
 			{
 				if (Thigh == INDEX_NONE || Calf == INDEX_NONE)
 				{
@@ -538,24 +566,35 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 					return;
 				}
 				const FVector Origin = World.TransformPosition(Leg.GetLocation());
-				const FVector Segment = World.TransformPosition(Location(Calf)) - Origin;
-				constexpr double KneeRadius = 8.0;
-				const double Minimum = KneeRadius - ((Origin - Plane.Point) | Plane.Normal);
-				if ((Segment | Plane.Normal) >= Minimum)
+				// Reuse the pelvis plane. Carry the whole leg through each small
+				// correction so the knee keeps its authored bend on a back landing.
+				FQuat Correction = FQuat::Identity;
+				auto ClearPoint = [&](int32 Index, double Radius)
 				{
-					return;
+					if (Index == INDEX_NONE) { return; }
+					const FVector Local = Correction.RotateVector(Location(Index) - Leg.GetLocation());
+					const FVector Segment = World.TransformVector(Local);
+					const double Minimum = Radius - ((Origin - Plane.Point) | Plane.Normal);
+					if ((Segment | Plane.Normal) >= Minimum) { return; }
+					const FVector Tangent = FVector::VectorPlaneProject(Segment, Plane.Normal).GetSafeNormal();
+					const double Across = FMath::Sqrt(FMath::Max(0.0, Segment.SizeSquared() - Minimum * Minimum));
+					const FVector Target = Plane.Normal * Minimum + Tangent * Across;
+					Correction = FQuat::FindBetweenVectors(Local, World.InverseTransformVector(Target)) * Correction;
+				};
+				ClearPoint(Calf, 8.);
+				if (HangDrive.Wall.bGroundSupport)
+				{
+					ClearPoint(Bone(Foot), 10.);
+					ClearPoint(Bone(Ball), 3.);
 				}
-				const FVector Tangent = FVector::VectorPlaneProject(Segment, Plane.Normal).GetSafeNormal();
-				const double Across = FMath::Sqrt(FMath::Max(0.0, Segment.SizeSquared() - Minimum * Minimum));
-				const FVector Target = Plane.Normal * Minimum + Tangent * Across;
-				const FQuat Correction = FQuat::FindBetweenVectors(World.InverseTransformVector(Segment), World.InverseTransformVector(Target));
+				if (Correction.IsIdentity()) { return; }
 				const FQuat Before = Leg.GetRotation();
 				Leg.SetRotation((FQuat::Slerp(FQuat::Identity, Correction, FMath::Min(1.0, Alpha * 3.0)) * Before).GetNormalized());
 				LastOffset = (Before.Inverse() * Leg.GetRotation()).GetNormalized();
 				Rig->SetGlobalTransform(Thigh, Leg, true);
 			};
-			ClearKnee(Bone(TEXT("thigh_l")), Bone(TEXT("calf_l")), LeftKneeClearance, HangDrive.Wall.RecoveryLegHold.X);
-			ClearKnee(Bone(TEXT("thigh_r")), Bone(TEXT("calf_r")), RightKneeClearance, HangDrive.Wall.RecoveryLegHold.Y);
+			ClearLeg(Bone(TEXT("thigh_l")), Bone(TEXT("calf_l")), TEXT("foot_l"), TEXT("ball_l"), LeftKneeClearance, HangDrive.Wall.RecoveryLegHold.X);
+			ClearLeg(Bone(TEXT("thigh_r")), Bone(TEXT("calf_r")), TEXT("foot_r"), TEXT("ball_r"), RightKneeClearance, HangDrive.Wall.RecoveryLegHold.Y);
 		}
 	}
 	FQuat LookFrame = Tilt * From;

@@ -688,6 +688,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|GetUp")
 	bool IsLyingOnGround() const { return bLyingOnGround; }
 
+	// A jump that starts the two-hand release belongs to get-up through the blend.
+	bool IsReleasingGroundGrip() const { return FaceUpMontage && HasForcedHangCatch(); }
+
 	// The rule's verdict for this tick's input (URogueGetUpTransition).
 	bool ShouldBeginGetUp(const FMoverInputCmdContext& InputCmd) const;
 
@@ -716,7 +719,7 @@ public:
 	// then, FollowGetUpSurface before).
 	bool IsGetUpStanding() const;
 
-	UAnimMontage* GetGetUpMontage() const { return Profile().GetUp.GetUpMontage; }
+	UAnimMontage* GetGetUpMontage() const { return FaceUpMontage ? FaceUpMontage.Get() : Profile().GetUp.GetUpMontage.Get(); }
 
 	// --- Mantle down (climb down from an edge) ---
 
@@ -861,7 +864,10 @@ protected:
 	// montage locks it (RootMotionRootLock: the reference pose, the first frame or the origin), what the mesh must add to show the
 	// authored pose; OutPelvis = GetUpPelvisBoneName in the authored component space; OutHeadDir = the way from the pelvis to
 	// GetUpHeadBoneName along the authored floor (its XY plane).
-	bool GetGetUpClipStart(FTransform& OutRootFromLocked, FVector& OutPelvis, FVector& OutHeadDir) const;
+	bool GetGetUpClipStart(const UAnimMontage* Montage, FTransform& OutRootFromLocked, FVector& OutPelvis, FVector& OutHeadDir) const;
+	bool FindFaceUpLanding(const FVector& Normal, FVector& OutHead, FVector& OutPelvis) const;
+	bool BeginGroundGripRelease(const FTransform& Capsule, const FVector& Floor);
+	void CancelFaceUpLanding();
 
 	// The limbs' part of each, shared by the climb and the corner turn: every limb carried by its own hold's motion (one with no
 	// skin found under its hold by Body; null: it stays) / anchored at its hold whenever it takes a new one.
@@ -1195,10 +1201,10 @@ protected:
 	void SecureCeilingCatch();
 	double HangLoadRatio(double& OutAcceleration) const;
 	void SampleClimbRide(const FRogueRideMotion* Motion);
-	void RefreshForcedHang(bool bLeavingCeiling);
+	void RefreshForcedHang(bool bLeavingCeiling, bool bGetUpPressed);
 	void BeginForcedHang(bool bCeiling);
 	bool NeedsHangReorientation();
-	bool PrepareForcedHangRecovery();
+	bool PrepareForcedHangRecovery(bool bGroundHold, bool bGetUpPressed);
 	bool CatchCornerRest(RogueCornerRide::Type Spot);
 	bool CatchMantle();
 	void RefreshForcedCornerFrame();
@@ -1549,8 +1555,9 @@ protected:
 	// The spine's bend, published with the chest rotation (eased out after a cancel).
 	float ClimbTurnInPlaceBend = 0.0f;
 	bool bClimbOnCeiling = false;
-	enum class EForcedHangPhase : uint8 { Inactive, Catching, Swinging, Settling, Reorienting, Recovering };
+	enum class EForcedHangPhase : uint8 { Inactive, Catching, Swinging, Settling, GroundHold, Reorienting, Recovering };
 	enum class EHangReturn : uint8 { None, Wall, LowerBody, Ceiling, Ground, Corner };
+	bool TryPlaceHangRest(EHangReturn Destination, const FVector& Up, const FVector* FaceUpPelvis = nullptr);
 	// Recovery owns a separate step so idle input and the reach leash cannot
 	// release either of the two anchors carrying the rod. Indices are RogueClimbLimb.
 	struct FHangRetreat
@@ -1967,6 +1974,11 @@ protected:
 
 	// --- The get-up rule (RefreshGetUpGround, BeginGetUp) ---
 	bool bLyingOnGround = false;
+	// Set only after the player releases the ground grip. Keep the request
+	// through the montage blend-in, even if the button was tapped for one frame.
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> FaceUpMontage;
+	FTransform FaceUpMeshOffset = FTransform::Identity;
 	double GetUpLieSinceMs = -1.0;                       // when the slope came within GetUpLieSlopeDegrees (-1 = it isn't)
 	FVector GetUpGroundNormal = FVector::ZeroVector;     // the surface the body lies against, this tick
 	FTransform GetUpStartPose = FTransform::Identity;    // the capsule on the ground, for the get-up mode's first tick

@@ -83,6 +83,14 @@ struct FRogueHangWallDrive
 	// Negative uses live knee clearance. Otherwise fade the last hanging correction per leg.
 	UPROPERTY()
 	FVector2D RecoveryLegHold = FVector2D(-1., -1.);
+	// On a walkable landing, the hanging clip's heels can be below its knees.
+	UPROPERTY()
+	bool bGroundSupport = false;
+	// Settled on the back. Carry both masses with the grips through the release.
+	UPROPERTY()
+	bool bGroundHold = false;
+	UPROPERTY()
+	FQuat GroundTurn = FQuat::Identity;
 	UPROPERTY()
 	FQuat LeftRecoveryWrist = FQuat::Identity;
 	UPROPERTY()

@@ -507,10 +507,10 @@ void URogueCharacterMoverComponent::PlaceHangFrame(const FTransform& Pose, const
 /**
  * Find a new rest from the carried grips once the ride and body are quiet.
  * 1. Classify the live surface. Preserve heading on horizontal faces, use gravity on walls.
- * 2. Fit the idle capsule under the hands and validate a fresh map and contact pair before moving anything.
- * 3. Return ceiling support to the arms, or let the foot probes choose between bracing and dangling.
+ * 2. On the back, retain the live two-hand support until a new input starts the get-up.
+ * 3. Return ceiling support to the arms, or let the wall probes choose between bracing and dangling.
  */
-bool URogueCharacterMoverComponent::PrepareForcedHangRecovery()
+bool URogueCharacterMoverComponent::PrepareForcedHangRecovery(bool bGroundHold, bool bGetUpPressed)
 {
 	if (ForcedHang.bCornerRest)
 	{
@@ -553,8 +553,7 @@ bool URogueCharacterMoverComponent::PrepareForcedHangRecovery()
 	const bool bWalkable = Profile().GetUp.GetUpMontage && UpDot >= GetMantleWalkableDot();
 	const bool bGround = bWalkable
 		&& UpDot >= FMath::Cos(FMath::DegreesToRadians(static_cast<double>(Profile().GetUp.GetUpLieSlopeDegrees)));
-	const FVector Up = bRoof || bGround ? GetClimbWallUp(N) : FVector::VectorPlaneProject(GetUpDirection(), N).GetSafeNormal();
-	if (Up.IsZero() || N.IsZero() || (!bWalkable && !IsClimbableLean(N, true)))
+	if (N.IsZero() || (!bWalkable && !IsClimbableLean(N, true)))
 	{
 		return false;
 	}
@@ -563,6 +562,34 @@ bool URogueCharacterMoverComponent::PrepareForcedHangRecovery()
 		return false;
 	}
 
+	// Keep the original hand anchors, rod and swing alive. Recheck support as
+	// the base moves, and measure the actual pelvis again on the release tick.
+	const auto& Floor = ForcedHang.Wall.HipContact;
+	if (bGround && Floor.bConstrain && (Floor.Normal | GetUpDirection()) >= GetMantleWalkableDot())
+	{
+		FVector Head, Pelvis;
+		const bool bRelease = bGroundHold && bGetUpPressed;
+		if (!bRelease && (bGroundHold || FindFaceUpLanding(N, Head, Pelvis)))
+		{
+			ForcedHang.Phase = EForcedHangPhase::GroundHold;
+			return false;
+		}
+		if (bRelease && FindFaceUpLanding(N, Head, Pelvis) && TryPlaceHangRest(EHangReturn::Ground, Head, &Pelvis))
+		{
+			return true;
+		}
+	}
+	const FVector Up = bRoof || bGround ? GetClimbWallUp(N) : FVector::VectorPlaneProject(GetUpDirection(), N).GetSafeNormal();
+	const EHangReturn Rest = bRoof ? EHangReturn::Ceiling : bGround ? EHangReturn::Ground : EHangReturn::Wall;
+	return !Up.IsZero() && TryPlaceHangRest(Rest, Up);
+}
+
+// Validate the capsule, map and contacts before changing the carried pose.
+bool URogueCharacterMoverComponent::TryPlaceHangRest(EHangReturn Destination, const FVector& Up, const FVector* FaceUpPelvis)
+{
+	const bool bGround = Destination == EHangReturn::Ground;
+	const bool bRoof = Destination == EHangReturn::Ceiling;
+	const FVector N = ClimbFrameNormal.GetSafeNormal();
 	const FVector Mid = (LeftHandPin.Location + RightHandPin.Location) * 0.5;
 	const FQuat Rotation = FRotationMatrix::MakeFromZX(Up, -N).ToQuat();
 	const FTransform Visual = GetBaseVisualComponentTransform();
@@ -576,9 +603,11 @@ bool URogueCharacterMoverComponent::PrepareForcedHangRecovery()
 		}
 		return FVector::VectorPlaneProject(GetLimbPin(Limb).Location - GetUpdatedComponent()->GetComponentLocation(), N);
 	};
-	const FVector Left = HandOffset(RogueClimbLimb::LeftHand);
-	const FVector Right = HandOffset(RogueClimbLimb::RightHand);
-	const FVector Surface = Mid - (Left + Right) * 0.5;
+	const FVector Left = FaceUpPelvis ? FVector::ZeroVector : HandOffset(RogueClimbLimb::LeftHand);
+	const FVector Right = FaceUpPelvis ? FVector::ZeroVector : HandOffset(RogueClimbLimb::RightHand);
+	// Landing on the back releases the hands. Preserve the actual pelvis rather
+	// than moving it to the other side of the grips to match the braced idle.
+	FVector Surface = FaceUpPelvis ? FVector::PointPlaneProject(*FaceUpPelvis, Mid, N) : Mid - (Left + Right) * 0.5;
 	FVector Center = bRoof ? GetUpdatedComponent()->GetComponentLocation() : Surface + N * GetClimbStandoff();
 	if (!FitClimbCapsulePushedOut(Center, Rotation, N))
 	{
@@ -589,7 +618,7 @@ bool URogueCharacterMoverComponent::PrepareForcedHangRecovery()
 	{
 		TGuardValue<FVector> TestUp(ClimbUp, Up);
 		TGuardValue<bool> UseFrame(bClimbUpValid, true);
-		BuildClimbSurfaceMap(Candidate, Center, N, Mid, false);
+		BuildClimbSurfaceMap(Candidate, Center, N, FaceUpPelvis ? Surface : Mid, false);
 	}
 	const auto& Detection = Profile().Detection;
 	if (!Candidate.bValid || Candidate.CountHandRowCells(Detection.ClimbHandWindowHalfWidth) < Detection.ClimbHandRowMinCells)
@@ -606,9 +635,17 @@ bool URogueCharacterMoverComponent::PrepareForcedHangRecovery()
 		{
 			return false;
 		}
+		if (FaceUpPelvis)
+		{
+			Surface = Point;
+			if (!BeginGroundGripRelease(FTransform(Rotation, Center, GetUpdatedComponent()->GetComponentScale()), Surface))
+			{
+				return false;
+			}
+		}
 	}
 
-	if (!bRoof)
+	if (!bRoof && !FaceUpPelvis)
 	{
 		const auto& Hands = Profile().HandIK;
 		FClimbHandGrip Grips[RogueClimbLimb::Count];
@@ -622,14 +659,14 @@ bool URogueCharacterMoverComponent::PrepareForcedHangRecovery()
 			}
 		}
 		SecureForcedHangGrips(Grips);
-		bHangFacingReversed = false;
 	}
 
-	PlaceHangFrame(FTransform(Rotation, Center), Mid);
+	if (!bRoof) { bHangFacingReversed = false; }
+	PlaceHangFrame(FTransform(Rotation, Center), FaceUpPelvis ? Surface : Mid);
 	ClimbSurfaceMap = MoveTemp(Candidate);
 	RefreshClimbFrame();
 	auto& State = ForcedHang;
-	State.Destination = bRoof ? EHangReturn::Ceiling : bGround ? EHangReturn::Ground : EHangReturn::Wall;
+	State.Destination = Destination;
 	bClimbOnCeiling = bHangControlsMove = State.Wall.bCeilingCatch = bRoof;
 	State.Wall.bForced = !bRoof;
 	State.Wall.RodWeight = State.CeilingBlend = bRoof ? 1.f : 0.f;
@@ -639,6 +676,7 @@ bool URogueCharacterMoverComponent::PrepareForcedHangRecovery()
 // Close the hands from their carried positions on a second jolt or lost foothold, keeping both anchors.
 void URogueCharacterMoverComponent::InterruptForcedHangRecovery()
 {
+	CancelFaceUpLanding();
 	if (ForcedHang.Phase == EForcedHangPhase::Reorienting || ForcedHang.IsWallRecovery() || ForcedHang.Retreat.bActive)
 	{
 		// Restore both supports immediately. The visible hands close from their
@@ -697,8 +735,18 @@ void URogueCharacterMoverComponent::UpdateForcedHangRecovery(bool bLeftWasHangin
 	const float Previous = State.RecoveryProgress;
 	if (!State.Retreat.bActive)
 	{
-		State.RecoveryTime = Settings.RecoveryDuration > 0.f
-			? FMath::Min(1.0, State.RecoveryTime + static_cast<double>(LastPreSimDeltaSeconds) / Settings.RecoveryDuration) : 1.0;
+		// The press has committed the get-up. Release both grips over its own
+		// blend-in and start root motion as soon as the clip has full weight.
+		const float Duration = FaceUpMontage ? FaceUpMontage->GetBlendInArgs().BlendTime : Settings.RecoveryDuration;
+		State.RecoveryTime = Duration > 0.f
+			? FMath::Min(1.0, State.RecoveryTime + static_cast<double>(LastPreSimDeltaSeconds) / Duration) : 1.0;
+		// The montage slot blends the loaded pose out. Fading the rig under
+		// that blend would turn the torso through an upright pose a second time.
+		if (FaceUpMontage)
+		{
+			State.RecoveryProgress = State.RecoveryTime >= 1. ? 1.f : 0.f;
+			return;
+		}
 		const float Time = static_cast<float>(State.RecoveryTime);
 		const FRichCurve* Curve = Settings.RecoveryCurve.GetRichCurveConst();
 		const float Progress = Curve->GetNumKeys() > 0
@@ -993,6 +1041,7 @@ const TCHAR* URogueCharacterMoverComponent::FForcedHangState::PhaseName() const
 	case EForcedHangPhase::Catching: return TEXT("Catching");
 	case EForcedHangPhase::Swinging: return TEXT("Swinging");
 	case EForcedHangPhase::Settling: return TEXT("Settling");
+	case EForcedHangPhase::GroundHold: return TEXT("GroundHold");
 	case EForcedHangPhase::Reorienting: return TEXT("Reorienting");
 	case EForcedHangPhase::Recovering: return TEXT("Recovering");
 	default: return TEXT("Inactive");
@@ -1007,7 +1056,7 @@ const TCHAR* URogueCharacterMoverComponent::FForcedHangState::PhaseName() const
  * 3. Check ride load and body swing together. Ceiling recovery returns the load to both arms.
  *    Wall recovery starts in UpdateForcedHangRecovery after the foot probes.
  */
-void URogueCharacterMoverComponent::RefreshForcedHang(bool bLeavingCeiling)
+void URogueCharacterMoverComponent::RefreshForcedHang(bool bLeavingCeiling, bool bGetUpPressed)
 {
 	auto& State = ForcedHang;
 	auto& Wall = State.Wall;
@@ -1077,11 +1126,12 @@ void URogueCharacterMoverComponent::RefreshForcedHang(bool bLeavingCeiling)
 	}
 	if (HasForcedHangCatch())
 	{
+		const bool bGroundHold = State.Phase == EForcedHangPhase::GroundHold;
 		State.Advance(LastPreSimDeltaSeconds, Ratio, Settings);
 		if (State.Destination == EHangReturn::None && State.Phase == EForcedHangPhase::Settling
 			&& State.QuietTime >= Settings.RecoveryDelay && (Settings.RecoverySwingSpeed <= 0.f || State.SettledTime >= 0.08))
 		{
-			if (PrepareForcedHangRecovery() && State.Destination == EHangReturn::Ceiling && Settings.bUseLimbRecovery)
+			if (PrepareForcedHangRecovery(bGroundHold, bGetUpPressed) && State.Destination == EHangReturn::Ceiling && Settings.bUseLimbRecovery)
 			{
 				State.Phase = EForcedHangPhase::Recovering;
 				State.RecoveryTime = State.RecoveryProgress = 0.f;

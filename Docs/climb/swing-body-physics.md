@@ -28,7 +28,11 @@ stateDiagram-v2
         Reorienting --> Swinging : New jolt
         Reorienting --> Inactive : Lost anchor
         Reorienting --> Recovering : Facing restored and destination valid
-        Settling --> Recovering : No turn needed and destination valid
+        Settling --> GroundHold : Back resting on a walkable floor
+        GroundHold --> Swinging : Ride picks up again
+        GroundHold --> Settling : Floor changes slope
+        GroundHold --> Recovering : Fresh movement or jump press
+        Settling --> Recovering : Other valid destination
         Recovering --> Swinging : New jolt
         Recovering --> Swinging : Both footholds lost on wall
     }
@@ -37,7 +41,8 @@ stateDiagram-v2
     Corner --> ForcedHang : Catch at committed rest
     MantleUp --> ForcedHang : Catch at start or destination
     MantleDown --> ForcedHang : Grip the moving lip
-    ForcedHang --> Climb : Recovery complete
+    ForcedHang --> Climb : Braced recovery complete
+    ForcedHang --> GettingUp : Back landing grip release complete
     ForcedHang --> HangTraverse : Ceiling support restored
     ForcedHang --> Corner : Valid middle rest
     ForcedHang --> Falling : Jump or lose climbable surface
@@ -60,7 +65,9 @@ stateDiagram-v2
 
 **Reorienting.** If the suspended climber settles facing away from the desired heading, [turn in one exchange](#turning-back-to-the-wall). A new jolt interrupts the exchange and closes both hands again. A catch that began on a ceiling can finish on a wall, and vice versa.
 
-**Recovering.** Validate the destination while the rod still supports the body. By default the climber [regains each support in sequence](#limb-recovery). A ground return uses the timed blend. The anchors keep moving with the surface. A new jolt interrupts either path, and losing both footholds on a wall prompts a fresh evaluation.
+**GroundHold.** A back landing with a face-up clip keeps the two loaded hand anchors. The floor supports the settled body. Carry the chest and pelvis with the grip midpoint until a new input, a jolt or a change of surface. The rig keeps the settled leg bend through the montage blend-in. It checks knee, heel and toe clearance against the plane sampled under the pelvis each frame.
+
+**Recovering.** Validate the destination while the rod still supports the body. By default the climber [regains each support in sequence](#limb-recovery). A face-down ground return uses the timed blend. The face-up grip release uses the montage's Blend In. The anchors keep moving with the surface. A new jolt interrupts recovery, and losing both footholds on a wall prompts a fresh evaluation.
 
 Use `game.climbing.DebugClimbRide 1` to watch the phase. Each `[HangRetreat]` line shows the step's lead, follower and starting brace weight. The limb numbers are 0 left foot, 1 right foot, 2 left hand and 3 right hand. A follower of −1 means a single limb moves. In a [swing trace](#measuring-swing-jitter-and-pops), follow `mode` and `phase` on `HangPose`. The `forced` and `recovery` flags describe the wall solver and its recovery.
 
@@ -102,7 +109,7 @@ Start at the live grip midpoint. For a wall, project gravity's up direction onto
 | Wall with one or two footholds | Establish an upright idle. The closest available foot lands first. A foot over empty space stays free. |
 | Wall with no footholds | Return control in lower-body hang with both legs free. |
 | Ceiling | Preserve the transported heading and return to arm support without planting the feet. |
-| Walkable ground supporting the body | Hold the lying pose until the next input triggers [get-up](get-up.md). |
+| Walkable ground supporting the body | Check the settled chest direction. Face down, recover to the brace. Face up, retain the two-hand grip until input starts the [get-up](get-up.md#choosing-the-landing-pose). |
 
 **Returning to R1.** When the crease passes validation, `ShouldUseCornerPose()` selects the corner clip at its frozen middle frame while suspension still has full weight. Resolve each foot against its own face. If a clip has no baked contact, probe both faces from the destination stance before starting that foot's arc. The hanging toe may be too far away to find either face. `ForcedHang` keeps control while the corner pose becomes visible. `CornerTurning` resumes on the same frame so the player can continue or reverse.
 
@@ -136,7 +143,7 @@ Use `game.climbing.DebugClimbRide 1` to see the requested angle, lead hand, push
 
 With **no footholds**, move the hand farther from its target first, then the other hand. Both legs stay free and the ordinary weight shift stays off. On a wall the climber settles into lower-body hang. On a ceiling both hands arrive before the 0.15 s transfer from the rod to the two arm springs.
 
-**Timing.** Recovery Delay already waits for the ride to settle. The first step can start immediately after validation. Each step uses Weight Shift Lead when applicable, the idle pair order and stagger, and the ordinary re-grip speed, minimum duration and profile. Long arcs fit into the step timeout after the stagger, subject to the minimum swing duration. Idle Retreat Step Gap separates steps. Turning off Use Limb Recovery restores the simultaneous blend, including Recovery Duration and Recovery Curve for a wall or corner. A ground return always uses that blend.
+**Timing.** Recovery Delay already waits for the ride to settle. The first step can start immediately after validation. Each step uses Weight Shift Lead when applicable, the idle pair order and stagger, and the ordinary re-grip speed, minimum duration and profile. Long arcs fit into the step timeout after the stagger, subject to the minimum swing duration. Idle Retreat Step Gap separates steps. Turning off Use Limb Recovery restores the simultaneous blend, including Recovery Duration and Recovery Curve for a wall or corner. Face-down ground recovery uses the timed blend. For a back landing, the get-up montage controls the release time.
 
 ### Mode responsibilities
 
