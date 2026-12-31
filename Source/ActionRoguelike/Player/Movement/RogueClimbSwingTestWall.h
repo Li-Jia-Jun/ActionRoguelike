@@ -17,6 +17,7 @@ enum class ERogueSwingTestMove : uint8
 	CeilingTurn UMETA(DisplayName = "8 Wall to ceiling"),
 	GroundTurn UMETA(DisplayName = "9 Wall to floor"),
 	Invert UMETA(DisplayName = "I Invert"),
+	Orbit UMETA(DisplayName = "O Orbit and reorient"),
 	Count UMETA(Hidden)
 };
 
@@ -86,6 +87,10 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swing Test|Speed", meta = (DisplayName = "I Invert Speed Scale", ClampMin = "0.01", UIMax = "3"))
 	float InvertSpeedScale = 1.f;
+
+	// Two horizontal loops twist the freely swinging body. Use 1x for a back-to-wall recovery.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swing Test|Speed", meta = (DisplayName = "O Orbit Speed Scale", ClampMin = "0.01", UIMax = "3"))
+	float OrbitSpeedScale = 1.f;
 
 	// Seconds to hold at the top after teleporting. Independent of the descent speed.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Swing Test|Timing", meta = (DisplayName = "7 Down Start Delay", ForceUnits = "s", ClampMin = "0"))

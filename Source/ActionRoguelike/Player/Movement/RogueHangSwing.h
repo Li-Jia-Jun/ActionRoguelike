@@ -2,14 +2,8 @@
 
 #include "CoreMinimal.h"
 #include "RogueHangConstraintComponent.h"
+#include "RogueClimbHangReorientation.h"
 #include "RogueHangSwing.generated.h"
-
-UENUM(BlueprintType)
-enum class ERogueHangPhase : uint8
-{
-	Idle, Prepare, Reach, Pull, Follow, Settle,
-	TurnReach, TurnTransfer, TurnFollow, TurnSeat
-};
 
 /** Gaze relative to the hanging character. Angles are in degrees. */
 USTRUCT(BlueprintType)
@@ -64,11 +58,14 @@ struct FRogueHangWallDrive
 
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	bool bForced = false;
-	// A ceiling catch retains the roof facing while blending to rod support.
+	// A ceiling catch blends the running arm simulation into rod support.
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	bool bCeilingCatch = false;
 	UPROPERTY(BlueprintReadOnly, Category="Climbing")
 	float RodWeight = 0.f;
+
+	UPROPERTY()
+	FRogueHangReorientation Turn;
 
 	// World-space grip plane. The original anchors carry the pivot even while the visible hands slide.
 	UPROPERTY()
@@ -97,6 +94,7 @@ struct FRogueHangWallDrive
 		return FVector::VectorPlaneProject(ShoulderRight, GripNormal) * GripHalfSpacing;
 	}
 
+	bool IsCatch() const { return bForced || bCeilingCatch; }
 	double SupportWeight() const { return bForced ? 1.0 : RodWeight; }
 
 	UPROPERTY()
@@ -232,6 +230,7 @@ struct FRogueHangPhysicsModelDrive
 
 	bool Supports(int32 Side) const
 	{
+		if (Wall.IsCatch() && Wall.Turn.Active()) { return Wall.Turn.Supports(Side); }
 		const bool bLead = (Side == 1) == bRightLeads;
 		if (IsReaching()) { return !bLead; }
 		return bLead || !IsFollowing();
@@ -240,6 +239,8 @@ struct FRogueHangPhysicsModelDrive
 	// Use identical weights for the support position and its velocity. A reaching hand carries no load.
 	FVector AtSupport(const FVector* Pair) const
 	{
+		// Anchor velocity comes only from the ride, never from transferring the load.
+		if (Wall.IsCatch()) { return (Pair[0] + Pair[1]) * 0.5; }
 		return Supports(0) && Supports(1) ? (Pair[0] + Pair[1]) * 0.5 : Pair[Supports(0) ? 0 : 1];
 	}
 };
@@ -310,6 +311,18 @@ struct FRogueHangPhysicsState
 	// through inversion, where a shortest rotation from gravity loses its axis.
 	UPROPERTY()
 	FQuat RodTilt = FQuat::Identity;
+
+	// Angular speed about the chest-to-pivot axis (rad/s). Damping removes speed, never orientation.
+	UPROPERTY()
+	double TwistRate = 0.;
+
+	// Axial motion about the spine is independent of the simulated chest-to-hip direction.
+	UPROPERTY()
+	double PelvisTwist = 0.;
+	UPROPERTY()
+	double PelvisRate = 0.;
+	UPROPERTY()
+	FVector PreviousForward = FVector::ZeroVector;
 
 	FQuat WallTilt(const FRogueHangPhysicsModelFrame& Frame, const FVector& Axis) const;
 

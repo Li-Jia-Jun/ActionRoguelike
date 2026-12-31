@@ -59,6 +59,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	const double Alpha = FMath::Clamp<double>(Weight, 0.0, 1.0);
 	const FVector Up = GravityUp.GetSafeNormal();
 	const bool bWallHang = HangDrive.bEnabled && HangDrive.Wall.bForced;
+	const bool bCatch = HangDrive.bEnabled && HangDrive.Wall.IsCatch();
 	if (!bWallHang)
 	{
 		LeftKneeClearance = RightKneeClearance = FQuat::Identity;
@@ -283,12 +284,13 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			Swing.Advance(Frame, ExecuteContext.GetDeltaTime<float>());
 		}
 		LegTilt = FQuat::MakeFromRotationVector(World.InverseTransformVectorNoScale(Swing.LegLean));
-		if (bWallHang)
+		if (bCatch)
 		{
 			// The spring supplies direction. Take twist from the same frame as
 			// the pelvis so an inverted leg cannot spin around its own axis.
 			const FVector LegUp = World.TransformVectorNoScale(LegTilt.RotateVector(Up));
-			LegTilt = World.GetRotation().Inverse() * Swing.WallTilt(Frame, LegUp) * World.GetRotation();
+			const FQuat Transported = World.GetRotation().Inverse() * Swing.WallTilt(Frame, LegUp) * World.GetRotation();
+			LegTilt = FQuat::Slerp(LegTilt, Transported, RodWeight);
 		}
 		FVector PoseChest = Swing.Chest, PoseHip = Swing.Hip;
 		if (HangDrive.bTransferring)
@@ -322,9 +324,17 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 			PoseHip += Lift;
 		}
 		const FVector SpineUp = (PoseChest - PoseHip).GetSafeNormal();
-		SpineTilt = bWallHang
-			? World.GetRotation().Inverse() * Swing.WallTilt(Frame, SpineUp) * World.GetRotation()
-			: FQuat::FindBetweenNormals(Up, World.InverseTransformVectorNoScale(SpineUp));
+		SpineTilt = FQuat::FindBetweenNormals(Up, World.InverseTransformVectorNoScale(SpineUp));
+		if (bCatch)
+		{
+			const FQuat Transported = World.GetRotation().Inverse() * Swing.WallTilt(Frame, SpineUp) * World.GetRotation();
+			SpineTilt = FQuat::Slerp(SpineTilt, Transported, RodWeight);
+		}
+		// Twist around each tilted segment's own axis. CounterRotate below keeps the
+		// shoulders on the driven heading and lets the thighs follow the pelvis.
+		const FQuat Lag(Up, Swing.PelvisTwist * Carry);
+		SpineTilt = SpineTilt * Lag;
+		LegTilt = LegTilt * Lag;
 
 		// The lower spine pivots at the pelvis. Counter-rotate at the clavicles' parent so
 		// the shoulder bar follows the simulated chest independently of the hip lag.
@@ -347,16 +357,18 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 				SwingUp = ShoulderMidpoint + RotationDelta(ShoulderMidpoint) - Pivot;
 			}
 		};
-		auto VisibleMid = [&]()
-		{
-			return World.TransformPosition(ShoulderMidpoint + (ShoulderToWristGoal[0] + ShoulderToWristGoal[1]) * 0.5);
-		};
 		const auto& Wall = HangDrive.Wall;
-		if ((bWallHang || Wall.bCeilingCatch) && Wall.GripBlend > 0.)
+		auto VisiblePivot = [&]()
+		{
+			const FVector L = RaisedShoulders[0] + ShoulderToWristGoal[0];
+			const FVector R = RaisedShoulders[1] + ShoulderToWristGoal[1];
+			return World.TransformPosition(FMath::Lerp(L, R, bCatch ? Wall.Turn.RightLoad() : 0.5));
+		};
+		if (bCatch && Wall.GripBlend > 0.)
 		{
 			// Keep left and right in the transported shoulder frame, even with the
 			// climber's back to the wall. Only the contact positions need the plane.
-			AlignShoulders((Frame.Arms[0].Wrist + Frame.Arms[1].Wrist) * 0.5);
+			AlignShoulders((Frame.Arms[0].Wrist + Frame.Arms[1].Wrist) * 0.5 + Wall.Turn.SupportOffset(Wall.GripNormal));
 			const FVector GripRight = ChestTilt.RotateVector(ShoulderRight);
 			const FVector GripUp = ChestTilt.RotateVector(ShoulderUp);
 			const FVector GripForward = GripRight ^ GripUp;
@@ -369,7 +381,8 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 				const double Sign = Side == 0 ? -1. : 1.;
 				const FVector Facing = GripForward * CosIn - GripRight * (Sign * SinIn);
 				const FQuat Before = WristRotation[Side];
-				const FVector Offset = Sign * Half + PoseGrip(*Rig, Arms[Side].Wrist, Side, GripUp, Facing,
+				const FVector Contact = World.InverseTransformVector(Wall.Turn.HandOffset(Side, Wall.GripNormal, World.TransformVector(Half)));
+				const FVector Offset = Contact + PoseGrip(*Rig, Arms[Side].Wrist, Side, GripUp, Facing,
 					Normal, Wall.GripBlend, PalmOffset[Side], WristRotation[Side]);
 				FVector& Target = Side == 0 ? LeftGripTarget : RightGripTarget;
 				Target += Offset;
@@ -389,8 +402,8 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 				ShoulderToWristGoal[Side] += PalmOffset[Side] - WristRotation[Side].RotateVector(Before.UnrotateVector(PalmOffset[Side]));
 			}
 		}
-		AlignShoulders(VisibleMid());
-		if (bWallHang)
+		AlignShoulders(VisiblePivot());
+		if (bCatch)
 		{
 			const FVector HeadUp = World.TransformVectorNoScale(SwingUp.GetSafeNormal());
 			WallHeadTilt = World.GetRotation().Inverse() * Swing.WallTilt(Frame, HeadUp) * World.GetRotation();
@@ -406,10 +419,19 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 		{
 			// Use the visible wrists here, including the catch blend and palm rotation.
 			// The support model uses the secured holds independently of these offsets.
-			const RogueHangSwing::FRodReach Reach = {
+			RogueHangSwing::FRodReach Reach = {
 				{ World.TransformVector(Shift - ShoulderToWristGoal[0]), World.TransformVector(Shift - ShoulderToWristGoal[1]) },
 				{ Frame.Arms[0].Span, Frame.Arms[1].Span }
 			};
+			// A free wrist can bend its arc to fit the arm. It must never pull the torso.
+			for (int32 Side = 0; Side < 2; ++Side)
+			{
+				if (Wall.Turn.Supports(Side)) { continue; }
+				const FVector Excess = Reach.Arm[Side] - Reach.Arm[Side].GetClampedToMaxSize(Reach.Span[Side]);
+				(Side == 0 ? LeftGripTarget : RightGripTarget) += World.InverseTransformVector(Excess);
+				Reach.Arm[Side] = Reach.Arm[1 - Side];
+				Reach.Span[Side] = Reach.Span[1 - Side];
+			}
 			Shift += World.InverseTransformVector(Reach.PoseCorrection(HangDrive.Wall, PoseChest, PoseHip));
 		}
 	}
@@ -542,7 +564,7 @@ FRigUnit_RogueClimbSuspendedIdle_Execute()
 	{
 		// Carry the whole neck with the torso. Only the local look offsets are
 		// distributed across the bones. AimBone already blends wall entry and recovery.
-		const FQuat SwingFrame = (bWallHang ? WallHeadTilt : FQuat::FindBetweenNormals(Up, SwingUp.GetSafeNormal())) * To;
+		const FQuat SwingFrame = (bCatch ? WallHeadTilt : FQuat::FindBetweenNormals(Up, SwingUp.GetSafeNormal())) * To;
 		const double Follow = bWallHang ? 1.0 : HangDrive.Wall.RodWeight;
 		LookFrame = FQuat::Slerp(LookFrame, SwingFrame, Follow);
 		NeckFrame = FQuat::Slerp(NeckFrame, SwingFrame, Follow);

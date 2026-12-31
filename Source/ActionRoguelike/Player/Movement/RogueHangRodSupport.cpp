@@ -30,21 +30,25 @@ namespace RogueHangSwing
 			return FQuat::MakeFromRotationVector(S.ChestAngle);
 		}
 		const FVector Reference = ShoulderMidpoint(Frame).GetSafeNormal(UE_SMALL_NUMBER, Frame.Up);
-		const FQuat Tilt = Frame.Drive.Wall.bForced
+		const FQuat Tilt = Frame.Drive.Wall.IsCatch()
 			? S.WallTilt(Frame, ToPivot.GetSafeNormal()) * FQuat::FindBetweenNormals(Reference, Frame.Up)
 			: FQuat::FindBetweenNormals(Reference, ToPivot.GetSafeNormal());
 		return Weight >= 1.0 ? Tilt : FQuat::Slerp(FQuat::MakeFromRotationVector(S.ChestAngle), Tilt, Weight);
 	}
 
-	// Only motion of the support and chest turns the rod. Closing the palms is
-	// an animation and must not inject angular momentum into the constraint.
+	// The rod can pivot and twist. Include both contributions when calculating
+	// shoulder and sliding grip velocities for the two reach limits.
 	FVector FRodSupport::ShoulderSpin(const FRogueHangPhysicsState& S, const FVector& ToPivot, const FSupportStep& Sample)
 	{
 		if (Sample.Drive.Wall.SupportWeight() <= 0.0)
 		{
 			return S.Spin;
 		}
-		const FVector Rate = (ToPivot ^ (Sample.SupportVelocity() - S.ChestVelocity)) / FMath::Max(1.0, ToPivot.SizeSquared());
+		FVector Rate = (ToPivot ^ (Sample.SupportVelocity() - S.ChestVelocity)) / FMath::Max(1.0, ToPivot.SizeSquared());
+		if (Sample.Drive.Wall.IsCatch())
+		{
+			Rate += ToPivot.GetSafeNormal() * S.TwistRate;
+		}
 		return FMath::Lerp(S.Spin, Rate, Sample.Drive.Wall.SupportWeight());
 	}
 
@@ -68,13 +72,13 @@ namespace RogueHangSwing
 	FSupportForces FRodSupport::ComputeForces(const FRogueHangPhysicsState& S, const FSupportStep& Sample)
 	{
 		const double Weight = Sample.Drive.Wall.SupportWeight();
-		const FVector ToPivot = (Sample.StartWrist(0) + Sample.StartWrist(1)) * 0.5 - S.Chest;
+		const FVector ToPivot = Sample.Pivot() - Sample.SupportVelocity() * Sample.Dt - S.Chest;
 		const FVector Lever = ShoulderRotation(S, Sample.Frame, ToPivot, Weight).RotateVector(ShoulderMidpoint(Sample.Frame));
 		const FVector Rod = Lever - ToPivot;
 		const FVector Axis = Rod.GetSafeNormal();
 		const FVector Velocity = S.ChestVelocity + (ShoulderSpin(S, ToPivot, Sample) ^ Lever) - Sample.SupportVelocity();
 		const FVector Rest = RestRod(Sample.Frame);
-		const double Length = Rest.Size() + S.RodCatchOffset;
+		const double Length = FMath::Max(0., Rest.Size() + S.RodCatchOffset - Sample.RodPull);
 
 		// Two springs in parallel. Preload once for the full weight at the rest inclination.
 		const double Stiffness = 2.0 * ArmSpring * Sample.Drive.ArmStiffness;
@@ -98,7 +102,8 @@ namespace RogueHangSwing
 	{
 		const auto& Wall = Sample.Drive.Wall;
 		const double Weight = Wall.SupportWeight();
-		const FVector ToPivot = (Sample.Wrist[0] + Sample.Wrist[1]) * 0.5 - S.Chest;
+		const FVector ToPivot = Sample.Pivot() - S.Chest;
+		const FVector Mid = (Sample.Wrist[0] + Sample.Wrist[1]) * 0.5;
 		const FQuat Rotation = ShoulderRotation(S, Sample.Frame, ToPivot, Weight);
 		const FVector Spin = ShoulderSpin(S, ToPivot, Sample);
 		// Under rod support the compact pair follows the shoulders. Only their rotation
@@ -113,22 +118,30 @@ namespace RogueHangSwing
 		{
 			const auto& Arm = Sample.Frame.Arms[Side];
 			Lever[Side] = Rotation.RotateVector(Arm.ShoulderOffset);
-			Reach.Arm[Side] = Lever[Side] - ToPivot + (Side == 0 ? Half : -Half);
+			Reach.Arm[Side] = S.Chest + Lever[Side] - Mid - Wall.Turn.HandOffset(Side, Wall.GripNormal, Half);
 			Reach.Span[Side] = Arm.Span;
 		}
 
+		// The reaching arm cannot shorten the rod or transmit a landing impulse.
+		const int32 Free = !Wall.Turn.Supports(0) ? 0 : !Wall.Turn.Supports(1) ? 1 : INDEX_NONE;
+		if (Free != INDEX_NONE)
+		{
+			Reach.Arm[Free] = Reach.Arm[1 - Free];
+			Reach.Span[Free] = Reach.Span[1 - Free];
+		}
 		const FVector Delta = Reach.Correction();
 		S.Chest += Delta;
 		const FVector Axis = (Reach.Rod() + Delta).GetSafeNormal();
 		double Outward = 0.0;
 		for (int32 Side = 0; Side < 2; ++Side)
 		{
+			if (Side == Free) { continue; }
 			const FVector Arm = Reach.Arm[Side] + Delta;
 			if (Arm.SizeSquared() < FMath::Square(Reach.Span[Side] - 0.01))
 			{
 				continue;
 			}
-			const FVector GripSpeed = Sample.SupportVelocity() + (Side == 0 ? -HalfSpeed : HalfSpeed);
+			const FVector GripSpeed = Sample.SupportVelocity() + (Wall.Turn.Active() ? FVector::ZeroVector : Side == 0 ? -HalfSpeed : HalfSpeed);
 			const FVector Relative = S.ChestVelocity + (Spin ^ Lever[Side]) - GripSpeed;
 			const double Along = Arm | Axis;
 			// At a grazing intersection a purely radial correction becomes

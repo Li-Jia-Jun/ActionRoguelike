@@ -13,7 +13,7 @@ namespace RogueHangSwing
 		double Soft = 0.0;
 
 		FBend(const FRogueHangPhysicsState& S, const FRogueHangPhysicsModelFrame& Frame, const FRogueHangCone& Cone,
-			const FVector& Parent, const FVector& Child)
+			const FVector& Parent, const FVector& Child, double AxialTwist = 0.)
 			: Direction(Child)
 		{
 			const double Cos = Parent | Child;
@@ -21,8 +21,8 @@ namespace RogueHangSwing
 			{
 				return;
 			}
-			const FQuat Tilt = Frame.Drive.Wall.bForced ? S.WallTilt(Frame, -Parent) : FQuat::FindBetweenNormals(-Frame.Up, Parent);
-			const FVector Forward = Tilt.RotateVector(Frame.Forward);
+			const FQuat Tilt = Frame.Drive.Wall.IsCatch() ? S.WallTilt(Frame, -Parent) : FQuat::FindBetweenNormals(-Frame.Up, Parent);
+			const FVector Forward = FQuat(-Parent, AxialTwist).RotateVector(Tilt.RotateVector(Frame.Forward));
 			const FVector Tangent = (Child - Parent * Cos).GetSafeNormal(UE_SMALL_NUMBER, Forward);
 			Angle = FMath::Acos(Cos);
 			Limit = Cone.Angle(Forward | Tangent);
@@ -57,13 +57,13 @@ namespace RogueHangSwing
 
 	void LimitShoulder(FRogueHangPhysicsState& S, const FSupportStep& Sample, bool bApplySpring)
 	{
-		// While reaching, only the supporting hand defines the parent. Both hands
-		// share a midpoint otherwise, independent of which support model is active.
+		// The rod always attaches at the shoulder midpoint. Its pivot moves
+		// to the loaded grip. Arm springs instead attach to each shoulder.
 		const auto& Frame = Sample.Frame;
-		const int32 First = Sample.Drive.Supports(0) ? 0 : 1;
-		const int32 Last = Sample.Drive.Supports(1) ? 1 : 0;
+		const int32 First = Sample.Drive.Wall.IsCatch() || Sample.Drive.Supports(0) ? 0 : 1;
+		const int32 Last = Sample.Drive.Wall.IsCatch() || Sample.Drive.Supports(1) ? 1 : 0;
 		const FVector Offset = (Frame.Arms[First].ShoulderOffset + Frame.Arms[Last].ShoulderOffset) * 0.5;
-		const FVector ToPivot = (Sample.Wrist[First] + Sample.Wrist[Last]) * 0.5 - S.Chest;
+		const FVector ToPivot = Sample.Pivot() - S.Chest;
 		const FQuat Rotation = FRodSupport::ShoulderRotation(S, Frame, ToPivot, Sample.Drive.Wall.SupportWeight());
 		const FVector Lever = Rotation.RotateVector(Offset);
 		const FVector Rod = Lever - ToPivot;
@@ -90,7 +90,7 @@ namespace RogueHangSwing
 		const FVector Spine = S.Hip - S.Chest;
 		const FVector Down = -Sample.Frame.Up;
 		const FVector Legs = FQuat::MakeFromRotationVector(S.LegLean).RotateVector(Down);
-		const FBend Bend(S, Sample.Frame, Sample.Drive.Wall.Limits.Pelvis, Spine.GetSafeNormal(), Legs);
+		const FBend Bend(S, Sample.Frame, Sample.Drive.Wall.Limits.Pelvis, Spine.GetSafeNormal(), Legs, S.PelvisTwist);
 		if (!Bend.Axis.IsZero())
 		{
 			const FVector SpineRate = (Spine ^ (S.HipVelocity - S.ChestVelocity)) / FMath::Max(1.0, Spine.SizeSquared());

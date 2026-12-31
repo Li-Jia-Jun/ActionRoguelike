@@ -22,6 +22,45 @@ namespace RogueHangSwing
 	constexpr double UnbracedStiffnessScale = 0.5;
 	constexpr double BaseAngularDamping = 42.0;
 	constexpr double AngularDampingGain = 57.0;
+	constexpr double TwistDamping = 9.0; // per second
+
+	// Integral of a unit-area sin² pulse. Taking the difference at the two ends
+	// delivers the same impulse even if a frame straddles the start or end.
+	static double PulseArea(double T)
+	{
+		if (T <= 0. || T >= 1.)
+		{
+			return FMath::Clamp(T, 0., 1.);
+		}
+		return T - FMath::Sin(2. * UE_PI * T) / (2. * UE_PI);
+	}
+
+	// The hand exchange prescribes only the twist. Lift and push still act on
+	// the live pendulum, so they can be interrupted without teleporting either mass.
+	static double ApplyPull(FRogueHangPhysicsState& S, FSupportStep& Step)
+	{
+		const auto& Turn = Step.Drive.Wall.Turn;
+		const double Pull = Turn.PullWeight();
+		Step.RodPull = Turn.PullDistance * Pull;
+		const FVector RodUp = (Step.Pivot() - S.Chest).GetSafeNormal();
+		const FVector Out = FVector::VectorPlaneProject(Step.Drive.Wall.GripNormal, RodUp);
+		const double Width = Turn.Duration * 0.26;
+		const double T = (Turn.Elapsed - Turn.Duration * 0.18) / Width;
+		const double Impulse = PulseArea(T) - PulseArea(T - Step.Dt / Width);
+		S.ChestVelocity += Out * (Turn.PushSpeed * Impulse * Step.Drive.TotalMass() / Step.Drive.ChestMass);
+		return FMath::Lerp(1., Turn.StiffnessScale, Pull);
+	}
+
+	// A damped torsional spring. PelvisRate is the lower body's own angular
+	// velocity, PelvisTwist its signed angle relative to the turning shoulders.
+	static void FollowShoulders(FRogueHangPhysicsState& S, double Delta, double Dt)
+	{
+		constexpr double Frequency = 17.; // radians/s
+		constexpr double DampingRatio = 0.78;
+		constexpr double Limit = 35. * UE_PI / 180.;
+		S.PelvisRate -= Dt * (Frequency * Frequency * S.PelvisTwist + 2. * DampingRatio * Frequency * S.PelvisRate);
+		S.PelvisTwist = FMath::Clamp(S.PelvisTwist + S.PelvisRate * Dt - Delta, -Limit, Limit);
+	}
 
 	// Torque has two powers of length. The solver uses kg cm^2/s^2 to match Inertia.
 	constexpr double CentimetersPerMeter = 100.0;
@@ -135,7 +174,7 @@ namespace RogueHangSwing
 
 		// Damp motion relative to the loaded grips so a moving ceiling can carry the body.
 		const FVector SupportVelocity = Sample.SupportVelocity();
-		const FVector Pivot = Drive.AtSupport(Sample.Wrist) - SupportVelocity * Step;
+		const FVector Pivot = Sample.Pivot() - SupportVelocity * Step;
 		const FVector RelativeChestVelocity = S.ChestVelocity - SupportVelocity;
 		const double DownSpeed = FVector::DotProduct(RelativeChestVelocity, Down);
 		const FVector HorizontalVelocity = FVector::VectorPlaneProject(RelativeChestVelocity, Down);
@@ -189,19 +228,21 @@ namespace RogueHangSwing
 			Surface.Solve(S, Step, Iteration == 0);
 			TSupport::SolveConstraint(S, Sample);
 		}
-		if (Drive.Wall.bForced)
+		double Delta = Sample.TurnDelta;
+		if (Drive.Wall.IsCatch())
 		{
-			const FVector RodUp = (Drive.AtSupport(Sample.Wrist) - S.Chest).GetSafeNormal(UE_SMALL_NUMBER, Frame.Up);
+			const FVector RodUp = (Sample.Pivot() - S.Chest).GetSafeNormal(UE_SMALL_NUMBER, Frame.Up);
 			S.RodTilt = S.WallTilt(Frame, RodUp);
-			// While inverted, carry the previous facing around the arc. Once
-			// hanging below the hands again, ease out any accumulated twist.
-			const double Upright = RodUp | Frame.Up;
-			if (Upright > 0.0)
+			if (!Drive.Wall.Turn.Active() && S.TwistRate != 0.)
 			{
-				const FQuat Neutral = FQuat::FindBetweenNormals(Frame.Up, RodUp);
-				S.RodTilt = FQuat::Slerp(S.RodTilt, Neutral, 1.0 - FMath::Exp(-12.0 * Upright * Step));
+				// A new jolt can interrupt a turn. Coast from the last actual rate.
+				const double Rate = S.TwistRate * FMath::Exp(-TwistDamping * Step);
+				Delta = (S.TwistRate - Rate) / TwistDamping;
+				S.TwistRate = FMath::Abs(Rate) < 1.e-5 ? 0. : Rate;
 			}
+			S.RodTilt = (FQuat(RodUp, Delta) * S.RodTilt).GetNormalized();
 		}
+		FollowShoulders(S, Delta, Step);
 		UpdateLegSwing(S, PrevHipVelocity, Down, Step);
 		LimitLegs(S, Sample);
 	}
@@ -348,13 +389,14 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 			UE_LOG(LogTemp, Log, TEXT("[HangSim] id=%u event=%s rigDt=%.7f steps=%d stepDt=%.9f remainder=0 ")
 				TEXT("wristL=%s wristR=%s restChest=%s simChest=%s simHip=%s simChestV=%s simHipV=%s momentum=%s angle=%s spin=%s spinMomentum=%s ")
 				TEXT("rodWeight=%.4f chestPlane=%d abdomenPlane=%d hipPlane=%d ")
-				TEXT("supportV=%s chestRelV=%s hipRelV=%s chestSwingSpeed=%.3f hipSwingSpeed=%.3f"),
+				TEXT("supportV=%s chestRelV=%s hipRelV=%s chestSwingSpeed=%.3f hipSwingSpeed=%.3f twistDegPerSec=%.3f pelvisTwistDeg=%.3f"),
 				Wall.TraceId, Event, DeltaTime, Steps, Step, *Vec(Current[0]), *Vec(Current[1]), *Vec(Frame.RestChest),
 				*Vec(Chest), *Vec(Hip), *Vec(ChestVelocity), *Vec(HipVelocity), *Vec(ChestVelocity * Drive.ChestMass + HipVelocity * Drive.HipMass),
 				*Vec(ChestAngle), *Vec(Spin), *Vec(Spin * Drive.ChestInertia()), Wall.SupportWeight(),
 				Wall.ChestContact.bConstrain, Wall.AbdomenContact.bConstrain, Wall.HipContact.bConstrain,
 				*Vec(SupportVelocity), *Vec(ChestRelative), *Vec(HipRelative),
-				SwingVelocity(Chest - Pivot, ChestRelative).Size(), SwingVelocity(Hip - Pivot, HipRelative).Size());
+				SwingVelocity(Chest - Pivot, ChestRelative).Size(), SwingVelocity(Hip - Pivot, HipRelative).Size(),
+				FMath::RadiansToDegrees(TwistRate), FMath::RadiansToDegrees(PelvisTwist));
 		}
 	};
 	if (Wall.bForced && Wall.bStarting && (!bActive || !PreviousDrive.Wall.bForced)
@@ -389,6 +431,14 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 		PreviousDrive.Phase = ERogueHangPhase::Idle;
 		PreviousDrive.bForwardTransfer = false;
 		FRodSupport::BeginCatch(*this, Frame);
+	}
+	// RodTilt is relative to the published heading. Rebase when a moving roof
+	// becomes a wall (or vice versa) without rotating the displayed body with it.
+	if (Wall.IsCatch() && !PreviousForward.IsZero())
+	{
+		if (bCeilingEntry) { RodTilt = FQuat::Identity; }
+		const double Rebase = FMath::Atan2(Frame.Up | (Frame.Forward ^ PreviousForward), Frame.Forward | PreviousForward);
+		RodTilt = (RodTilt * FQuat(Frame.Up, Rebase)).GetNormalized();
 	}
 	const FVector Old[] = { PreviousLeft, PreviousRight };
 
@@ -426,6 +476,7 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 		PreviousDrive = Drive;
 		PreviousLeft = Current[0];
 		PreviousRight = Current[1];
+		PreviousForward = Frame.Forward;
 		Trace(TEXT("reset"));
 		return;
 	}
@@ -445,7 +496,7 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 	// Estimate grip velocities and capture each newly loaded arm's length at contact.
 	for (int32 Side = 0; Side < 2; ++Side)
 	{
-		const bool bLanding = Drive.Supports(Side) && !PreviousDrive.Supports(Side);
+		const bool bLanding = !Wall.IsCatch() && Drive.Supports(Side) && !PreviousDrive.Supports(Side);
 		// Discard the free hand's approach speed on landing.
 		Speed[Side] = bLanding ? FVector::ZeroVector : (Current[Side] - Old[Side]) / DeltaTime;
 		if (bLanding)
@@ -467,6 +518,8 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 	// Split the full interval evenly so the last substep lands on the current wrists.
 	Steps = FMath::CeilToInt32(DeltaTime / MaxStep);
 	Step = DeltaTime / Steps;
+	const double StartTime = PreviousDrive.Wall.Turn.Active() ? PreviousDrive.Wall.Turn.Elapsed : 0.;
+	double LastYaw = PreviousDrive.Wall.Turn.Active() ? PreviousDrive.Wall.Turn.Yaw(!PreviousDrive.Wall.IsCatch()) : 0.;
 	for (int32 Index = 1; Index <= Steps; ++Index)
 	{
 		const double T = static_cast<double>(Index) / Steps;
@@ -496,7 +549,20 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 			Sample.ArmContraction = FMath::Lerp(PreviousDrive.ArmContraction, Drive.ArmContraction, T);
 		}
 		Sample.Wall.GripNormal = FMath::Lerp(PreviousDrive.Wall.GripNormal, Wall.GripNormal, T).GetSafeNormal(UE_SMALL_NUMBER, Wall.GripNormal);
-		const FSupportStep SupportStep{ Frame, Sample, Wrist, Speed, Step };
+		FSupportStep SupportStep{ Frame, Sample, Wrist, Speed, Step };
+		if (Wall.Turn.Active())
+		{
+			auto& Turn = Sample.Wall.Turn;
+			Turn.Elapsed = FMath::Lerp(StartTime, Wall.Turn.Elapsed, T);
+			const double Yaw = Turn.Yaw(!Wall.IsCatch());
+			SupportStep.TurnDelta = Yaw - LastYaw;
+			LastYaw = Yaw;
+			if (Wall.IsCatch())
+			{
+				TwistRate = SupportStep.TurnDelta / Step;
+				Sample.ArmStiffness *= ApplyPull(*this, SupportStep);
+			}
+		}
 		const FSurfaceStep Surface(*this, SupportStep, T, DeltaTime);
 		if (Wall.bForced || Wall.bCeilingCatch)
 		{
@@ -513,5 +579,6 @@ void FRogueHangPhysicsState::Advance(const FRogueHangPhysicsModelFrame& Frame, d
 	PreviousLeft = Current[0];
 	PreviousRight = Current[1];
 	PreviousDrive = Drive;
+	PreviousForward = Frame.Forward;
 	Trace(Wall.bStarting || bCeilingEntry ? TEXT("catch") : TEXT("step"));
 }

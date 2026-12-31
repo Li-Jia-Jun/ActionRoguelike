@@ -189,6 +189,62 @@ bool FRogueHangSwingTest::RunTest(const FString& Parameters)
 		}
 		Riding.RodTilt = Next;
 	}
+
+	// An upright, back-facing climber retains twist until a deliberate effort.
+	// Play one exchange at different rates, including a non-divisor of 240 Hz.
+	for (int32 Rate : { 30, 90, 144 })
+	{
+		const double Dt = 1. / Rate;
+		Frame = Rest;
+		Wall.bForced = true;
+		Wall.GripNormal = -Frame.Forward;
+		Wall.GripHalfSpacing = 6.;
+		FRogueHangPhysicsState Turn;
+		Turn.Advance(Frame, 0.);
+		Turn.RodTilt = FQuat(Frame.Up, UE_PI);
+		for (int32 I = 0; I < Rate; ++I)
+		{
+			Turn.Advance(Frame, Dt);
+		}
+		TestTrue(TEXT("Settling preserves a free half-turn"), (Turn.RodTilt.RotateVector(Frame.Forward) | Wall.GripNormal) > 0.999);
+		const FVector Before = Turn.Chest;
+		double Out = 0., Lift = 0.;
+		auto& Action = Wall.Turn;
+		Action.Duration = 1.;
+		Action.PushSpeed = 45.;
+		Action.PullDistance = 12.;
+		Action.StiffnessScale = 1.4;
+		Action.Radians = UE_PI;
+		Action.EndHalf = (Frame.Up ^ Frame.Forward) * Wall.GripHalfSpacing;
+		Action.StartHalf = -Action.EndHalf;
+		Action.Beside = Frame.Up * 7.;
+		Action.Lift = FVector2D(8., 5.);
+		double PeakLag = 0.;
+		bool bLeftReleased = false, bRightReleased = false, bSupported = true;
+		for (int32 I = 1; I <= 2 * Rate; ++I)
+		{
+			Action.Elapsed = I * Dt;
+			Turn.Advance(Frame, Dt);
+			Out = FMath::Max(Out, (Turn.Chest - Before) | Wall.GripNormal);
+			Lift = FMath::Max(Lift, (Turn.Chest - Before) | Frame.Up);
+			PeakLag = FMath::Max(PeakLag, FMath::Abs(Turn.PelvisTwist));
+			bLeftReleased |= !Action.Supports(0);
+			bRightReleased |= !Action.Supports(1);
+			bSupported &= (Action.Supports(0) || Action.RightLoad() == 1.) && (Action.Supports(1) || Action.RightLoad() == 0.);
+			if (I == Rate / 3)
+			{
+				auto Interrupted = Turn;
+				auto Free = Frame;
+				Free.Drive.Wall.Turn = {};
+				Interrupted.Advance(Free, Dt);
+				TestTrue(TEXT("Interrupted twist coasts"), Interrupted.TwistRate > 0. && Interrupted.TwistRate < Turn.TwistRate);
+			}
+		}
+		TestTrue(TEXT("Lead and follow each have an unloaded arc"), bLeftReleased && bRightReleased && bSupported);
+		TestTrue(TEXT("Pelvis lags, stays bounded and settles"), PeakLag > 0.15 && PeakLag < 0.62 && FMath::Abs(Turn.PelvisTwist) < 0.005);
+		TestTrue(FString::Printf(TEXT("Turn faces the wall at %d Hz"), Rate), (Turn.RodTilt.RotateVector(Frame.Forward) | Frame.Forward) > 0.98);
+		TestTrue(FString::Printf(TEXT("Push and pull at %d Hz (%.1f, %.1f cm)"), Rate, Out, Lift), Out > 1. && Lift > 0.5);
+	}
 	return true;
 }
 
@@ -1049,7 +1105,7 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 	Block->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 	Tick(-W);
 	TestTrue(TEXT("An obstructed handoff leaves both original holds in place"),
-		Mover->IsHangControllingMove() && !Mover->HangStep.bTurning && !Mover->bHangTurnQueued && L.bPinned && R.bPinned
+		Mover->IsHangControllingMove() && !Mover->HangStep.Turn.Active() && !Mover->bHangTurnQueued && L.bPinned && R.bPinned
 		&& L.Location.Equals(OldLeft, 0.05) && R.Location.Equals(OldRight, 0.05));
 	Block->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Tick(FVector::ZeroVector);
@@ -1106,6 +1162,7 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 		return FMath::RadiansToDegrees(FMath::Atan2(Gaze | (RigUp ^ Ahead), Gaze | Ahead));
 	};
 	double TurnLead = 0, IdleDrift = 0;
+	double MaxPelvisLag = 0., FinalPelvisLag = 0.;
 	const FVector InitialHead = Pose.Location(TEXT("head"));
 	FVector PrevHip = Pose.Location(TEXT("pelvis"));
 	double MaxHipStep = 0, MaxHeadRise = 0, MaxPalmError = 0, MinAlignment = 1;
@@ -1116,9 +1173,9 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 	int32 Turns = 0;
 	for (int32 Frame = 0; Frame < 160; ++Frame)
 	{
-		const bool bWasTurning = Mover->HangStep.bTurning;
+		const bool bWasTurning = Mover->HangStep.Turn.Active();
 		Tick(-W);
-		Turns += !bWasTurning && Mover->HangStep.bTurning;
+		Turns += !bWasTurning && Mover->HangStep.Turn.Active();
 		EvaluateTurn((Frame + 1) / 60.0);
 		if (Frame == 8)
 		{
@@ -1131,6 +1188,9 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 		const FVector Hip = Pose.Location(TEXT("pelvis"));
 		const FVector Shoulders = (Pose.Location(TEXT("upperarm_r")) - Pose.Location(TEXT("upperarm_l"))).GetSafeNormal();
 		MinAlignment = FMath::Min(MinAlignment, Shoulders | (RigUp ^ Pose.Left->LocalHangForward));
+		const FVector Hips = (Pose.Location(TEXT("thigh_r")) - Pose.Location(TEXT("thigh_l"))).GetSafeNormal();
+		FinalPelvisLag = FMath::RadiansToDegrees(FMath::Atan2(RigUp | (Shoulders ^ Hips), Shoulders | Hips));
+		MaxPelvisLag = FMath::Max(MaxPelvisLag, FinalPelvisLag);
 		MaxHipStep = FMath::Max(MaxHipStep, FVector::Dist(PrevHip, Hip));
 		PrevHip = Hip;
 		MaxHeadRise = FMath::Max(MaxHeadRise, (Pose.Location(TEXT("head")) - InitialHead) | RigUp);
@@ -1151,6 +1211,8 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 		MinAlignment, MaxHipStep, MaxHeadRise, MaxPalmError));
 	TestTrue(TEXT("The rig turns continuously below the roof with both palms tracking"),
 		MinAlignment > 0.95 && MaxHipStep < 3 && MaxHeadRise < 8 && MaxPalmError < 0.5);
+	AddInfo(FString::Printf(TEXT("Ceiling turn pelvis lag %.2f deg peak, %.2f deg settled"), MaxPelvisLag, FinalPelvisLag));
+	TestTrue(TEXT("The pelvis follows the leftward turn and realigns"), MaxPelvisLag > 8. && FMath::Abs(FinalPelvisLag) < 5.);
 	AddInfo(FString::Printf(TEXT("Turn lead %.2f degrees, idle gaze drift %.2f degrees"), TurnLead, IdleDrift));
 	TestTrue(TEXT("The head leads left, then faces forward through the idle clip"), TurnLead < -5 && IdleDrift < 1);
 	TestTrue(TEXT("Held S turns once to the left with continuous support and no capsule travel"),
@@ -1189,7 +1251,7 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 	{
 		Tick(Frame < 10 ? W : Frame == 12 ? -W : FVector::ZeroVector);
 		EvaluateTurn(++GazeFrame / 60.0);
-		if (Mover->HangStep.bTurning)
+		if (Mover->HangStep.Turn.Active())
 		{
 			bTurnStable &= Capsule->GetComponentLocation().Equals(Center, 0.05);
 			if (!bCheckedTurnLead)
@@ -1369,7 +1431,7 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 	for (int32 Frame = 0; Frame < 850 && Capsule->GetComponentLocation().Y > Entry.Y - 40; ++Frame)
 	{
 		Tick(bTurnStarted ? W : -W);
-		bTurnStarted |= Mover->HangStep.bTurning;
+		bTurnStarted |= Mover->HangStep.Turn.Active();
 		if (Mover->IsHangControllingMove())
 		{
 			bFollowedCurve &= Mover->IsLowerBodyHanging() && OnRoof(L) && OnRoof(R);
@@ -1422,7 +1484,7 @@ bool FRogueClimbSharpCaseTest::RunTest(const FString& Parameters)
 		for (int32 Frame = 0; Frame < 2500; ++Frame)
 		{
 			Tick(bTurnStarted ? W : -W);
-			bTurnStarted |= Mover->HangStep.bTurning;
+			bTurnStarted |= Mover->HangStep.Turn.Active();
 			if (!Mover->IsClimbingCeiling())
 			{
 				break;

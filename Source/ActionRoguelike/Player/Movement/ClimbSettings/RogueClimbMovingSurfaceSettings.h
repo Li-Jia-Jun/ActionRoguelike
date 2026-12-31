@@ -74,6 +74,37 @@ struct ACTIONROGUELIKE_API FClimbAnimatedMeshSettings
 	float MaxHoldTurnDegrees = 3.f;
 };
 
+/** One pull, push away from the wall and twist, including the time to coast between efforts. */
+USTRUCT(BlueprintType)
+struct ACTIONROGUELIKE_API FClimbHangReorientationSettings
+{
+	GENERATED_BODY()
+
+	// Start limb recovery once the remaining turn about the support rod is within this angle.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Reorientation", meta = (ForceUnits = "deg", ClampMin = "5", ClampMax = "90"))
+	float FacingTolerance = 25.f;
+
+	// Time for a single hand exchange, including pull, turn and lowering.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Reorientation", meta = (ForceUnits = "s", ClampMin = "0.25", ClampMax = "1.5"))
+	float EffortDuration = 1.1f;
+
+	// Rest after the hands have landed and the arms have lowered, before limb recovery.
+	// The ride can interrupt this pause. Zero checks facing as soon as the spring releases.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Reorientation", meta = (ForceUnits = "s", ClampMin = "0", UIMax = "1.5"))
+	float RelaxTime = 0.5f;
+
+	// Outward impulse per unit body mass, tangent to the swing. Zero disables the push.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Reorientation", meta = (ForceUnits = "cm/s", ClampMin = "0", ClampMax = "150"))
+	float PushSpeed = 45.f;
+
+	// Shorten the arm spring by this much during a full effort. Actual lift depends on the load and damping.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Reorientation", meta = (ForceUnits = "cm", ClampMin = "0", UIMax = "30"))
+	float PullDistance = 3.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Reorientation", meta = (ClampMin = "1", ClampMax = "3"))
+	float ArmStiffnessScale = 1.4f;
+};
+
 /** A violent ride can shake both feet loose even when the wall still has footholds. */
 USTRUCT(BlueprintType)
 struct ACTIONROGUELIKE_API FClimbForcedHangSettings
@@ -145,6 +176,9 @@ struct ACTIONROGUELIKE_API FClimbForcedHangSettings
 	// Limit tangential chest and hip speed relative to the grips before recovery. Zero skips this check.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm/s", ClampMin = "0"))
 	float RecoverySwingSpeed = 120.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang")
+	FClimbHangReorientationSettings Reorientation;
 
 	// Return one support at a time using Idle Retreat, Regrip and Weight Shift. Disable for the simultaneous blend.
 	// Ground returns always use the timed blend.

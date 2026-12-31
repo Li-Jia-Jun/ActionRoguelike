@@ -82,8 +82,9 @@ void URogueCharacterMoverComponent::SampleClimbRide(const FRogueRideMotion* Moti
 	// The mesh still has the last displayed pose. Take its velocity before this tick's
 	// jolt, including any climb motion. These values are only used to seed the rig.
 	const auto& Limbs = Profile().LimbSetup;
-	const FVector Chest = (Mesh->GetSocketLocation(Limbs.LeftHandRootBoneName)
-		+ Mesh->GetSocketLocation(Limbs.RightHandRootBoneName)) * 0.5 - GetUpDirection() * 7.5;
+	const FVector Left = Mesh->GetSocketLocation(Limbs.LeftHandRootBoneName);
+	const FVector Right = Mesh->GetSocketLocation(Limbs.RightHandRootBoneName);
+	const FVector Chest = (Left + Right) * 0.5 - GetUpDirection() * 7.5;
 	const FVector Hip = Mesh->GetSocketLocation(Profile().GetUp.GetUpPelvisBoneName);
 	if (State.PreviousDt > 0.0)
 	{
@@ -101,6 +102,25 @@ void URogueCharacterMoverComponent::SampleClimbRide(const FRogueRideMotion* Moti
 				return FVector::VectorPlaneProject(Speed - PivotVelocity, (Point - Pivot).GetSafeNormal()).Size();
 			};
 			State.SwingSpeed = FMath::Max(TangentSpeed(Chest, Wall.ChestVelocity), TangentSpeed(Hip, Wall.HipVelocity));
+
+			// Compare the last displayed shoulders to a wall-facing pair tilted
+			// along the same rod. A sideways swing by itself is not a turn.
+			const FVector Up = GetUpDirection();
+			const FVector Axis = (Pivot - (Left + Right) * 0.5).GetSafeNormal();
+			const FVector Across = FVector::VectorPlaneProject(Right - Left, Axis).GetSafeNormal();
+			const FVector WallRight = HangRecoveryRight();
+			if (State.Phase != EForcedHangPhase::Recovering && !Across.IsZero() && !WallRight.IsZero() && !Axis.IsZero())
+			{
+				const FVector Goal = FQuat::FindBetweenNormals(Up, Axis).RotateVector(WallRight);
+				const double Error = FMath::Atan2(Axis | (Across ^ Goal), Across | Goal);
+				State.FacingRate = State.bHasFacing ? FMath::FindDeltaAngleRadians(Error, State.FacingError) / State.PreviousDt : 0.;
+				State.FacingError = Error;
+				State.bHasFacing = true;
+			}
+			else
+			{
+				State.bHasFacing = false;
+			}
 		}
 	}
 	else
@@ -115,14 +135,16 @@ void URogueCharacterMoverComponent::SampleClimbRide(const FRogueRideMotion* Moti
 		if (Wall.TraceId)
 		{
 			UE_LOG(LogTemp, Log, TEXT("[HangPose] id=%u forced=%d start=%d recovery=%d alpha=%.5f grip=%.5f mode=%s phase=%s ")
-				TEXT("capsule=%s capsuleQ=%s chest=%s hip=%s hipQ=%s chestV=%s hipV=%s targetL=%s targetR=%s palmL=%s palmR=%s poseHipCS=%s"),
+				TEXT("capsule=%s capsuleQ=%s chest=%s hip=%s hipQ=%s chestV=%s hipV=%s targetL=%s targetR=%s palmL=%s palmR=%s poseHipCS=%s ")
+				TEXT("facingErrorDeg=%.2f effortTime=%.3f support=%.3f"),
 				Wall.TraceId, Wall.bForced, Wall.bStarting, State.IsWallRecovery(), DeadHangAlpha, State.RestGripProgress,
 				*GetMovementModeName().ToString(), State.PhaseName(),
 				*Vec(Center), *Quat(GetUpdatedComponent()->GetComponentQuat()), *Vec(Chest), *Vec(Hip),
 				*Quat(Mesh->GetSocketQuaternion(Profile().GetUp.GetUpPelvisBoneName)), *Vec(Wall.ChestVelocity), *Vec(Wall.HipVelocity),
 				*Vec(LeftHandPin.DisplayedWorld), *Vec(RightHandPin.DisplayedWorld),
 				*Vec(Mesh->GetSocketLocation(Limbs.LeftHandSocketName)), *Vec(Mesh->GetSocketLocation(Limbs.RightHandSocketName)),
-				*Vec(Mesh->GetComponentTransform().InverseTransformPositionNoScale(Hip)));
+				*Vec(Mesh->GetComponentTransform().InverseTransformPositionNoScale(Hip)),
+				FMath::RadiansToDegrees(State.FacingError), Wall.Turn.Elapsed, Wall.Turn.RightLoad());
 		}
 		static uint32 NextId = 0;
 		Wall.TraceId = ++NextId;
@@ -184,7 +206,7 @@ const FClimbSurfaceMap& URogueCharacterMoverComponent::RefreshHangContactMap()
 /**
  * Sample three tangent planes once on the game thread for both ceiling and forced hangs.
  * 1. Only real map coverage blocks the body. Retain the dominant plane for the recovery estimate.
- * 2. Measure the gap from the outside of the pelvis to its plane, accounting for the pelvis radius.
+ * 2. Allow for the pelvis radius and the natural clearance of a vertical hang under an overhang.
  * 3. Only a return to a brace requires the hips to be within reach of the wall.
  */
 void URogueCharacterMoverComponent::UpdateHangContacts()
@@ -254,8 +276,16 @@ void URogueCharacterMoverComponent::UpdateHangContacts()
 	{
 		return;
 	}
-	const double Gap = ((Hip - Wall.HipContact.Point) | Wall.HipContact.Normal) - Constraints->PelvisRadius;
-	ForcedHang.bPelvisNearWall = Gap <= Settings.RecoveryGap;
+	// A roof can stop rotating while the new wall still overhangs. Even at rest
+	// the hips are then clear of the wall. Only the extra outward swing should
+	// delay the first foothold. On a vertical wall the radius is the full allowance.
+	const FVector Pivot = (LeftHandPin.Location + RightHandPin.Location) * 0.5;
+	const FVector Up = GetUpDirection();
+	const FVector Normal = Wall.HipContact.Normal;
+	const double Drop = FMath::Max(0., (Pivot - Hip) | Up);
+	const double RestDistance = Drop * FMath::Max(0., -(Normal | Up));
+	const double Distance = (Hip - Wall.HipContact.Point) | Normal;
+	ForcedHang.bPelvisNearWall = Distance <= FMath::Max(double(Constraints->PelvisRadius), RestDistance) + Settings.RecoveryGap;
 }
 
 /**
@@ -484,6 +514,10 @@ bool URogueCharacterMoverComponent::PrepareForcedHangRecovery()
 {
 	if (ForcedHang.bCornerRest)
 	{
+		if (NeedsHangReorientation())
+		{
+			return false;
+		}
 		// Refresh the two faces after deformation. A lost crease can still have a usable face.
 		if (CatchCornerRest(RogueCornerRide::Crease))
 		{
@@ -521,6 +555,10 @@ bool URogueCharacterMoverComponent::PrepareForcedHangRecovery()
 		&& UpDot >= FMath::Cos(FMath::DegreesToRadians(static_cast<double>(Profile().GetUp.GetUpLieSlopeDegrees)));
 	const FVector Up = bRoof || bGround ? GetClimbWallUp(N) : FVector::VectorPlaneProject(GetUpDirection(), N).GetSafeNormal();
 	if (Up.IsZero() || N.IsZero() || (!bWalkable && !IsClimbableLean(N, true)))
+	{
+		return false;
+	}
+	if (!bGround && NeedsHangReorientation())
 	{
 		return false;
 	}
@@ -601,8 +639,11 @@ bool URogueCharacterMoverComponent::PrepareForcedHangRecovery()
 // Close the hands from their carried positions on a second jolt or lost foothold, keeping both anchors.
 void URogueCharacterMoverComponent::InterruptForcedHangRecovery()
 {
-	if (ForcedHang.IsWallRecovery() || ForcedHang.Retreat.bActive)
+	if (ForcedHang.Phase == EForcedHangPhase::Reorienting || ForcedHang.IsWallRecovery() || ForcedHang.Retreat.bActive)
 	{
+		// Restore both supports immediately. The visible hands close from their
+		// current positions while the rig carries the turn's angular momentum.
+		ForcedHang.Wall.Turn = {};
 		ForcedHang.Retreat = {};
 		ForcedHang.Phase = EForcedHangPhase::Swinging;
 		ForcedHang.Destination = EHangReturn::None;
@@ -886,6 +927,16 @@ void URogueCharacterMoverComponent::FForcedHangState::Advance(float Dt, double L
 	QuietTime = bQuiet ? QuietTime + Dt : 0.0;
 	SettledTime = bQuiet && (Settings.RecoverySwingSpeed <= 0.f || SwingSpeed <= Settings.RecoverySwingSpeed)
 		? SettledTime + Dt : 0.0;
+	if (Phase == EForcedHangPhase::Reorienting)
+	{
+		// Finish the entire hand exchange, then lower and rest before probing for feet.
+		if (Wall.Turn.Elapsed < Wall.Turn.LoweringEnd() + Settings.Reorientation.RelaxTime)
+		{
+			Wall.Turn.Elapsed += Dt;
+			return;
+		}
+		Wall.Turn = {};
+	}
 	// Keep the rod loaded until both ceiling hands have arrived. A new jolt
 	// interrupts the retreat before Advance, just as it does for a wall brace.
 	if (IsWallRecovery() || (Retreat.bActive && RecoveryTime < 1.0))
@@ -921,6 +972,9 @@ void URogueCharacterMoverComponent::FForcedHangState::Advance(float Dt, double L
 // the first acceleration sample if another jolt arrived on the next frame.
 void URogueCharacterMoverComponent::FForcedHangState::EndCatch()
 {
+	Wall.Turn = {};
+	bHasFacing = false;
+	FacingError = FacingRate = 0.;
 	Retreat = {};
 	Phase = EForcedHangPhase::Inactive;
 	ContactMap.bValid = false;
@@ -939,6 +993,7 @@ const TCHAR* URogueCharacterMoverComponent::FForcedHangState::PhaseName() const
 	case EForcedHangPhase::Catching: return TEXT("Catching");
 	case EForcedHangPhase::Swinging: return TEXT("Swinging");
 	case EForcedHangPhase::Settling: return TEXT("Settling");
+	case EForcedHangPhase::Reorienting: return TEXT("Reorienting");
 	case EForcedHangPhase::Recovering: return TEXT("Recovering");
 	default: return TEXT("Inactive");
 	}
@@ -947,23 +1002,33 @@ const TCHAR* URogueCharacterMoverComponent::FForcedHangState::PhaseName() const
 /**
  * Prepare the forced-hang mode once per pre-sim tick, before locomotion or IK.
  * 1. End an invalid or completed catch without clearing the surface velocity history.
- * 2. On a jolt, interrupt the current action and secure both grips. A wall starts
+ * 2. On a jolt or a roof rotating behind the climber, secure both grips. A wall starts
  *    the solver from the displayed pose. A ceiling keeps the running solver.
  * 3. Check ride load and body swing together. Ceiling recovery returns the load to both arms.
  *    Wall recovery starts in UpdateForcedHangRecovery after the foot probes.
  */
-void URogueCharacterMoverComponent::RefreshForcedHang()
+void URogueCharacterMoverComponent::RefreshForcedHang(bool bLeavingCeiling)
 {
 	auto& State = ForcedHang;
 	auto& Wall = State.Wall;
 	const auto& Settings = Profile().ForcedHang;
 	const FVector Normal = ClimbDominantSurfaceNormalCache.GetSafeNormal();
+	const bool bWasForced = HasForcedHangCatch();
+	const bool bSuspendedOnRide = State.Source.IsValid() && bDeadHangSuspended && DeadHangAlpha >= 0.95f;
+	// A slowly rotating roof can become a wall behind us without a release impulse.
+	// Compare headings before the smooth exit replaces the ceiling frame and grip order.
+	// Keep ceiling support until the usual recovery checks the live face and turns the body.
+	const bool bRearExit = bLeavingCeiling && bSuspendedOnRide && !bWasForced
+		&& (GetHangRight() | HangRecoveryRight()) < 0.;
+	if (bRearExit)
+	{
+		bClimbOnCeiling = bHangControlsMove = true;
+	}
 	const bool bCornerEligible = State.Source.IsValid() && IsCornerTurning() && !bLyingOnGround;
 	const bool bWallEligible = State.Source.IsValid() && IsClimbing() && bCanClimb && bClimbPinsArmed
 		&& !IsClimbEntryActive() && !bClimbOnCeiling && !bLyingOnGround && !ClimbTurnInPlace.bActive
 		&& !Normal.IsZero() && !bHangControlsMove;
-	const bool bCeilingEligible = State.Source.IsValid() && bHangControlsMove && bDeadHangSuspended && DeadHangAlpha >= 0.95f;
-	const bool bWasForced = HasForcedHangCatch();
+	const bool bCeilingEligible = bSuspendedOnRide && bHangControlsMove;
 	bool bMantleEligible = false;
 	if (State.Source.IsValid() && (IsMantling() || IsMantlingDown()))
 	{
@@ -999,7 +1064,7 @@ void URogueCharacterMoverComponent::RefreshForcedHang()
 		State.EndCatch();
 	}
 
-	if (Ratio >= 1.0)
+	if (Ratio >= 1.0 || bRearExit)
 	{
 		if (HasForcedHangCatch())
 		{

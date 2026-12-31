@@ -18,6 +18,15 @@ namespace RogueHangSwing
 		const FVector* Wrist;
 		const FVector* Speed;
 		double Dt;
+		// Current contraction of the rod spring, independent of reach and catch length.
+		double RodPull = 0.;
+		double TurnDelta = 0.;
+
+		FVector Pivot() const
+		{
+			return Drive.AtSupport(Wrist) + (Drive.Wall.IsCatch()
+				? Drive.Wall.Turn.SupportOffset(Drive.Wall.GripNormal) : FVector::ZeroVector);
+		}
 
 		FVector StartWrist(int32 Side) const { return Wrist[Side] - Speed[Side] * Dt; }
 		FVector SupportVelocity() const { return Drive.AtSupport(Speed); }

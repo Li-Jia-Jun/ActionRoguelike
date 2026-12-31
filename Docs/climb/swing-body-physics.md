@@ -23,12 +23,17 @@ stateDiagram-v2
         Catching --> Swinging : Palms reach rest grips
         Swinging --> Settling : Ride quiets down
         Settling --> Swinging : Ride picks up again
-        Settling --> Recovering : Body settles and target is valid
+        Settling --> Reorienting : Heading outside tolerance
+        Reorienting --> Settling : Recheck live facing after one turn
+        Reorienting --> Swinging : New jolt
+        Reorienting --> Inactive : Lost anchor
+        Reorienting --> Recovering : Facing restored and destination valid
+        Settling --> Recovering : No turn needed and destination valid
         Recovering --> Swinging : New jolt
         Recovering --> Swinging : Both footholds lost on wall
     }
     Climb --> ForcedHang : Release threshold crossed
-    HangTraverse --> ForcedHang : Release threshold crossed
+    HangTraverse --> ForcedHang : Release threshold crossed or roof turns behind climber
     Corner --> ForcedHang : Catch at committed rest
     MantleUp --> ForcedHang : Catch at start or destination
     MantleDown --> ForcedHang : Grip the moving lip
@@ -52,6 +57,8 @@ stateDiagram-v2
 **Swinging.** The surface carries the capsule and the anchors carry the grips. Control Rig advances the chest and pelvis. Normal climbing input cannot advance a stride, a ceiling reach or a corner strike. A second jolt during recovery resumes the swing with the current momentum.
 
 **Settling.** Speed and filtered acceleration must fall below **Recovery Fraction** of their release thresholds for **Recovery Delay**. The climber can still swing after the ride stops. Subtract the velocity of the grip midpoint from each body's measured velocity, then remove the component along the line from the grip midpoint to that body. Both the chest and pelvis must stay below **Recovery Swing Speed** for 0.08 s. This uses the [same tangential motion](#damping-fast-swings) that the solver damps. The quiet periods can overlap.
+
+**Reorienting.** If the suspended climber settles facing away from the desired heading, [turn in one exchange](#turning-back-to-the-wall). A new jolt interrupts the exchange and closes both hands again. A catch that began on a ceiling can finish on a wall, and vice versa.
 
 **Recovering.** Validate the destination while the rod still supports the body. By default the climber [regains each support in sequence](#limb-recovery). A ground return uses the timed blend. The anchors keep moving with the surface. A new jolt interrupts either path, and losing both footholds on a wall prompts a fresh evaluation.
 
@@ -85,6 +92,8 @@ The destination depends on where the grips ended up. For example, a wall can pit
 
 Start at the live grip midpoint. For a wall, project gravity's up direction onto the current surface and normalize it. Use that direction and the idle grip offsets to place the candidate capsule. Rebuild the surface map there and check capsule clearance, reachable grips and foot purchase. Close to horizontal, the projected direction becomes unreliable, so use the ceiling or ground rules instead.
 
+**Reaching the first foothold.** Under an overhang, the hips can hang directly below the grips and still be far from the wall. Multiply the vertical drop from the grip midpoint to the hips by the downward component of the surface normal. The larger of this distance and the pelvis radius gives the resting distance from the wall. Add **Recovery Gap** to get the maximum distance for starting a brace. For example, a 110 cm drop under a 30° overhang gives 55 cm of clearance to the pelvis center. With a 15 cm gap, recovery can start within 70 cm once the swing settles and the climber faces the wall.
+
 **Keeping the displayed pose steady.** After a 180° roll, putting the capsule upright can move its center by twice the idle hand height. The rig may still be evaluating a pose in the previous mesh frame. Publish the next grip targets in the new frame, but keep the mesh in its previous world transform until that pose has been sampled. Then restore the normal mesh transform before the next foot probes. This keeps the capsule adjustment out of the measured body velocity. The camera boom uses the usual climb easing.
 
 | Supported pose | Hand-off |
@@ -98,6 +107,23 @@ Start at the live grip midpoint. For a wall, project gravity's up direction onto
 **Returning to R1.** When the crease passes validation, `ShouldUseCornerPose()` selects the corner clip at its frozen middle frame while suspension still has full weight. Resolve each foot against its own face. If a clip has no baked contact, probe both faces from the destination stance before starting that foot's arc. The hanging toe may be too far away to find either face. `ForcedHang` keeps control while the corner pose becomes visible. `CornerTurning` resumes on the same frame so the player can continue or reverse.
 
 The pelvis gap is relevant when returning to a brace. Requiring a nearby wall or a valid foot for every destination would leave a climber over a gap stuck in forced hang. If a corner has deformed too far to hold R1, evaluate the reachable faces before giving up support.
+
+### Turning back to the wall
+
+The two masses tell us where the torso is. They cannot tell us which way it faces around the line from the chest to the grip midpoint. The solver carries this additional orientation in `RodTilt`. When the rod changes direction, rotate the previous frame just enough to follow it. After the hands finish moving, gravity can bring the chest below them with the back still against the wall.
+
+1. **Measure the displayed turn.** Before carrying the climber, Mover reads the shoulder line and the grip midpoint in the same frame. Project the shoulder line onto the plane perpendicular to the rod. Tilt the wall-facing shoulder line onto that plane using the rotation from gravity up to the rod. Measure the signed angle from the displayed line to the goal about the rod. This separates twist from a sideways lean. At a corner the goal uses the crease bisector.
+2. **Choose a heading.** The [shared turn action](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_HangReorientation.cpp) uses the current surface. A wall needs an inward facing. A ceiling preserves the climber’s navigation heading. A ground return skips this step. Measure the whole signed turn, up to 180°. Inside **Facing Tolerance** just wait for the shoulder turn to slow below 45°/s. For corrections up to 45° keep both hands loaded.
+3. **Prepare the exchange.** For a larger correction, look into the turn and load one hand. A left turn frees the right hand first. Reverse the roles for a right turn. The [rod spring](../../Source/ActionRoguelike/Player/Movement/RogueHangRodSupport.cpp) shortens over the first 18% of **Effort Duration**. The chest receives an outward push along the swing tangent from 18% to 44%. Both simulated masses keep responding to gravity and wall clearance.
+4. **Reach, transfer and follow.** Keep the two underlying anchors attached to the moving mesh. The visible lead hand lifts off, arcs toward a temporary grip 7 cm beside its final position, and lands. Transfer support to it before the other hand leaves. The second hand takes its final position and the first slides into place. The rod pivots under the loaded grip. The traveling hand contributes no spring force, reach constraint or arrival velocity. These compact grips use a local tangent plane, so their contacts are approximate on irregular surfaces.
+5. **Turn the shoulders.** The [turn clock](../../Source/ActionRoguelike/Player/Movement/RogueClimbHangReorientation.h) gives a continuous signed angle from 16% to 84% of the exchange. [Each physics substep](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp) applies the change in angle around the current rod. A player-requested ceiling turn uses the same phases with real roof contacts. It pauses at 90° during load transfer to avoid pulling a widely spaced wrist across the body.
+6. **Let the pelvis follow.** The [suspended rig](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.cpp) twists the pelvis and thighs around their tilted axes. The upper spine counter-rotates so the shoulder heading stays on the intended path. Only axial rotation uses this extra spring. The existing chest and pelvis positions still determine the spine direction.
+
+For each substep of length `dt`, let `q` be the pelvis angle relative to the shoulders, `v` its own angular velocity, and `Δθ` the shoulder turn. Integrate `v += (−ω²q − 2ζωv) × dt`, then `q += v × dt − Δθ`. Use `ω = 17 rad/s`, damping ratio `ζ = 0.78` and a ±35° twist limit. On a new jolt the shoulder rate coasts under damping and both hands return to the compact grip.
+
+The spring starts releasing as the shoulder turn ends. Lowering finishes at `1.2 × Effort Duration`, then **Relax Time** runs before the next recovery check. The next check measures the live heading again in case the surface moved during the turn.
+
+Use `game.climbing.DebugClimbRide 1` to see the requested angle, lead hand, push and pull on each `[HangTurn]` line. With `game.climbing.DebugHangSwing 1`, `HangPose.facingErrorDeg` measures visible facing, `effortTime` counts seconds since the pull and `support` gives the right-hand load fraction. `HangSim.twistDegPerSec` and `pelvisTwistDeg` show the shoulder rate around the rod and the pelvis lag.
 
 ### Limb recovery
 
@@ -258,11 +284,11 @@ For example, if the hand swings 10 cm right and 5 cm down, [Mover calculates `Ri
 
 The wrists tell us **where the climber is attached**. They cannot tell us **where the wall is under the pelvis**. Imagine the hands on a giant's kneecap and the pelvis hanging in front of the shin. The surface can curve away below the hands or the shin can swing toward the climber. A single plane through the palms would give the same answer in both cases.
 
-At rest the climb map samples the full width at the hands and feet, with a narrow strip between them. A swing can carry the pelvis outside that strip while there is still solid skin beneath it. During a forced catch, [Mover builds a separate contact map](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_ForcedHang.cpp#L140) centered between the two pinned palms. Each row spans the full width. **Forced Hang → Contact Map Half Extent** defaults to 150 cm from the center to each edge. That gives a 300 × 300 cm square with 13 × 13 samples, 25 cm apart along the surface. Increasing the extent spreads the same samples farther apart.
+At rest the climb map samples the full width at the hands and feet, with a narrow strip between them. A swing can carry the pelvis outside that strip while there is still solid skin beneath it. During a forced catch, [Mover builds a separate contact map](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_ForcedHang.cpp#L175) centered between the two pinned palms. Each row spans the full width. **Forced Hang → Contact Map Half Extent** defaults to 150 cm from the center to each edge. That gives a 300 × 300 cm square with 13 × 13 samples, 25 cm apart along the surface. Increasing the extent spreads the same samples farther apart.
 
 A rigid mover carries the grid with it. On an animated mesh, Mover samples the skin each update because the surface under the hips can move independently of the grips. If the grip row finds no surface, Mover uses the ordinary map for that update. Regular ceiling travel, grip planning and recovery placement keep using the climb map. At a corner's middle rest the solver uses the two adjoining faces. Enable `game.climbing.DebugDraw 1` and `game.climbing.DebugSurfaceMap 1` to see the grid used for body contacts during a catch.
 
-1. **Choose where to look.** On the game thread, [Mover](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_ForcedHang.cpp#L177) reads the last displayed pose. The chest sample is 7.5 cm below the shoulder midpoint. The hip sample is at the pelvis bone. Halfway between them is the abdomen sample. These are search locations for the map. The simulation retains its own positions and velocities.
+1. **Choose where to look.** On the game thread, [Mover](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_ForcedHang.cpp#L212) reads the last displayed pose. The chest sample is 7.5 cm below the shoulder midpoint. The hip sample is at the pelvis bone. Halfway between them is the abdomen sample. These are search locations for the map. The simulation retains its own positions and velocities.
 2. **Look up a local surface.** For each location, [`Locate`](../../Source/ActionRoguelike/Player/Movement/RogueClimbSurfaceMap.cpp#L760) finds coordinates on the grid wrapped around the skin. [`Sample`](../../Source/ActionRoguelike/Player/Movement/RogueClimbSurfaceMap.cpp#L556) interpolates a point `P`, outward unit normal `N` and coverage. A point and a normal define a tangent plane. The three planes coincide under a flat roof and can face different directions around a knee.
 3. **Decide whether to trust the plane.** Only samples within the map bounds, with at least 50% coverage and normals facing the same side as the climb surface, can constrain motion. The map can extend its edge tangent to guide a reach. Treating that extension as solid could make the climber hit an invisible wall past an edge.
 4. **Pass a snapshot to Control Rig.** Each `FRogueHangContact` carries `Point`, `Normal`, `Radius` and `bConstrain`. These travel in `Frame.Drive.Wall` for ceiling and wall hangs. The worker thread can run every physics substep using these values alone. Only the game thread traces the map. The sphere tests add no traces inside the solver. The lower legs and feet have no contact spheres and can still clip a protrusion.
@@ -281,18 +307,18 @@ The rig rebuilds `Frame` each evaluation. [The rig node keeps `Swing`](../../Sou
 Swing.Advance(Frame, ExecuteContext.GetDeltaTime<float>());
 ```
 
-[On a regular ceiling entry](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L416), the hip starts directly below the chest.
+[On a regular ceiling entry](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L458), the hip starts directly below the chest.
 
 ```cpp
 Chest = Frame.RestChest;
 Hip = Chest - Frame.Up * Frame.SpineLength;
 ```
 
-On subsequent evaluations, [`Advance`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L468) divides the full frame time into equal substeps of [at most 1/240 second](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L13). For an exact 1/60 s interval, [`Integrate`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L110) takes four steps. A slightly longer interval can round up to five. At 90 fps it runs three times at 3.70 ms each. The solver interpolates the supporting wrists and stride progress so the final substep reaches the current pose every frame. No time carries over to the next evaluation.
+On subsequent evaluations, [`Advance`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L506) divides the full frame time into equal substeps of [at most 1/240 second](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L13). For an exact 1/60 s interval, [`Integrate`](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L146) takes four steps. A slightly longer interval can round up to five. At 90 fps it runs three times at 3.70 ms each. The solver interpolates the supporting wrists and stride progress so the final substep reaches the current pose every frame. No time carries over to the next evaluation.
 
 1. **Ceiling travel uses separate arm springs.** [Each loaded arm acts like a damped spring](../../Source/ActionRoguelike/Player/Movement/RogueHangArmSupport.cpp#L37). The solver measures the wrist and shoulder at the start of the substep, then checks reach at the end. Its pull can move the chest and turn it because the force acts at the shoulder. A free wrist contributes no force or torque.
-2. **The hip swings below the chest.** [The solver updates velocities from forces, then positions from velocities](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L176). The hip can lag behind a moving chest even if the chest stays level. The solver enforces the spine length and the supporting arms' reach limits.
-3. **The thighs trail the hip.** The hip swinging below the chest is the second pendulum. [Both thighs share a separate angular spring](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L99) driven by hip acceleration. `LegLean` is its rotation in radians and `LegRate` is its rate in radians per second. The thighs exert no force back on the hip.
+2. **The hip swings below the chest.** [The solver updates velocities from forces, then positions from velocities](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L212). The hip can lag behind a moving chest even if the chest stays level. The solver enforces the spine length and the supporting arms' reach limits.
+3. **The thighs trail the hip.** The hip swinging below the chest is the second pendulum. [Both thighs share a separate angular spring](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L135) driven by hip acceleration. `LegLean` is its rotation in radians and `LegRate` is its rate in radians per second. The thighs exert no force back on the hip.
 
 ### Moving wall entry
 
@@ -300,19 +326,19 @@ On subsequent evaluations, [`Advance`](../../Source/ActionRoguelike/Player/Movem
 
 The mover resolves the rest grips from the braced idle clip and estimates each new hold's first frame of travel from the translation and rotation of the ride. The hold then follows its own surface anchor. During **Rest Grip Blend Time**, the visible palms ease from the interrupted stride toward the common pivot. The rig reconstructs the two anchored wrists before integration, so drawing the hands together cannot inject extra momentum into the swing.
 
-On release, [the solver](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L361) initializes from those positions and velocities. It subtracts each hold's travel from the current wrist target to reconstruct where the grip started this step. Both hands stay loaded. The first substep can already apply tension at the shoulders while the rendered pose is only beginning to blend. The moving wrists supply force and torque once. Adding the anchor acceleration again as a force would double-count the ride.
+On release, [the solver](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L398) initializes from those positions and velocities. It subtracts each hold's travel from the current wrist target to reconstruct where the grip started this step. Both hands stay loaded. The first substep can already apply tension at the shoulders while the rendered pose is only beginning to blend. The moving wrists supply force and torque once. Adding the anchor acceleration again as a force would double-count the ride.
 
 Imagine the wall moving rapidly to your right. The hands travel right with it. The pelvis initially lags to the left, then swings past the grips when the wall stops. If the wall translates steadily, the body eventually travels at the same speed. The speed threshold can still keep the feet off the wall.
 
 ### Virtual rod for forced hangs
 
-[One integrator](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L110) advances the chest and hip in both modes. Ceiling travel uses the two arm springs. A forced wall catch immediately selects [midpoint support](../../Source/ActionRoguelike/Player/Movement/RogueHangRodSupport.cpp). The virtual rod joins the wrist midpoint to the raised shoulder midpoint. It adds no mass.
+[One integrator](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp) advances the chest and hip in both modes. Ceiling travel uses two arm springs. A forced wall catch immediately selects [rod support](../../Source/ActionRoguelike/Player/Movement/RogueHangRodSupport.cpp). The virtual rod joins the wrist midpoint to the raised shoulder midpoint. During a turn the pivot transfers to the supporting hand. The rod adds no mass.
 
 1. **Catch.** Measure the rod before the wall carries the grips. Start with that distance and ease the spring's equilibrium length toward the rig's two-hand rest with a 75 ms time constant. Keep the incoming chest and hip velocities.
 2. **Grip spacing.** Keep both original holds attached to the surface. Their midpoint carries the climber. Take the unit direction from left shoulder to right shoulder and project it onto the grip plane. Multiply by half of **Moving Surface → Forced Hang → Grip Spacing**. Add this offset for the right hand and subtract it for the left. The solver uses the same rule around the wrist midpoint.
 3. **Force and orientation.** The midpoint spring uses the stiffness and damping of two parallel arm springs and supports the full weight. At full rod weight, the pull passes through the chest center. The rig measures an axis perpendicular to the raised shoulder line. Rotating that axis toward the pivot keeps the shoulders square to the rod, even when the torso tilts past the free chest spring's rotation limit. The shoulder cone still limits how far the spine bends relative to the rod.
-4. **Reach.** Intersect the swing ray with both arm reach spheres. The first arm to straighten limits the rod length. Retract along the ray and remove only the radial speed that would continue stretching either arm. At full rod support, the anchors supply the pivot velocity and the rotating shoulders supply the relative motion of the compact pair.
-5. **Displayed pose.** Apply [wall clearance](hang.md#wall-clearance-during-giant-swings), aim the shoulders at the pivot and pose both hands. Rotating a palm shifts its wrist. Aim the shoulders again at the new wrist midpoint before checking the visible arm spans. If retracting toward the grips would push the torso into the wall, alternate corrections against the local contact planes and arm lengths. This pass leaves the simulation's momentum alone.
+4. **Reach.** Intersect the swing ray with the reach spheres of the loaded arms. The first arm to straighten limits the rod length. Retract along the ray and remove only the radial speed that would continue stretching an arm. While one hand is in flight, only the supporting arm limits the rod. The two ride anchors still supply surface velocity.
+5. **Displayed pose.** Apply [wall clearance](hang.md#wall-clearance-during-giant-swings), aim the shoulders at the pivot and pose both hands. Rotating a palm shifts its wrist. Aim the shoulders again at the load-weighted wrist position. Limit the traveling wrist to its available span. If retracting toward the grips would push the torso into the wall, alternate corrections against the local contact planes and support lengths. This pass leaves the simulation's momentum alone.
 
 With **0 cm** spacing, each virtual arm forms a right triangle with the rod and half the shoulder width. For two equal 61.7 cm arms and 38 cm shoulders, the longest rod is `sqrt(61.7² − 19²) ≈ 58.7 cm`. The visible wrists can still differ from this ideal triangle because each palm has its own offset.
 
@@ -336,9 +362,13 @@ In the `[HangPose]` log, `targetL` and `targetR` are the inputs from Mover. They
 
 ### Switching support under a moving ceiling
 
-If the climber is already hanging, the simulation has valid positions, velocities and shoulder rotation. [`RefreshForcedHang`](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_ForcedHang.cpp) checks the same speed and acceleration thresholds as the wall catch. A jolt cancels the remaining capsule pull and [secures two holds](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_HangTraverse.cpp#L223) immediately. During a lead reach the hand returns to its previous grip. During follow it takes the planned landing. The visible hands ease into the rotating grip as support transfers to the rod.
+If the climber is already hanging, the simulation has valid positions, velocities and shoulder rotation. [`RefreshForcedHang`](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_ForcedHang.cpp) checks the same speed and acceleration thresholds as the wall catch. A jolt cancels the remaining capsule pull and [secures two holds](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_HangTraverse.cpp) immediately. During a lead reach the hand returns to its previous grip. During follow it takes the planned landing. The visible hands ease into the rotating grip as support transfers to the rod.
+
+A rotating ceiling can also carry the climber into a wall exit **below both release thresholds**. Compare the hanging right axis with the right axis of the upright wall pose before changing the capsule. A negative dot product puts the wall behind the climber. In that case, keep the ceiling grips and use the same catch. A front-facing exit still uses the ordinary smooth transfer.
 
 For the first step the solver reconstructs the secured wrists before the carry. This keeps the interrupted hand arc out of the estimated support velocity. It measures the initial rod length from the existing chest and rotated shoulder offsets. It then blends the two support loads over 0.15 s.
+
+Keep the original ceiling heading while the arms still carry any load. Switching their reference to the opposite heading would flip the shoulders for a frame. Once the rod has full support it can change reference while preserving the visible orientation. The [reorientation sequence](#turning-back-to-the-wall) then rotates the body.
 
 ```text
 w = smoothstep(0, 1, blend progress)
@@ -487,7 +517,7 @@ Only the first pass applies soft resistance. The remaining passes enforce geomet
 
 At 6 m/s, the wall moves **6.67 cm per frame** at 90 fps. The old solver ran only whole 1/240 s steps and carried leftover time into the next frame. That produced a repeating **2, 3, 3** step pattern. Even a hip moving at exactly the wall's speed would advance **5, 7.5, 7.5 cm**. It kept up over three frames but visibly slipped back and forth relative to the wall.
 
-The [semi-fixed solver](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L468) takes three equal 3.70 ms steps at 90 fps, so the hip and grips finish each frame at the same time. Within each step, both support models sample the wrists and shoulders at the same instant. Sampling the wrist one step ahead had pulled the body slightly ahead of the wall.
+The [semi-fixed solver](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L506) takes three equal 3.70 ms steps at 90 fps, so the hip and grips finish each frame at the same time. Within each step, both support models sample the wrists and shoulders at the same instant. Sampling the wrist one step ahead had pulled the body slightly ahead of the wall.
 
 The [HangSwing test](../../Source/ActionRoguelike/Player/Movement/RogueClimbSuspensionTests.cpp#L100) lets the initial swing decay for four seconds, then compares adjacent simulated hip positions before IK. It measures the length of the difference between two displacement vectors, in cm per frame.
 
@@ -501,7 +531,7 @@ On the 90 fps ride, the **maximum travel error fell from 1.695 cm to 0.046 cm**.
 
 `TestClimbPendulum` swings the wall around a distant pivot. A grip traveling at 2,700 cm/s moves 45 cm at 60 fps and 90 cm at 30 fps. Resetting the pendulum on every step longer than 55 cm would repeatedly drop the climber back into the rest pose at the lower frame rate.
 
-Mover sends the displacement of each anchored hand and the duration of that sample. The rig uses that duration for the forced swing even if it receives the sample one frame later. For a step over 55 cm, [the solver](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L398) checks each wrist against two predictions.
+Mover sends the displacement of each anchored hand and the duration of that sample. The rig uses that duration for the forced swing even if it receives the sample one frame later. For a step over 55 cm, [the solver](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L435) checks each wrist against two predictions.
 
 - The current surface motion should account for the displacement.
 - The previous grip velocity multiplied by the new sample duration should predict a similar displacement.
@@ -539,7 +569,7 @@ World-space lengths are in cm, time in seconds, masses in kg and angles in radia
 There are two different rotations to watch in `TestClimbPendulum`.
 
 1. **The wall rolls 90°.** The incoming animation can put one shoulder directly above the other. The [suspended pose](../../Source/ActionRoguelike/Player/Movement/RigUnit_RogueClimbSuspendedIdle.cpp#L65) uses Mover’s horizontal heading and gravity to orient the body. It only needs a horizontal component of the shoulder line when the heading is missing. Skipping the rig here would show the underlying clip for several frames and leave the simulation far behind the hands.
-2. **The body swings upside down.** Near a 180° turn, tiny position changes can change the axis of the shortest rotation from world up. [Each substep](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L192) rotates the previous rod frame just enough to follow the new chest-to-grip direction. The shoulders, spine, head, thighs and angular limits use that shared orientation. Once the chest is below the hands, the solver gradually removes accumulated twist. The two simulated masses and the hand anchors still determine the swing.
+2. **The body swings upside down.** Near a 180° turn, tiny position changes can change the axis of the shortest rotation from world up. [Each substep](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp) transports the previous rod frame to the new chest-to-grip direction. A change in the wall or ceiling reference heading preserves the displayed orientation. The rod retains accumulated twist until [reorientation](#turning-back-to-the-wall).
 
 ### Applying the pose
 
@@ -627,6 +657,6 @@ Follow a stride led by the **right hand**. The curves show how much [`ArmLength(
 | Follow | Swings to the matching grip. | Eases from −4.4 cm to −3.8 cm while carrying the body. |
 | Settle | Lands and returns from its catch length to baseline. | Returns to baseline. Both targets then stay there for the rest of the phase. |
 
-**Why are the catch markers open?** [`Advance()` measures the arm at contact](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L461), so the starting target depends on the landing pose. The diagram assumes a 60 cm catch and a 58 cm baseline. That gives +2 cm at an ordinary catch. For the [forward handoff](../../Source/ActionRoguelike/Player/Movement/RogueHangArmSupport.cpp#L76), the solver subtracts twice the preload so the new arm takes the load immediately. With 2 cm of preload, the target starts at 56 cm, or −2 cm on the chart.
+**Why are the catch markers open?** [`Advance()` measures the arm at contact](../../Source/ActionRoguelike/Player/Movement/RogueHangSwing.cpp#L496), so the starting target depends on the landing pose. The diagram assumes a 60 cm catch and a 58 cm baseline. That gives +2 cm at an ordinary catch. For the [forward handoff](../../Source/ActionRoguelike/Player/Movement/RogueHangArmSupport.cpp#L76), the solver subtracts twice the preload so the new arm takes the load immediately. With 2 cm of preload, the target starts at 56 cm, or −2 cm on the chart.
 
 The chart uses the [default phase durations](../../Source/ActionRoguelike/Player/Movement/ClimbSettings/RogueClimbLocomotionSettings.h#L216), [eased phase progress](../../Source/ActionRoguelike/Player/Movement/RogueCharacterMoverComponent_HangTraverse.cpp#L372) and `ArmContraction = 1`. Halving `ArmContraction` turns the −5.6 cm reach target into −2.8 cm. The +5.5 cm and +6 cm unloading offsets keep their full values.

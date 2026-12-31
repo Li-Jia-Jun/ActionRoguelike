@@ -11,6 +11,33 @@
 
 namespace
 {
+	constexpr int32 OrbitCase = static_cast<int32>(ERogueSwingTestMove::Orbit) + 1;
+
+	// Sweep the grips around the climber without turning the wall. Two laps
+	// build up twist as the rod swings in different planes. Ease the start
+	// and stop so the impulse doesn't depend on the frame rate.
+	struct FOrbitRide
+	{
+		static constexpr double Radius = 113.;
+		static constexpr double Period = 1.2;
+		static constexpr double Ramp = 0.16;
+		static constexpr double Omega = 2. * UE_DOUBLE_PI / Period;
+		static constexpr double Duration = 2. * Period + Ramp;
+
+		static FVector Offset(double Time)
+		{
+			if (Time >= Duration) { return FVector::ZeroVector; }
+			// Integrate a trapezoidal angular speed. Each ramp covers half
+			// the angle it would at full speed, so the two laps end at home.
+			const double Travel = Time < Ramp ? FMath::Square(Time) / (2. * Ramp)
+				: Time < Duration - Ramp ? Time - Ramp * 0.5
+				: 2. * Period - FMath::Square(Duration - Time) / (2. * Ramp);
+			double Sin, Cos;
+			FMath::SinCos(&Sin, &Cos, Omega * Travel);
+			return FVector(1. - Cos, Sin, 0.) * Radius;
+		}
+	};
+
 	// Share the path parameters between the readout and the actual ride.
 	struct FLinearRide
 	{
@@ -69,7 +96,7 @@ ARogueClimbSwingTestWall::ARogueClimbSwingTestWall()
 double ARogueClimbSwingTestWall::SpeedScale(int32 Number) const
 {
 	const float Scales[] = { SideSpeedScale, AwaySpeedScale, CruiseSpeedScale, YawSpeedScale, RollSpeedScale, UpSpeedScale, DownSpeedScale,
-		CeilingSpeedScale, GroundSpeedScale, InvertSpeedScale };
+		CeilingSpeedScale, GroundSpeedScale, InvertSpeedScale, OrbitSpeedScale };
 	static_assert(UE_ARRAY_COUNT(Scales) == static_cast<int32>(ERogueSwingTestMove::Count));
 	return FMath::Max(0.01f, Scales[Number - 1]);
 }
@@ -82,7 +109,14 @@ void ARogueClimbSwingTestWall::RefreshMotionPeaks()
 	{
 		const double Scale = SpeedScale(Number);
 		FString& Text = PeakMotion[Number - 1];
-		if (Number == 4 || Number == 5 || Number >= 8)
+		if (Number == OrbitCase)
+		{
+			// Radial and tangential acceleration are perpendicular at the end of the ramp.
+			const double Speed = FOrbitRide::Radius * FOrbitRide::Omega * Scale;
+			const double Acceleration = Speed * Scale * FMath::Sqrt(FMath::Square(FOrbitRide::Omega) + FMath::Square(1. / FOrbitRide::Ramp));
+			Text = FString::Printf(TEXT("%.0f cm/s   %.0f cm/s²"), Speed, Acceleration);
+		}
+		else if (Number == 4 || Number == 5 || Number >= 8)
 		{
 			const FTurningRide Ride(Number, HalfSize);
 			const double Frequency = UE_DOUBLE_PI * Scale / Ride.Duration;
@@ -133,6 +167,12 @@ void ARogueClimbSwingTestWall::BeginPlay()
 
 FTransform ARogueClimbSwingTestWall::MotionAt(double Time, double& OutDuration) const
 {
+	if (ActiveCase == OrbitCase)
+	{
+		OutDuration = FOrbitRide::Duration;
+		return FTransform(FOrbitRide::Offset(Time));
+	}
+
 	const bool bVertical = ActiveCase == 6 || ActiveCase == 7;
 	if (ActiveCase <= 3 || bVertical)
 	{
@@ -207,7 +247,7 @@ void ARogueClimbSwingTestWall::Tick(float DeltaSeconds)
 			return;
 		}
 		const FKey Keys[] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four, EKeys::Five, EKeys::Six, EKeys::Seven,
-			EKeys::Eight, EKeys::Nine, EKeys::I };
+			EKeys::Eight, EKeys::Nine, EKeys::I, EKeys::O };
 		static_assert(UE_ARRAY_COUNT(Keys) == static_cast<int32>(ERogueSwingTestMove::Count));
 		for (int32 Index = 0; Index < UE_ARRAY_COUNT(Keys); ++Index)
 		{

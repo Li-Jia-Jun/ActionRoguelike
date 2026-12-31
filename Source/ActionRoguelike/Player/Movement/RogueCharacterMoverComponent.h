@@ -1195,8 +1195,9 @@ protected:
 	void SecureCeilingCatch();
 	double HangLoadRatio(double& OutAcceleration) const;
 	void SampleClimbRide(const FRogueRideMotion* Motion);
-	void RefreshForcedHang();
+	void RefreshForcedHang(bool bLeavingCeiling);
 	void BeginForcedHang(bool bCeiling);
+	bool NeedsHangReorientation();
 	bool PrepareForcedHangRecovery();
 	bool CatchCornerRest(RogueCornerRide::Type Spot);
 	bool CatchMantle();
@@ -1214,6 +1215,9 @@ protected:
 	FVector GetHangRight() const;
 	bool PlanHangStep(const FVector2D& Heading);
 	bool PlanHangTurn();
+	void AdvanceHangTurn();
+	static void LandHangGrip(FClimbLimbPin& Pin);
+	FVector HangRecoveryRight() const;
 	void PublishHangPose(const FTransform& MeshTransform);
 
 	// Debug (game.climbing.DebugShake): one log line per tick with the body's move and turn in the climb frame, the frame's
@@ -1545,7 +1549,7 @@ protected:
 	// The spine's bend, published with the chest rotation (eased out after a cancel).
 	float ClimbTurnInPlaceBend = 0.0f;
 	bool bClimbOnCeiling = false;
-	enum class EForcedHangPhase : uint8 { Inactive, Catching, Swinging, Settling, Recovering };
+	enum class EForcedHangPhase : uint8 { Inactive, Catching, Swinging, Settling, Reorienting, Recovering };
 	enum class EHangReturn : uint8 { None, Wall, LowerBody, Ceiling, Ground, Corner };
 	// Recovery owns a separate step so idle input and the reach leash cannot
 	// release either of the two anchors carrying the rod. Indices are RogueClimbLimb.
@@ -1571,6 +1575,10 @@ protected:
 		double QuietTime = 0.0;
 		double SwingSpeed = 0.0;
 		double SettledTime = 0.0;
+		// Signed turn from the displayed shoulders to the wall, measured before the next carry.
+		double FacingError = 0.;
+		double FacingRate = 0.;
+		bool bHasFacing = false;
 		FClimbSurfaceMap ContactMap; // Grip-centered, used only by the three body spheres during a catch.
 		EHangReturn Destination = EHangReturn::None;
 		bool bCornerRest = false;
@@ -1631,7 +1639,7 @@ protected:
 		bool bRightLeads = false;
 		bool bForwardTransfer = false; // release the trailing hand at the catch, before the pull
 		bool bAligning = false; // move each hand toward the shared row, without a capsule pull
-		bool bTurning = false;
+		FRogueHangReorientation Turn;
 	};
 	FHangStep HangStep;
 	FVector HangMoveDelta = FVector::ZeroVector;
