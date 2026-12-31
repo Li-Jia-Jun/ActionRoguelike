@@ -409,6 +409,20 @@ class ACTIONROGUELIKE_API URogueCharacterMoverComponent : public UCharacterMover
 public:
 	URogueCharacterMoverComponent();
 
+	/** Actor tag for all of an actor's floors, or component tag for a single floor. Forces slow crouch and prevents jumping. */
+	static const FName CrouchSurfaceTag;
+
+	static bool IsCrouchSurface(const UPrimitiveComponent* Surface);
+
+	UFUNCTION(BlueprintPure, Category = "Mover|Walking")
+	bool IsOnCrouchSurface() const;
+
+	// Effective locomotion stance includes Mover's own crouch and the floor's visual crouch.
+	virtual bool IsCrouching() const override;
+	bool ShouldCrouchOnLanding(const UPrimitiveComponent* Surface) const;
+
+	virtual bool CanActorJump() const override;
+
 	// Shared authored settings. Unassigned components use the native defaults.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mover|Climbing")
 	TObjectPtr<URogueClimbProfile> ClimbProfile;
@@ -662,7 +676,7 @@ public:
 	// montage has fired MantleUprightBlendEventTag (an anim "Send Gameplay Event" notify routed through the action system).
 	bool ShouldMantleBlendUpright() const { return !Profile().MantleUp.MantleUprightBlendEventTag.IsValid() || bMantleUprightBlendRequested; }
 
-	UAnimMontage* GetMantleMontage() const { return Profile().MantleUp.MantleMontage; }
+	UAnimMontage* GetMantleMontage() const;
 
 	UMotionWarpingComponent* GetMotionWarping() const { return MotionWarpingComp; }
 
@@ -733,7 +747,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|MantleDown")
 	bool IsMantleDownAvailable() const { return bMantleDownAvailable; }
 
-	UAnimMontage* GetMantleDownMontage() const { return Profile().MantleDown.MantleDownMontage; }
+	UAnimMontage* GetMantleDownMontage() const;
 
 	// Plays the mantle-down montage on the mesh, queues the anim-root-motion layered move, and sets the two warp targets
 	// (edge/lip then hang) from the cached probe result. Called by URogueMantleDownTransition::Trigger on entry. Returns
@@ -802,6 +816,7 @@ protected:
 	friend class FRogueClimbSharpCaseTest;
 	friend class FRogueClimbLegBlendTest;
 	friend class FRogueClimbDirectionTest;
+	friend class FRogueMantleStanceTest;
 #endif
 
 	UFUNCTION()
@@ -1939,6 +1954,13 @@ protected:
 	// Up and down probe in mutually exclusive modes. Keep the last actual face hit below the lip,
 	// including its component and triangle, before applying any animation offsets to the targets.
 	FHitResult MantleLipHit;
+
+	// The ground probe stops running on entry. Keep the actual playing clip for the entire traversal.
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> ActiveMantleMontage = nullptr;
+
+	bool bCrouchOnMantleLanding = false;
+
 	// Mantle up switches from the wall start to the landing when its first warp ends.
 	// Mantle down uses the wall frame at the lip throughout. X points into the face and Z toward the head.
 	struct FMantleCatch

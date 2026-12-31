@@ -125,6 +125,8 @@ TAutoConsoleVariable<bool> CVarClimbingDebugRide(TEXT("game.climbing.DebugClimbR
 
 DECLARE_CYCLE_STAT(TEXT("Climb: ride the skin (carry + anchors)"), STAT_ClimbRideSkin, STATGROUP_RogueClimbSurface);
 
+const FName URogueCharacterMoverComponent::CrouchSurfaceTag(TEXT("Movement.CrouchSurface"));
+
 
 URogueCharacterMoverComponent::URogueCharacterMoverComponent()
 {
@@ -269,6 +271,49 @@ void URogueCharacterMoverComponent::BeginPlay()
 			ClimbCameraBoomBaseLocation = Boom->GetRelativeLocation();
 		}
 	}
+}
+
+bool URogueCharacterMoverComponent::IsCrouchSurface(const UPrimitiveComponent* Surface)
+{
+	const AActor* Owner = Surface ? Surface->GetOwner() : nullptr;
+	return Surface && (Surface->ComponentHasTag(CrouchSurfaceTag) || (Owner && Owner->ActorHasTag(CrouchSurfaceTag)));
+}
+
+bool URogueCharacterMoverComponent::IsOnCrouchSurface() const
+{
+	if (!IsOnGround())
+	{
+		return false;
+	}
+
+	// Only dynamic floors become movement bases. Static floors are in Mover's cached floor hit.
+	const UPrimitiveComponent* Floor = GetMovementBase();
+	if (!Floor)
+	{
+		FHitResult FloorHit;
+		if (TryGetFloorCheckHitResult(FloorHit))
+		{
+			Floor = FloorHit.GetComponent();
+		}
+	}
+
+	return IsCrouchSurface(Floor);
+}
+
+bool URogueCharacterMoverComponent::IsCrouching() const
+{
+	return Super::IsCrouching() || IsOnCrouchSurface();
+}
+
+bool URogueCharacterMoverComponent::ShouldCrouchOnLanding(const UPrimitiveComponent* Surface) const
+{
+	// The destination owns the surface policy, even when the climb started on another actor.
+	return Super::IsCrouching() || IsCrouchSurface(Surface);
+}
+
+bool URogueCharacterMoverComponent::CanActorJump() const
+{
+	return Super::CanActorJump() && !IsOnCrouchSurface();
 }
 
 // Mode queries go through the active mode's gameplay tags (Mover's own IsOnGround/IsAirborne pattern), not mode names:
@@ -859,6 +904,11 @@ FCollisionQueryParams URogueCharacterMoverComponent::MakeCapsuleQueryParams() co
 
 void URogueCharacterMoverComponent::HandleMovementModeChanged(const FName& PreviousMovementModeName, const FName& NewMovementModeName)
 {
+	if (PreviousMovementModeName == URogueMantleMode::ModeName || PreviousMovementModeName == URogueMantleDownMode::ModeName)
+	{
+		ActiveMantleMontage = nullptr;
+	}
+
 	// The new mode's own tags: the sync state (IsInClimbState) only carries the switch once this sim tick ends, and the new
 	// mode moves the capsule before that.
 	const UBaseMovementMode* NewMode = FindMovementModeByName(NewMovementModeName);
@@ -4803,7 +4853,7 @@ float URogueCharacterMoverComponent::GetClimbExitFadeSpeed() const
 	// Only the hand-off into a mantle up or a get-up: its montage crossfades the climb pose out over its own Blend In (Montage_Play
 	// uses the asset's), so the climb's IK and weight shift fade with it - FInterpTo's 3 time constants = ~95% in that time. With
 	// an Inertialization blend-in the time is the inertialization's, which settles over about the same span.
-	const UAnimMontage* Montage = IsMantling() ? Profile().MantleUp.MantleMontage.Get() : IsGettingUp() ? GetGetUpMontage() : nullptr;
+	const UAnimMontage* Montage = IsMantling() ? ActiveMantleMontage.Get() : IsGettingUp() ? GetGetUpMontage() : nullptr;
 	if (!Montage)
 	{
 		return 0.0f;
@@ -7500,6 +7550,10 @@ void URogueCharacterMoverComponent::RefreshMantleProbe()
 
 	if (bMantleLedgeAvailable)
 	{
+		// A rim may touch a different component from the floor supporting the capsule.
+		const FHitResult& LandingHit = bRestOnRim ? GroundHit : SweepHit;
+		bCrouchOnMantleLanding = ShouldCrouchOnLanding(LandingHit.GetComponent());
+
 		// Face away from the wall (onto the ledge), kept vertical - same convention as the climb mode's orientation.
 		const FRotator LandingRot = UMovementUtils::ApplyGravityToOrientationIntent((-WallNormal).ToOrientationRotator(), GetWorldToGravityTransform(), true);
 		const FQuat LandingQuat = LandingRot.Quaternion();
@@ -7657,7 +7711,8 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 	bMantleDownAvailable = false;
 
 	const USceneComponent* Updated = GetUpdatedComponent();
-	if (!Updated || !MantleDownSettings.MantleDownMontage)
+	// A standing fallback covers both stances. Only check the floor here for a crouch-only profile.
+	if (!Updated || (!MantleDownSettings.MantleDownMontage && !GetMantleDownMontage()))
 	{
 		return;
 	}
@@ -7850,10 +7905,33 @@ void URogueCharacterMoverComponent::RefreshMantleDownProbe()
 #endif
 }
 
+UAnimMontage* URogueCharacterMoverComponent::GetMantleMontage() const
+{
+	if (IsMantling())
+	{
+		return ActiveMantleMontage.Get();
+	}
+	const auto& Settings = Profile().MantleUp;
+	return bMantleLedgeAvailable && bCrouchOnMantleLanding && Settings.MantleCrouchMontage
+		? Settings.MantleCrouchMontage.Get() : Settings.MantleMontage.Get();
+}
+
+UAnimMontage* URogueCharacterMoverComponent::GetMantleDownMontage() const
+{
+	if (IsMantlingDown())
+	{
+		return ActiveMantleMontage.Get();
+	}
+	const auto& Settings = Profile().MantleDown;
+	return Settings.MantleDownCrouchMontage && IsCrouching()
+		? Settings.MantleDownCrouchMontage.Get() : Settings.MantleDownMontage.Get();
+}
+
 bool URogueCharacterMoverComponent::BeginMantle()
 {
 	const auto& MantleUpSettings = Profile().MantleUp;
-	if (!MantleUpSettings.MantleMontage || !MotionWarpingComp || !CacheOwnerCharacter)
+	UAnimMontage* Montage = GetMantleMontage();
+	if (!Montage || !MotionWarpingComp || !CacheOwnerCharacter)
 	{
 		return false;
 	}
@@ -7889,13 +7967,13 @@ bool URogueCharacterMoverComponent::BeginMantle()
 	PublishMantleTargets(/*bDown*/ false);
 
 	// Play the montage for the POSE on the mesh; the layered move independently re-samples its root motion for the sim.
-	const float MontageLength = AnimInstance->Montage_Play(MantleUpSettings.MantleMontage, MantleUpSettings.MantleMontagePlayRate);
+	const float MontageLength = AnimInstance->Montage_Play(Montage, MantleUpSettings.MantleMontagePlayRate);
 	if (MontageLength <= 0.0f)
 	{
 		return false;
 	}
 
-	FAnimMontageInstance* MontageInstance = AnimInstance->GetActiveInstanceForMontage(MantleUpSettings.MantleMontage);
+	FAnimMontageInstance* MontageInstance = AnimInstance->GetActiveInstanceForMontage(Montage);
 	if (!MontageInstance)
 	{
 		return false;
@@ -7908,11 +7986,12 @@ bool URogueCharacterMoverComponent::BeginMantle()
 	const float StartPosition = MontageInstance->GetPosition();
 
 	TSharedPtr<FLayeredMove_AnimRootMotion> MantleMove = MakeShared<FLayeredMove_AnimRootMotion>();
-	MantleMove->MontageState.Montage = MantleUpSettings.MantleMontage;
+	ActiveMantleMontage = Montage;
+	MantleMove->MontageState.Montage = Montage;
 	MantleMove->MontageState.PlayRate = MantleUpSettings.MantleMontagePlayRate;
 	MantleMove->MontageState.StartingMontagePosition = StartPosition;
 	MantleMove->MontageState.CurrentPosition = StartPosition;
-	MantleMove->DurationMs = ((MantleUpSettings.MantleMontage->GetPlayLength() - StartPosition) / FMath::Abs(MantleUpSettings.MantleMontagePlayRate)) * 1000.0f;
+	MantleMove->DurationMs = ((Montage->GetPlayLength() - StartPosition) / FMath::Abs(MantleUpSettings.MantleMontagePlayRate)) * 1000.0f;
 	// Zero the velocity handed to Walking when the move ends, so there's no launch/skate onto the ledge.
 	MantleMove->FinishVelocitySettings.FinishVelocityMode = ELayeredMoveFinishVelocityMode::SetVelocity;
 	MantleMove->FinishVelocitySettings.SetVelocity = FVector::ZeroVector;
@@ -7920,7 +7999,7 @@ bool URogueCharacterMoverComponent::BeginMantle()
 
 	TArray<FMotionWarpingWindowData> Windows;
 	UMotionWarpingUtilities::GetMotionWarpingWindowsForWarpTargetFromAnimation(
-		MantleUpSettings.MantleMontage, MantleUpSettings.MantleUpWarpTargetName, Windows);
+		Montage, MantleUpSettings.MantleUpWarpTargetName, Windows);
 	AnchorMantleAtLip(/*bDown*/ false, Windows.IsEmpty() ? MontageLength : Windows[0].EndTime);
 	QueueLayeredMove(MantleMove);
 
@@ -7942,7 +8021,8 @@ void URogueCharacterMoverComponent::OnMantleUprightBlendEvent(FGameplayTag Event
 bool URogueCharacterMoverComponent::BeginMantleDown()
 {
 	const auto& MantleDownSettings = Profile().MantleDown;
-	if (!MantleDownSettings.MantleDownMontage || !MotionWarpingComp || !CacheOwnerCharacter)
+	UAnimMontage* Montage = GetMantleDownMontage();
+	if (!Montage || !MotionWarpingComp || !CacheOwnerCharacter)
 	{
 		return false;
 	}
@@ -7961,11 +8041,11 @@ bool URogueCharacterMoverComponent::BeginMantleDown()
 	// lip target faces out plus the yaw already authored at the end of the forward window.
 	TArray<FMotionWarpingWindowData> Windows;
 	UMotionWarpingUtilities::GetMotionWarpingWindowsForWarpTargetFromAnimation(
-		MantleDownSettings.MantleDownMontage, MantleDownSettings.MantleDownForwardWarpTargetName, Windows);
+		Montage, MantleDownSettings.MantleDownForwardWarpTargetName, Windows);
 	if (!Windows.IsEmpty())
 	{
 		const FQuat ClipTurn = UMotionWarpingUtilities::ExtractRootMotionFromAnimation(
-			MantleDownSettings.MantleDownMontage, 0.f, Windows[0].EndTime).GetRotation();
+			Montage, 0.f, Windows[0].EndTime).GetRotation();
 		const FQuat MeshRotation = GetBaseVisualComponentTransform().GetRotation();
 		const FQuat ActorTurn = MeshRotation * ClipTurn * MeshRotation.Inverse();
 		const FQuat Yaw(FVector::UpVector, ActorTurn.GetTwistAngle(FVector::UpVector));
@@ -7976,13 +8056,13 @@ bool URogueCharacterMoverComponent::BeginMantleDown()
 	// over the edge, "down" -> the hang on the face. Set BEFORE the layered move ticks (see BeginMantle for the ordering).
 	PublishMantleTargets(/*bDown*/ true);
 
-	const float MontageLength = AnimInstance->Montage_Play(MantleDownSettings.MantleDownMontage, MantleDownSettings.MantleDownMontagePlayRate);
+	const float MontageLength = AnimInstance->Montage_Play(Montage, MantleDownSettings.MantleDownMontagePlayRate);
 	if (MontageLength <= 0.0f)
 	{
 		return false;
 	}
 
-	FAnimMontageInstance* MontageInstance = AnimInstance->GetActiveInstanceForMontage(MantleDownSettings.MantleDownMontage);
+	FAnimMontageInstance* MontageInstance = AnimInstance->GetActiveInstanceForMontage(Montage);
 	if (!MontageInstance)
 	{
 		return false;
@@ -7993,11 +8073,12 @@ bool URogueCharacterMoverComponent::BeginMantleDown()
 	const float StartPosition = MontageInstance->GetPosition();
 
 	TSharedPtr<FLayeredMove_AnimRootMotion> MantleDownMove = MakeShared<FLayeredMove_AnimRootMotion>();
-	MantleDownMove->MontageState.Montage = MantleDownSettings.MantleDownMontage;
+	ActiveMantleMontage = Montage;
+	MantleDownMove->MontageState.Montage = Montage;
 	MantleDownMove->MontageState.PlayRate = MantleDownSettings.MantleDownMontagePlayRate;
 	MantleDownMove->MontageState.StartingMontagePosition = StartPosition;
 	MantleDownMove->MontageState.CurrentPosition = StartPosition;
-	MantleDownMove->DurationMs = ((MantleDownSettings.MantleDownMontage->GetPlayLength() - StartPosition) / FMath::Abs(MantleDownSettings.MantleDownMontagePlayRate)) * 1000.0f;
+	MantleDownMove->DurationMs = ((Montage->GetPlayLength() - StartPosition) / FMath::Abs(MantleDownSettings.MantleDownMontagePlayRate)) * 1000.0f;
 	// Zero the velocity handed to Climbing when the move ends, so there's no launch off the face.
 	MantleDownMove->FinishVelocitySettings.FinishVelocityMode = ELayeredMoveFinishVelocityMode::SetVelocity;
 	MantleDownMove->FinishVelocitySettings.SetVelocity = FVector::ZeroVector;

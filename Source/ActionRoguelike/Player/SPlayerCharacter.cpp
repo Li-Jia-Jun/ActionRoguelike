@@ -124,6 +124,7 @@ void ASPlayerCharacter::BeginPlay()
 	}
 	CurrentSpeedScale = SpeedAttribute.CurrentValue;
 	RefreshMaxSpeed();
+	MoverComp->OnPostFinalize.AddDynamic(this, &ThisClass::UpdateCrouchLocomotion);
 
 	// Player character binds OnHit event
 	ActionSystemComp->GameplayEventReceivedDelegate.AddDynamic(this, &ThisClass::OnHit);
@@ -194,7 +195,7 @@ void ASPlayerCharacter::SprintStart(const FInputActionValue& InValue)
 {
 	// Don't sprint while airborne, or while movement is suppressed (e.g. stunned drops MaxSpeed near zero).
 	const UCommonLegacyMovementSettings* MoverSettings = GetMoverSettings();
-	if (!MoverComp->IsOnGround() || (MoverSettings && MoverSettings->MaxSpeed < 10.0f))
+	if (!MoverComp->IsOnGround() || bCrouchLocomotionActive || (MoverSettings && MoverSettings->MaxSpeed < 10.0f))
 	{
 		return;
 	}
@@ -301,11 +302,29 @@ void ASPlayerCharacter::OnHit(FGameplayTag EventTag, FRogueGameplayEventData Pay
 	}, 1.0f, false);
 }
 
+void ASPlayerCharacter::UpdateCrouchLocomotion(const FMoverSyncState& SyncState, const FMoverAuxStateContext& AuxState)
+{
+	// The floor or its tags can change while we stay in Walking.
+	const bool bShouldCrouch = MoverComp->IsCrouching();
+	if (bCrouchLocomotionActive == bShouldCrouch)
+	{
+		return;
+	}
+
+	bCrouchLocomotionActive = bShouldCrouch;
+	if (bCrouchLocomotionActive && SprintAbilitySpec.AbilityTag.IsValid())
+	{
+		ActionSystemComp->StopAbilityByTag(SprintAbilitySpec.AbilityTag);
+	}
+	RefreshMaxSpeed();
+}
+
 void ASPlayerCharacter::RefreshMaxSpeed()
 {
 	if (UCommonLegacyMovementSettings* MoverSettings = GetMoverSettings())
 	{
-		MoverSettings->MaxSpeed = OriginalMovementMaxSpeed * CurrentSpeedScale;
+		const float ScaledSpeed = OriginalMovementMaxSpeed * CurrentSpeedScale;
+		MoverSettings->MaxSpeed = bCrouchLocomotionActive ? FMath::Min(ScaledSpeed, CrouchSurfaceMaxSpeed) : ScaledSpeed;
 	}
 }
 

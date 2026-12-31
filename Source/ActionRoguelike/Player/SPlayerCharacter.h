@@ -87,6 +87,15 @@ protected:
 	// Latest MovementSpeedScale attribute value, applied to Mover's MaxSpeed in RefreshMaxSpeed().
 	float CurrentSpeedScale = 1.0f;
 
+	// Visual crouch only. Traversals and the first Walking floor check keep their usual capsule.
+	UPROPERTY(EditDefaultsOnly, Category = "Movement", meta = (ClampMin = "0", ForceUnits = "cm/s"))
+	float CrouchSurfaceMaxSpeed = 110.0f;
+
+	bool bCrouchLocomotionActive = false;
+
+	UFUNCTION()
+	void UpdateCrouchLocomotion(const FMoverSyncState& SyncState, const FMoverAuxStateContext& AuxState);
+
 	UPROPERTY(EditDefaultsOnly, Category="Death")
 	TObjectPtr<UAnimMontage> DeathMontage;
 	

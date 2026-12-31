@@ -1,6 +1,6 @@
 # Climbing — Mantle up & down
 
-A mantle is an authored **root-motion montage**, motion-warped onto probed targets. **Mantle up** carries the climber up and over a ledge into Walking; **mantle down** carries a standing character over an edge and down into a hang, into Climbing. Both share one skeleton:
+A mantle uses a **root-motion montage** warped onto probed targets. **Mantle up** carries the climber over a ledge into Walking. **Mantle down** takes a standing or crouched character over an edge into Climbing.
 
 ```
 probe → two warp targets (trace the corner, don't cut it) → root motion in its own mode → hand off
@@ -19,6 +19,16 @@ Both work on walls tilted up to ±40°. The one rule to remember for the top-out
 | Warp windows | `MantleUp` → the lip, then `MantleForward` → the landing | `MantleDownForward` → the lip pivot, then `MantleDownDown` → the hang |
 | Capsule rotation | Wall tilt → upright, on `MantleUprightBlendEventTag` | Rotation warp aligns the approach at the lip, then tilts into the hang |
 | Status | Done | Done |
+
+## Standing and crouched variants
+
+`DA_Climb_Default` assigns `Mantle_Up_Crouch_Montage` to **Mantle Crouch Montage** and `Mantle_Down_Crouch_Montage` to **Mantle Down Crouch Montage**. Each optional clip uses the play rate and warp names for its direction. Leaving one empty falls back to the corresponding standing clip.
+
+- **Up** uses `ShouldCrouchOnLanding` on the supporting component from the landing sweep. If the capsule catches a steep rim, the accepted centre-line ground hit supplies that component. The lip still anchors the traversal.
+- **Down** reads `IsCrouching()` while the character is grounded. It includes both Mover's stance and the [floor tag](climb-giant-floor.md#crouching-on-tagged-surfaces).
+- **During the move** the chosen montage drives the mesh, root motion, warp windows and forced-hang checks. A stance or support change cannot swap it mid-move. Walking reads the actual floor again on landing.
+
+To check this in `TestClimbGiants`, climb onto the shoulder, release movement, then walk to a valid edge and press **R**. Repeat with **W** held through the landing. Check the standing pair on an untagged ledge. For an interruption, jolt the support before and after the first warp ends and check the catch locations below.
 
 ## Shared rules
 - **Motion:** a `FLayeredMove_AnimRootMotion` (`OverrideAll`) that ends itself when the montage stops.

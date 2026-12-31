@@ -84,6 +84,7 @@ Plugins/VisualStudioTools
 Content/SoStylized/*
 Content/GiantMountainTroll/*
 Content/GiantAnimations/*
+Content/CrouchAnimationPack/*
 
 # Ignore external actors and objects from third-party maps
 Content/__ExternalActors__/*

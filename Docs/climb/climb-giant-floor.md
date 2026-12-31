@@ -15,6 +15,31 @@ A flat tile on a curved skin drifts off it as you walk: by **h = d² / (2R)** at
 | The giant's bodies block Pawn, inside the skin | Done in the Blueprint and the physics asset |
 | Climbers ignore the giant in the climb modes | Built, not PIE-tested |
 | Floor tiles | PIE-verified: standing on the giant, feet on its skin with the [ground foot IK](../anim/ground-foot-ik.md) |
+| Crouch on a giant | PIE-verified in `TestClimbGiants` with the giant idle |
+
+## Crouching on tagged surfaces
+
+Add `Movement.CrouchSurface` to **Actor → Tags** to force crouch across an actor's walkable surfaces. For a single floor, put it in **Component Tags** on the collision component instead. This is a regular Unreal name tag. In C++, use `URogueCharacterMoverComponent::CrouchSurfaceTag`.
+
+`ARogueGiantCharacter` adds the tag in its constructor, covering both the animated mesh and the floor tiles it owns. `URogueCharacterMoverComponent::IsOnCrouchSurface()` checks the tag on the supporting component and its owner while grounded. It uses the movement base for moving floors and Mover's cached floor hit for static ones. A nearby tile alone never triggers crouch. A mantle and a jump onto the surface both use the same landing rule.
+
+- Mover keeps its walking mode and full capsule. `CanActorJump()` blocks ground jumps on tagged floors. The climb jump-off and get-up inputs still work independently.
+- `ASPlayerCharacter` checks for changes after Mover finalizes the base. It stops sprint, blocks sprint starts and caps movement at **110 cm/s** through `RefreshMaxSpeed()`. A lower speed from an effect still wins. Leaving the tagged surface restores the speed allowed by current effects.
+- `Manny_AnimBlueprint` reads `IsCrouching()` into the existing `OnCrouchSurface` variable. This includes Mover's stance and the surface requirement. The same stance drives the speed cap and [mantle down](mantle.md#standing-and-crouched-variants). A 0.2 s blend selects `BS_GiantCrouch` or the original Ground Locomotion before the `Ground_Loco` cache. Foot IK runs after the blend.
+- Mantle up checks the future landing component. On the giant, keep the tag on the owner so both the skin hit and newly created walking tiles share the rule.
+- To retune speed, change **Crouch Surface Max Speed** in the player defaults and match the **Speed** axis, forward sample position and playback rate in `/Game/ActionRougelike/Animation/BS_GiantCrouch`. The source stride travels about 160 cm in 1.3 s, so the rate is approximately `speed / 123`.
+
+### Restoring the animations on another machine
+
+The purchased pack and both derived Manny clips stay local under `Content/CrouchAnimationPack`. Install **Advance Crouch Animation Pack** from Fab into this project and build the editor target. With the editor closed, run the following from the project root in PowerShell.
+
+```powershell
+& "C:\Program Files\Epic Games\UE_5.7\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "$PWD\ActionRoguelike.uproject" -run=GiantCrouchSetup -unattended -nop4 -nullrhi -nosound
+```
+
+This creates missing `Player/A_GiantCrouch_Idle` and `Player/A_GiantCrouch_Walk` from `anim_Crouch_Idle_L_01` and `anim_Crouch_Fwd_Loop`. The commandlet removes root translation and retains foot IK tracks. The forward source has three steps. Frames 12–51 at 30 fps give one stride, with the last six frames blended into the matching lead-in. Existing files are left alone.
+
+In `TestClimbGiants`, land on the giant and release movement. Check that the player crouches, then hold movement and sprint and tap jump. The player should walk slowly and stay grounded while supported. Back on the runway, verify normal speed and jumping.
 
 ## The problem
 - **You walked into the giant.** The mesh's preset (CharacterMesh) ignores Pawn, and the climb surface isn't in the physics world: only our own queries (`RogueSurfaceQuery`) see it. So nothing stopped a walking capsule.

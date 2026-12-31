@@ -5,6 +5,7 @@
 #include "AI/Giant/RogueGiantAIController.h"
 #include "AI/Giant/RogueClimbSurfaceComponent.h"
 #include "AI/Giant/RogueClimbFloorComponent.h"
+#include "Player/Movement/RogueCharacterMoverComponent.h"
 #include "RogueGameTypes.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -14,6 +15,9 @@
 ARogueGiantCharacter::ARogueGiantCharacter()
 {
 	PrimaryActorTick.bCanEverTick = false;
+
+	// The mesh and all dynamically created floor tiles share this owner.
+	Tags.AddUnique(URogueCharacterMoverComponent::CrouchSurfaceTag);
 
 	AIControllerClass = ARogueGiantAIController::StaticClass();
 	AutoPossessAI = EAutoPossessAI::PlacedInWorldOrSpawned;

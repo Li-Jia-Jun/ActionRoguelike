@@ -3,13 +3,83 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "Algo/Find.h"
+#include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
+#include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/Character.h"
 #include "MoverDataModelTypes.h"
 #include "MoverTypes.h"
 #include "RogueSharedGameplayTags.h"
 #include "Tests/AutomationCommon.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRogueMantleStanceTest, "ActionRoguelike.Climb.MantleStance",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRogueMantleStanceTest::RunTest(const FString& Parameters)
+{
+	FTestWorldWrapper Scene;
+	if (!Scene.CreateTestWorld(EWorldType::GamePreview))
+	{
+		Scene.ForwardErrorMessages(this);
+		return false;
+	}
+	UWorld* World = Scene.GetTestWorld();
+	// Separate actors meet at x=10. The lip is at x=0 and the landing is 55 cm inland.
+	auto MakeBlock = [World](double X, double HalfWidth)
+	{
+		AActor* Owner = World->SpawnActor<AActor>();
+		UBoxComponent* Box = NewObject<UBoxComponent>(Owner);
+		Owner->SetRootComponent(Box);
+		Box->InitBoxExtent(FVector(HalfWidth, 150, 150));
+		Box->SetWorldLocation(FVector(X, 0, -150));
+		Box->SetCollisionResponseToAllChannels(ECR_Block);
+		Box->RegisterComponent();
+		return Box;
+	};
+	UBoxComponent* Wall = MakeBlock(5, 5);
+	UBoxComponent* Floor = MakeBlock(110, 100);
+	AActor* Body = World->SpawnActor<AActor>();
+	UCapsuleComponent* Capsule = NewObject<UCapsuleComponent>(Body);
+	Body->SetRootComponent(Capsule);
+	Capsule->InitCapsuleSize(34, 88);
+	Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Capsule->SetWorldLocation(FVector(-40, 0, 88 - 195));
+	Capsule->RegisterComponent();
+	URogueCharacterMoverComponent* Mover = NewObject<URogueCharacterMoverComponent>(Body);
+	URogueClimbProfile* Settings = NewObject<URogueClimbProfile>(Mover);
+	Mover->ClimbProfile = Settings;
+	Mover->SetUpdatedComponent(Capsule);
+	Mover->SetUpDirectionOverride(true, FVector::UpVector);
+	Mover->ClimbDominantSurfaceNormalCache = -FVector::ForwardVector;
+	auto& Up = Settings->MantleUp;
+	auto& Down = Settings->MantleDown;
+	Up.MantleMontage = NewObject<UAnimMontage>();
+	Up.MantleCrouchMontage = NewObject<UAnimMontage>();
+	Down.MantleDownMontage = NewObject<UAnimMontage>();
+	Down.MantleDownCrouchMontage = NewObject<UAnimMontage>();
+	const FName Tag = URogueCharacterMoverComponent::CrouchSurfaceTag;
+	Wall->GetOwner()->Tags.Add(Tag);
+	Mover->RefreshMantleProbe();
+	TestTrue(TEXT("Reachable wall lip"), Mover->IsMantleLedgeAvailable() && Mover->MantleLipHit.GetComponent() == Wall);
+	TestTrue(TEXT("Wall tag alone leaves the finish standing"), Mover->GetMantleMontage() == Up.MantleMontage);
+	Wall->GetOwner()->Tags.Remove(Tag);
+	Floor->ComponentTags.Add(Tag);
+	Mover->RefreshMantleProbe();
+	TestTrue(TEXT("Target component selects a crouched finish"), Mover->GetMantleMontage() == Up.MantleCrouchMontage);
+	Floor->ComponentTags.Remove(Tag);
+	Floor->GetOwner()->Tags.Add(Tag);
+	Mover->RefreshMantleProbe();
+	TestTrue(TEXT("Target actor selects a crouched finish"), Mover->GetMantleMontage() == Up.MantleCrouchMontage);
+	Up.MantleCrouchMontage = nullptr;
+	TestTrue(TEXT("Missing finish falls back"), Mover->GetMantleMontage() == Up.MantleMontage);
+	TestTrue(TEXT("Standing start"), Mover->GetMantleDownMontage() == Down.MantleDownMontage);
+	Mover->AddGameplayTag(Mover_IsCrouching);
+	TestTrue(TEXT("Mover crouch selects a low start"), Mover->GetMantleDownMontage() == Down.MantleDownCrouchMontage);
+	Down.MantleDownCrouchMontage = nullptr;
+	TestTrue(TEXT("Missing start falls back"), Mover->GetMantleDownMontage() == Down.MantleDownMontage);
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRogueClimbDirectionTest, "ActionRoguelike.Climb.BracedDirections",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

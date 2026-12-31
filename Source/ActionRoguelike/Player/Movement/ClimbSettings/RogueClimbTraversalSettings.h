@@ -97,6 +97,10 @@ struct ACTIONROGUELIKE_API FClimbMantleUpSettings
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mantle Up")
 	TObjectPtr<UAnimMontage> MantleMontage = nullptr;
 
+	// Optional low finish for a crouched landing. Uses the same warp target names and play rate.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mantle Up")
+	TObjectPtr<UAnimMontage> MantleCrouchMontage = nullptr;
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mantle Up")
 	float MantleMontagePlayRate = 1.0f;
 
@@ -188,6 +192,10 @@ struct ACTIONROGUELIKE_API FClimbMantleDownSettings
 	// on both windows. Use a short Warp Rotation Time Multiplier on the second window to follow the wall early.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mantle Down")
 	TObjectPtr<UAnimMontage> MantleDownMontage = nullptr;
+
+	// Optional crouched start. Leave empty to use MantleDownMontage for either stance.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mantle Down")
+	TObjectPtr<UAnimMontage> MantleDownCrouchMontage = nullptr;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mantle Down")
 	float MantleDownMontagePlayRate = 1.0f;
