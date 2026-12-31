@@ -132,6 +132,15 @@ struct ACTIONROGUELIKE_API FClimbForcedHangSettings
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "cm/s^2", ClampMin = "0"))
 	float ReleaseAcceleration = 1450.f;
 
+	// Release the feet when a ride rolls an idle braced climber this far from uphill on the wall.
+	// 90 degrees is sideways, 180 is upside down. Zero disables this trigger.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (Units = "Degrees", ClampMin = "0", ClampMax = "180"))
+	float InversionReleaseDegrees = 105.f;
+
+	// Continuous time past the roll threshold before releasing. Zero releases immediately.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "s", ClampMin = "0"))
+	float InversionReleaseDelay = 0.15f;
+
 	// Time constant for suppressing per-frame noise on animated surfaces.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Forced Hang", meta = (ForceUnits = "s", ClampMin = "0"))
 	float AccelerationSmoothingTime = 0.055f;

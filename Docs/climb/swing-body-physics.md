@@ -36,7 +36,7 @@ stateDiagram-v2
         Recovering --> Swinging : New jolt
         Recovering --> Swinging : Both footholds lost on wall
     }
-    Climb --> ForcedHang : Release threshold crossed
+    Climb --> ForcedHang : Ride load or sustained idle inversion
     HangTraverse --> ForcedHang : Release threshold crossed or roof turns behind climber
     Corner --> ForcedHang : Catch at committed rest
     MantleUp --> ForcedHang : Catch at start or destination
@@ -49,6 +49,8 @@ stateDiagram-v2
 ```
 
 **Catching.** Compare the speed and filtered acceleration of the moving surface with the [release thresholds](hang.md#forced-hang-on-a-moving-wall). Either can trigger the catch. The climber's own stride or corner animation must never count as surface acceleration. Capture the current body motion, resolve both grips together and stop the interrupted move. The solver starts on the release frame. The palms can still be blending toward the secured holds.
+
+A slow roll can also leave an idle braced climber upside down with very little ride load. [Inversion release](hang.md#forced-hang-on-a-moving-wall) starts the same two-hand catch once the angle and time thresholds are met. Once the feet release, the climb frame can remain inverted while the body swings upright. The solver and recovery ignore that frame's roll. The usual ride and swing checks decide when to recover.
 
 | Interrupted action | Where to catch | What carries into the swing |
 | --- | --- | --- |

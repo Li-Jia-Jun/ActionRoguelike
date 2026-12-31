@@ -1201,7 +1201,7 @@ protected:
 	void SecureCeilingCatch();
 	double HangLoadRatio(double& OutAcceleration) const;
 	void SampleClimbRide(const FRogueRideMotion* Motion);
-	void RefreshForcedHang(bool bLeavingCeiling, bool bGetUpPressed);
+	void RefreshForcedHang(const FMoverInputCmdContext& InputCmd, bool bLeavingCeiling);
 	void BeginForcedHang(bool bCeiling);
 	bool NeedsHangReorientation();
 	bool PrepareForcedHangRecovery(bool bGroundHold, bool bGetUpPressed);
@@ -1579,6 +1579,7 @@ protected:
 		FVector Velocity = FVector::ZeroVector;
 		FVector Acceleration = FVector::ZeroVector;
 		double PreviousDt = 0.0;
+		double InversionTime = 0.0;
 		double QuietTime = 0.0;
 		double SwingSpeed = 0.0;
 		double SettledTime = 0.0;

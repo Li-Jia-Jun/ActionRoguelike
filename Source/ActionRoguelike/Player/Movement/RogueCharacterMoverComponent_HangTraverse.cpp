@@ -234,9 +234,7 @@ void URogueCharacterMoverComponent::RefreshHangTraverse(const FMoverInputCmdCont
 	}
 	// Decide once with this tick's ceiling eligibility. A catch owns both hands
 	// before a new step can consume input or the feet can begin to plant.
-	const auto* Inputs = InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
-	const bool bGetUpPressed = Inputs && (Inputs->bIsJumpJustPressed || !Inputs->GetMoveInput().IsNearlyZero());
-	RefreshForcedHang(bCanSuspend && SmoothRequest == EHangTransfer::SmoothExit, bGetUpPressed);
+	RefreshForcedHang(InputCmd, bCanSuspend && SmoothRequest == EHangTransfer::SmoothExit);
 	if (HasForcedHangCatch() || !IsClimbing() || !bCanClimb)
 	{
 		HangTransfer = {};

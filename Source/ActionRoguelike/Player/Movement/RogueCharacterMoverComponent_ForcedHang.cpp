@@ -13,6 +13,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "DrawDebugHelpers.h"
 #include "GameFramework/Character.h"
+#include "MoverDataModelTypes.h"
 
 namespace
 {
@@ -1051,12 +1052,12 @@ const TCHAR* URogueCharacterMoverComponent::FForcedHangState::PhaseName() const
 /**
  * Prepare the forced-hang mode once per pre-sim tick, before locomotion or IK.
  * 1. End an invalid or completed catch without clearing the surface velocity history.
- * 2. On a jolt or a roof rotating behind the climber, secure both grips. A wall starts
+ * 2. On a jolt, sustained idle inversion or a roof rotating behind the climber, secure both grips. A wall starts
  *    the solver from the displayed pose. A ceiling keeps the running solver.
  * 3. Check ride load and body swing together. Ceiling recovery returns the load to both arms.
  *    Wall recovery starts in UpdateForcedHangRecovery after the foot probes.
  */
-void URogueCharacterMoverComponent::RefreshForcedHang(bool bLeavingCeiling, bool bGetUpPressed)
+void URogueCharacterMoverComponent::RefreshForcedHang(const FMoverInputCmdContext& InputCmd, bool bLeavingCeiling)
 {
 	auto& State = ForcedHang;
 	auto& Wall = State.Wall;
@@ -1077,6 +1078,17 @@ void URogueCharacterMoverComponent::RefreshForcedHang(bool bLeavingCeiling, bool
 	const bool bWallEligible = State.Source.IsValid() && IsClimbing() && bCanClimb && bClimbPinsArmed
 		&& !IsClimbEntryActive() && !bClimbOnCeiling && !bLyingOnGround && !ClimbTurnInPlace.bActive
 		&& !Normal.IsZero() && !bHangControlsMove;
+	// Use uphill even when the turn reference spins with the ride. Only count uninterrupted
+	// braced idle. Once caught, the carried climb frame no longer describes the swinging body.
+	const auto* Inputs = InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
+	const bool bInvertedIdle = bWallEligible && !bWasForced && !IsForcedHanging() && !HangTransfer.Active()
+		&& !IsLowerBodyHanging() && !bDeadHangSuspended && Settings.InversionReleaseDegrees > 0.f
+		&& FMath::Abs(GetClimbUpRollDegrees()) >= Settings.InversionReleaseDegrees
+		&& !bClimbWaitingForTurn && !bClimbStrikeCommitting && !(Inputs && Inputs->bIsJumpJustPressed)
+		&& GetClimbStickHeading(InputCmd).IsZero() && GetClimbMoveSpeedFraction() <= Profile().FootIK.FootPlantIdleInputDeadzone;
+	State.InversionTime = bInvertedIdle ? State.InversionTime + LastPreSimDeltaSeconds : 0.0;
+	const bool bInversionRelease = bInvertedIdle && State.InversionTime >= Settings.InversionReleaseDelay;
+
 	const bool bCeilingEligible = bSuspendedOnRide && bHangControlsMove;
 	bool bMantleEligible = false;
 	if (State.Source.IsValid() && (IsMantling() || IsMantlingDown()))
@@ -1113,7 +1125,8 @@ void URogueCharacterMoverComponent::RefreshForcedHang(bool bLeavingCeiling, bool
 		State.EndCatch();
 	}
 
-	if (Ratio >= 1.0 || bRearExit)
+	// Inversion starts a catch once. Only the actual ride load can keep it from settling.
+	if (Ratio >= 1.0 || bRearExit || bInversionRelease)
 	{
 		if (HasForcedHangCatch())
 		{
@@ -1122,6 +1135,11 @@ void URogueCharacterMoverComponent::RefreshForcedHang(bool bLeavingCeiling, bool
 		else
 		{
 			BeginForcedHang(bCeilingEligible);
+			if (bInversionRelease && HasForcedHangCatch() && RogueClimbDebug::IsOn(CVarClimbingDebugRide))
+			{
+				UE_LOG(LogTemp, Log, TEXT("[ForcedHang] idle inversion at %+.1f deg after %.3f s (ride load %.2f)"),
+					GetClimbUpRollDegrees(), State.InversionTime, Ratio);
+			}
 		}
 	}
 	if (HasForcedHangCatch())
@@ -1131,6 +1149,7 @@ void URogueCharacterMoverComponent::RefreshForcedHang(bool bLeavingCeiling, bool
 		if (State.Destination == EHangReturn::None && State.Phase == EForcedHangPhase::Settling
 			&& State.QuietTime >= Settings.RecoveryDelay && (Settings.RecoverySwingSpeed <= 0.f || State.SettledTime >= 0.08))
 		{
+			const bool bGetUpPressed = Inputs && (Inputs->bIsJumpJustPressed || !Inputs->GetMoveInput().IsNearlyZero());
 			if (PrepareForcedHangRecovery(bGroundHold, bGetUpPressed) && State.Destination == EHangReturn::Ceiling && Settings.bUseLimbRecovery)
 			{
 				State.Phase = EForcedHangPhase::Recovering;
