@@ -346,6 +346,13 @@ struct ACTIONROGUELIKE_API FClimbGetUpSettings
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Get Up")
 	TObjectPtr<UAnimMontage> FaceUpGetUpMontage = nullptr;
 
+	// Optional low finishes for the respective start poses. Each falls back to its standing montage.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Get Up")
+	TObjectPtr<UAnimMontage> GetUpCrouchMontage = nullptr;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Get Up")
+	TObjectPtr<UAnimMontage> FaceUpGetUpCrouchMontage = nullptr;
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Get Up")
 	float GetUpMontagePlayRate = 1.0f;
 

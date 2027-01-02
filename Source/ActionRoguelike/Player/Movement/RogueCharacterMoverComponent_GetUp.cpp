@@ -50,14 +50,48 @@ bool URogueCharacterMoverComponent::IsGettingUp() const
 	return HasGameplayTag(RogueSharedGameplayTags::Mover_Climb_GetUp, true);
 }
 
-// Sample the displayed torso before a ground recovery replaces it with the climb
-// idle. The capsule faces into the surface on both landings, so it cannot decide.
-bool URogueCharacterMoverComponent::FindFaceUpLanding(const FVector& Normal, FVector& OutHead, FVector& OutPelvis) const
+bool URogueCharacterMoverComponent::TraceGetUpFloor(const FVector& Pelvis, const FVector& Normal, FHitResult& Hit) const
+{
+	const UWorld* World = GetWorld();
+	const FVector Start = Pelvis + Normal * 10.0;
+	const FVector End = Pelvis - Normal * (GetClimbStandoff() + Profile().Anchoring.ClimbBodyAnchorReach);
+	return World && RogueSurfaceQuery::LineTraceSingle(World, Hit, Start, End, CLIMB_CHANNEL, ClimbQueryParams)
+		&& !Hit.bStartPenetrating && !Hit.ImpactNormal.IsNearlyZero() && (Hit.ImpactNormal | GetUpDirection()) >= GetMantleWalkableDot();
+}
+
+UAnimMontage* URogueCharacterMoverComponent::SelectGetUpMontage(bool bFaceUp, const UPrimitiveComponent* Floor) const
+{
+	const FClimbGetUpSettings& Settings = Profile().GetUp;
+	UAnimMontage* Crouch = bFaceUp ? Settings.FaceUpGetUpCrouchMontage.Get() : Settings.GetUpCrouchMontage.Get();
+	// If the pelvis trace missed, the last climb support still carries the body.
+	if (!Floor)
+	{
+		Floor = Cast<UPrimitiveComponent>(ClimbBodyAnchor.Ride.GetRiddenComponent());
+	}
+	if (Crouch && ShouldCrouchOnLanding(Floor))
+	{
+		return Crouch;
+	}
+	return bFaceUp ? Settings.FaceUpGetUpMontage.Get() : Settings.GetUpMontage.Get();
+}
+
+UAnimMontage* URogueCharacterMoverComponent::GetGetUpMontage() const
+{
+	if (ActiveGetUpMontage)
+	{
+		return ActiveGetUpMontage.Get();
+	}
+	return GroundReleaseMontage ? GroundReleaseMontage.Get() : Profile().GetUp.GetUpMontage.Get();
+}
+
+// Read the displayed torso on the release tick. The capsule faces into the
+// surface on both landings, so it cannot tell a prone pose from a back landing.
+bool URogueCharacterMoverComponent::SampleGroundLanding(const FVector& Normal, FVector& OutHead, FVector& OutPelvis, bool& bOutFaceUp) const
 {
 	const auto& Settings = Profile().GetUp;
 	const auto& Limbs = Profile().LimbSetup;
 	const USkeletalMeshComponent* Mesh = CacheOwnerCharacter ? CacheOwnerCharacter->GetMesh() : nullptr;
-	if (!Settings.FaceUpGetUpMontage || !Mesh || !Mesh->GetAnimInstance()
+	if (!Mesh || !Mesh->GetAnimInstance()
 		|| Mesh->GetBoneIndex(Settings.GetUpPelvisBoneName) == INDEX_NONE
 		|| !Mesh->DoesSocketExist(Limbs.LeftHandRootBoneName) || !Mesh->DoesSocketExist(Limbs.RightHandRootBoneName))
 	{
@@ -73,20 +107,25 @@ bool URogueCharacterMoverComponent::FindFaceUpLanding(const FVector& Normal, FVe
 	{
 		UE_LOG(LogTemp, Log, TEXT("[ClimbGetUp] settled chest dot floor %.3f"), Front | Normal);
 	}
-	if ((Front | Normal) <= 0. || Head.IsZero())
+	if (Head.IsZero() || Front.IsZero())
 	{
 		return false;
 	}
 	OutHead = Head;
 	OutPelvis = Pelvis;
+	bOutFaceUp = (Front | Normal) > 0. && Settings.FaceUpGetUpMontage != nullptr;
 	return true;
 }
 
 // A fresh press starts the release. Blend the loaded arms into frame zero
 // before root motion takes over. No montage is active during the ground hold.
-bool URogueCharacterMoverComponent::BeginGroundGripRelease(const FTransform& Capsule, const FVector& Floor)
+bool URogueCharacterMoverComponent::BeginGroundGripRelease(const FTransform& Capsule, const FVector& Floor, bool bFaceUp)
 {
-	UAnimMontage* Montage = Profile().GetUp.FaceUpGetUpMontage;
+	// The sampled ground hold gives a point, but the tag lives on its supporting component or owner.
+	const FVector Normal = -Capsule.GetUnitAxis(EAxis::X);
+	FHitResult GroundHit;
+	const bool bHit = TraceGetUpFloor(Floor, Normal, GroundHit);
+	UAnimMontage* Montage = SelectGetUpMontage(bFaceUp, bHit ? GroundHit.GetComponent() : nullptr);
 	UAnimInstance* Anim = CacheOwnerCharacter->GetMesh()->GetAnimInstance();
 	FTransform Root;
 	FVector Pelvis, Head;
@@ -96,22 +135,21 @@ bool URogueCharacterMoverComponent::BeginGroundGripRelease(const FTransform& Cap
 		return false;
 	}
 	Anim->Montage_Pause(Montage);
-	const FVector Normal = -Capsule.GetUnitAxis(EAxis::X);
 	const FTransform Mesh = PlaceGetUpMesh(Root, Pelvis, Head, Normal, Capsule.GetUnitAxis(EAxis::Z), Floor + Normal * Pelvis.Z);
-	FaceUpMeshOffset = GetBaseVisualComponentTransform().Inverse() * Mesh * Capsule.Inverse();
-	FaceUpMontage = Montage;
+	GroundReleaseMeshOffset = GetBaseVisualComponentTransform().Inverse() * Mesh * Capsule.Inverse();
+	GroundReleaseMontage = Montage;
 	return true;
 }
 
-void URogueCharacterMoverComponent::CancelFaceUpLanding()
+void URogueCharacterMoverComponent::CancelGroundGripRelease()
 {
-	if (!FaceUpMontage) { return; }
+	if (!GroundReleaseMontage) { return; }
 	USkeletalMeshComponent* Mesh = CacheOwnerCharacter ? CacheOwnerCharacter->GetMesh() : nullptr;
 	if (UAnimInstance* Anim = Mesh ? Mesh->GetAnimInstance() : nullptr)
 	{
-		Anim->Montage_Stop(Profile().ForcedHang.RestGripBlendTime, FaceUpMontage);
+		Anim->Montage_Stop(Profile().ForcedHang.RestGripBlendTime, GroundReleaseMontage);
 	}
-	FaceUpMontage = nullptr;
+	GroundReleaseMontage = nullptr;
 	ClimbMeshEase = FTransform::Identity;
 }
 
@@ -165,9 +203,9 @@ void URogueCharacterMoverComponent::RefreshGetUpGround()
 		GetUpLieSinceMs = -1.0;
 	}
 
-	if (FaceUpMontage && !IsGettingUp() && !bLyingOnGround && ForcedHang.Destination != EHangReturn::Ground)
+	if (GroundReleaseMontage && !IsGettingUp() && !bLyingOnGround && ForcedHang.Destination != EHangReturn::Ground)
 	{
-		CancelFaceUpLanding();
+		CancelGroundGripRelease();
 	}
 
 	// Lying, the climb holds the ground: no climbing moves on it - the next input gets up instead.
@@ -201,8 +239,8 @@ bool URogueCharacterMoverComponent::ShouldBeginGetUp(const FMoverInputCmdContext
 		return false;
 	}
 	const FCharacterDefaultInputs* Inputs = InputCmd.InputCollection.FindDataByType<FCharacterDefaultInputs>();
-	// The face-up release already consumed the press that started its blend.
-	return FaceUpMontage || (Inputs && Inputs->bIsJumpJustPressed) || !GetClimbStickHeading(InputCmd).IsZero();
+	// The grip release already consumed the press that started its blend.
+	return GroundReleaseMontage || (Inputs && Inputs->bIsJumpJustPressed) || !GetClimbStickHeading(InputCmd).IsZero();
 }
 
 bool URogueCharacterMoverComponent::BeginGetUp()
@@ -211,8 +249,7 @@ bool URogueCharacterMoverComponent::BeginGetUp()
 	USkeletalMeshComponent* Mesh = CacheOwnerCharacter ? CacheOwnerCharacter->GetMesh() : nullptr;
 	UAnimInstance* AnimInstance = Mesh ? Mesh->GetAnimInstance() : nullptr;
 	const FVector BodyNormal = GetUpGroundNormal;
-	UAnimMontage* Montage = GetGetUpMontage();
-	if (!Montage || !Updated || !AnimInstance || BodyNormal.IsZero())
+	if (!Updated || !AnimInstance || BodyNormal.IsZero())
 	{
 		return false;
 	}
@@ -227,22 +264,19 @@ bool URogueCharacterMoverComponent::BeginGetUp()
 	FVector N = BodyNormal;
 	FVector GroundPoint = FVector::ZeroVector;
 	FHitResult GroundHit;
-	bool bGroundTraced = false;
-	if (const UWorld* World = GetWorld())
+	const bool bGroundTraced = TraceGetUpFloor(BodyPelvis, BodyNormal, GroundHit);
+	if (bGroundTraced)
 	{
-		const FVector TraceStart = BodyPelvis + BodyNormal * 10.0;
-		const FVector TraceEnd = BodyPelvis - BodyNormal * (GetClimbStandoff() + Profile().Anchoring.ClimbBodyAnchorReach);
-		if (RogueSurfaceQuery::LineTraceSingle(World, GroundHit, TraceStart, TraceEnd, CLIMB_CHANNEL, ClimbQueryParams) && !GroundHit.bStartPenetrating
-			&& FVector::DotProduct(GroundHit.ImpactNormal, GetUpDirection()) >= GetMantleWalkableDot())
-		{
-			const FVector GroundNormal = GroundHit.ImpactNormal.GetSafeNormal();
-			if (!GroundNormal.IsZero())
-			{
-				N = GroundNormal;
-				GroundPoint = GroundHit.ImpactPoint;
-				bGroundTraced = true;
-			}
-		}
+		N = GroundHit.ImpactNormal.GetSafeNormal();
+		GroundPoint = GroundHit.ImpactPoint;
+	}
+
+	// A grip release has already blended to frame zero. Resume exactly that clip.
+	UAnimMontage* Montage = GroundReleaseMontage ? GroundReleaseMontage.Get()
+		: SelectGetUpMontage(false, bGroundTraced ? GroundHit.GetComponent() : nullptr);
+	if (!Montage)
+	{
+		return false;
 	}
 
 	// THE WAY THE HEAD POINTS along the ground - the capsule's up while the climb lies the body along it (bAlignToClimbSurface);
@@ -302,7 +336,7 @@ bool URogueCharacterMoverComponent::BeginGetUp()
 	// THE MONTAGE, for the pose, and its root motion as a layered move, for the capsule (as BeginMantle, which says why each step).
 	AnimInstance->SetRootMotionMode(ERootMotionMode::RootMotionFromMontagesOnly);
 	const float PlayRate = Profile().GetUp.GetUpMontagePlayRate;
-	if (FaceUpMontage && AnimInstance->Montage_IsActive(Montage))
+	if (GroundReleaseMontage && AnimInstance->Montage_IsActive(Montage))
 	{
 		AnimInstance->Montage_SetPlayRate(Montage, PlayRate);
 		AnimInstance->Montage_Resume(Montage);
@@ -327,6 +361,7 @@ bool URogueCharacterMoverComponent::BeginGetUp()
 	// Zero the velocity handed to Walking when the move ends: no launch or skate as the body stands.
 	GetUpMove->FinishVelocitySettings.FinishVelocityMode = ELayeredMoveFinishVelocityMode::SetVelocity;
 	GetUpMove->FinishVelocitySettings.SetVelocity = FVector::ZeroVector;
+	ActiveGetUpMontage = Montage;
 	QueueLayeredMove(GetUpMove);
 	GetUpSurfaceTotalGap = 0.0;
 	GetUpSurfaceMaxStep = 0.0;
@@ -579,7 +614,8 @@ void URogueCharacterMoverComponent::FollowGetUpSurface(float DeltaSeconds)
 
 void URogueCharacterMoverComponent::EndGetUp()
 {
-	FaceUpMontage = nullptr;
+	ActiveGetUpMontage = nullptr;
+	GroundReleaseMontage = nullptr;
 	if (!GetUpFloorNormal.IsZero() && RogueClimbDebug::IsOn(CVarClimbingDebugGetUp))
 	{
 		UE_LOG(LogTemp, Log, TEXT("[ClimbGetUp] done: the root followed the surface - moved %+.1f cm off the clip's flat floor in all, %.1f cm in its largest tick"),

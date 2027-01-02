@@ -702,8 +702,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Mover|Climbing|GetUp")
 	bool IsLyingOnGround() const { return bLyingOnGround; }
 
-	// A jump that starts the two-hand release belongs to get-up through the blend.
-	bool IsReleasingGroundGrip() const { return FaceUpMontage && HasForcedHangCatch(); }
+	// Ground hold owns jump even if the release cannot be placed on this tick.
+	bool IsReleasingGroundGrip() const { return GroundReleaseMontage && HasForcedHangCatch(); }
+	bool IsHoldingGroundGrip() const { return ForcedHang.Phase == EForcedHangPhase::GroundHold || IsReleasingGroundGrip(); }
 
 	// The rule's verdict for this tick's input (URogueGetUpTransition).
 	bool ShouldBeginGetUp(const FMoverInputCmdContext& InputCmd) const;
@@ -733,7 +734,7 @@ public:
 	// then, FollowGetUpSurface before).
 	bool IsGetUpStanding() const;
 
-	UAnimMontage* GetGetUpMontage() const { return FaceUpMontage ? FaceUpMontage.Get() : Profile().GetUp.GetUpMontage.Get(); }
+	UAnimMontage* GetGetUpMontage() const;
 
 	// --- Mantle down (climb down from an edge) ---
 
@@ -817,6 +818,7 @@ protected:
 	friend class FRogueClimbLegBlendTest;
 	friend class FRogueClimbDirectionTest;
 	friend class FRogueMantleStanceTest;
+	friend class FRogueGetUpStanceTest;
 #endif
 
 	UFUNCTION()
@@ -871,6 +873,8 @@ protected:
 	// THE GET-UP RULE's state, after RefreshClimbSurface (it reads this tick's climb frame): lying on the ground or not, with the
 	// hysteresis above; lying, the climb makes no moves (bCanMoveOnWall).
 	void RefreshGetUpGround();
+	bool TraceGetUpFloor(const FVector& Pelvis, const FVector& Normal, FHitResult& Hit) const;
+	UAnimMontage* SelectGetUpMontage(bool bFaceUp, const UPrimitiveComponent* Floor) const;
 	// The mesh's ease while getting up (HandlePostFinalize): GetUpMeshEaseStart - the mesh held where the climb had it - at the
 	// montage's blend weight 0, none at full weight, in between by it. The montage's own crossfade, so the start doesn't pop.
 	FTransform GetGetUpMeshEase() const;
@@ -880,9 +884,9 @@ protected:
 	// authored pose; OutPelvis = GetUpPelvisBoneName in the authored component space; OutHeadDir = the way from the pelvis to
 	// GetUpHeadBoneName along the authored floor (its XY plane).
 	bool GetGetUpClipStart(const UAnimMontage* Montage, FTransform& OutRootFromLocked, FVector& OutPelvis, FVector& OutHeadDir) const;
-	bool FindFaceUpLanding(const FVector& Normal, FVector& OutHead, FVector& OutPelvis) const;
-	bool BeginGroundGripRelease(const FTransform& Capsule, const FVector& Floor);
-	void CancelFaceUpLanding();
+	bool SampleGroundLanding(const FVector& Normal, FVector& OutHead, FVector& OutPelvis, bool& bOutFaceUp) const;
+	bool BeginGroundGripRelease(const FTransform& Capsule, const FVector& Floor, bool bFaceUp);
+	void CancelGroundGripRelease();
 
 	// The limbs' part of each, shared by the climb and the corner turn: every limb carried by its own hold's motion (one with no
 	// skin found under its hold by Body; null: it stays) / anchored at its hold whenever it takes a new one.
@@ -1572,7 +1576,7 @@ protected:
 	bool bClimbOnCeiling = false;
 	enum class EForcedHangPhase : uint8 { Inactive, Catching, Swinging, Settling, GroundHold, Reorienting, Recovering };
 	enum class EHangReturn : uint8 { None, Wall, LowerBody, Ceiling, Ground, Corner };
-	bool TryPlaceHangRest(EHangReturn Destination, const FVector& Up, const FVector* FaceUpPelvis = nullptr);
+	bool TryPlaceHangRest(EHangReturn Destination, const FVector& Up, const FVector* GroundPelvis = nullptr, bool bFaceUp = false);
 	// Recovery owns a separate step so idle input and the reach leash cannot
 	// release either of the two anchors carrying the rod. Indices are RogueClimbLimb.
 	struct FHangRetreat
@@ -2000,8 +2004,11 @@ protected:
 	// Set only after the player releases the ground grip. Keep the request
 	// through the montage blend-in, even if the button was tapped for one frame.
 	UPROPERTY(Transient)
-	TObjectPtr<UAnimMontage> FaceUpMontage;
-	FTransform FaceUpMeshOffset = FTransform::Identity;
+	TObjectPtr<UAnimMontage> GroundReleaseMontage;
+	// Mesh easing and the layered move must keep the same clip until EndGetUp.
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> ActiveGetUpMontage;
+	FTransform GroundReleaseMeshOffset = FTransform::Identity;
 	double GetUpLieSinceMs = -1.0;                       // when the slope came within GetUpLieSlopeDegrees (-1 = it isn't)
 	FVector GetUpGroundNormal = FVector::ZeroVector;     // the surface the body lies against, this tick
 	FTransform GetUpStartPose = FTransform::Identity;    // the capsule on the ground, for the get-up mode's first tick

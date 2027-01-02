@@ -1542,7 +1542,9 @@ void URogueCharacterMoverComponent::RefreshClimbSkinAnchors()
 	// THE BODY: the skin at the climb frame's point (the surface under the body; the strip's, the hands' and feet's, where there's
 	// none), re-picked every tick. The motion is one point's between two reads, so moving on to the next point costs nothing.
 	// A miss keeps the last point (still the skin, near the body); static ground rides nothing.
-	if (bClimbFrameValid)
+	// Keep the grip's ride through the paused get-up blend. Moving the capsule to the pelvis
+	// can cross a component seam and reset the catch. BeginGetUp acquires the floor there.
+	if (bClimbFrameValid && !IsReleasingGroundGrip())
 	{
 		FRogueRideAnchor Point;
 		bool bStatic = false;
@@ -1936,9 +1938,9 @@ void URogueCharacterMoverComponent::HandlePostFinalize(const FMoverSyncState& Sy
 	{
 		ClimbMeshEase = GetGetUpMeshEase();
 	}
-	else if (FaceUpMontage)
+	else if (GroundReleaseMontage)
 	{
-		ClimbMeshEase = FaceUpMeshOffset;
+		ClimbMeshEase = GroundReleaseMeshOffset;
 	}
 
 	// THE ORIENTATION SNAP: on the grab the climb mode turns the capsule onto the wall's frame in one tick (up to the lean
@@ -2509,7 +2511,7 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 		ResetIdleRetreat();
 		LastDominantClimbClip.Reset();
 	}
-	else if (FaceUpMontage)
+	else if (GroundReleaseMontage)
 	{
 		// Keep the moving hand anchors for the fading rod. The resting pose owns
 		// all four limbs, so never predict new prone holds from this montage.
@@ -2908,7 +2910,7 @@ void URogueCharacterMoverComponent::RefreshLimbPins()
 	PublishHangPose(Mesh ? Mesh->GetComponentTransform() : FTransform::Identity);
 	RefreshClimbWeightShift(Mesh);
 	RefreshLimbIKPlanes(Mesh);
-	if (FaceUpMontage)
+	if (GroundReleaseMontage)
 	{
 		for (int32 Limb = 0; Limb < RogueClimbLimb::Count; ++Limb)
 		{
@@ -3836,7 +3838,7 @@ bool URogueCharacterMoverComponent::GetClimbSeedRowHeights(double& OutHandHeight
 	const FVector BodyUp = Updated->GetUpVector();
 	// The visible mesh can still be outside a mantle edge or rolled onto its
 	// back on the floor. Keep the braced probe rows in the secured capsule frame.
-	const FTransform MeshXform = HasForcedHangCatch() || HangTransfer.Active() || FaceUpMontage
+	const FTransform MeshXform = HasForcedHangCatch() || HangTransfer.Active() || GroundReleaseMontage
 		? GetBaseVisualComponentTransform() * Updated->GetComponentTransform() : Mesh->GetComponentTransform();
 	auto AverageHeight = [&](FName LimbA, FName LimbB, double& OutHeight)
 	{

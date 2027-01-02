@@ -81,6 +81,117 @@ bool FRogueMantleStanceTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRogueGetUpStanceTest, "ActionRoguelike.Climb.GetUpStance",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRogueGetUpStanceTest::RunTest(const FString& Parameters)
+{
+	FTestWorldWrapper Scene;
+	if (!Scene.CreateTestWorld(EWorldType::GamePreview))
+	{
+		Scene.ForwardErrorMessages(this);
+		return false;
+	}
+	AActor* Body = Scene.GetTestWorld()->SpawnActor<AActor>();
+	auto* Mover = NewObject<URogueCharacterMoverComponent>(Body);
+	auto* Profile = NewObject<URogueClimbProfile>(Mover);
+	Mover->ClimbProfile = Profile;
+	auto& Clips = Profile->GetUp;
+	Clips.GetUpMontage = NewObject<UAnimMontage>();
+	Clips.FaceUpGetUpMontage = NewObject<UAnimMontage>();
+	Clips.GetUpCrouchMontage = NewObject<UAnimMontage>();
+	Clips.FaceUpGetUpCrouchMontage = NewObject<UAnimMontage>();
+	AActor* Support = Scene.GetTestWorld()->SpawnActor<AActor>();
+	auto* Floor = NewObject<UBoxComponent>(Support);
+	const FName Tag = URogueCharacterMoverComponent::CrouchSurfaceTag;
+	TestTrue(TEXT("Normal prone start"), Mover->SelectGetUpMontage(false, Floor) == Clips.GetUpMontage);
+	TestTrue(TEXT("Normal back start"), Mover->SelectGetUpMontage(true, Floor) == Clips.FaceUpGetUpMontage);
+	Floor->ComponentTags.Add(Tag);
+	TestTrue(TEXT("Tagged floor keeps prone finish low"), Mover->SelectGetUpMontage(false, Floor) == Clips.GetUpCrouchMontage);
+	Floor->ComponentTags.Remove(Tag);
+	Support->Tags.Add(Tag);
+	Mover->ClimbBodyAnchor.Ride.Component = Floor;
+	TestTrue(TEXT("Missed pelvis trace uses last support"), Mover->SelectGetUpMontage(false, nullptr) == Clips.GetUpCrouchMontage);
+	auto* PlainFloor = NewObject<UBoxComponent>(Body);
+	TestTrue(TEXT("New floor takes precedence over support"), Mover->SelectGetUpMontage(false, PlainFloor) == Clips.GetUpMontage);
+	Mover->ClimbBodyAnchor.Ride.Reset();
+	Mover->GroundReleaseMontage = Mover->SelectGetUpMontage(true, Floor);
+	Support->Tags.Remove(Tag);
+	TestTrue(TEXT("Back release keeps the tagged owner's clip"), Mover->GetGetUpMontage() == Clips.FaceUpGetUpCrouchMontage);
+	Support->Tags.Add(Tag);
+	Mover->GroundReleaseMontage = Mover->SelectGetUpMontage(false, Floor);
+	Support->Tags.Remove(Tag);
+	TestTrue(TEXT("Prone release keeps the tagged owner's clip"), Mover->GetGetUpMontage() == Clips.GetUpCrouchMontage);
+	Mover->GroundReleaseMontage = nullptr;
+	Mover->AddGameplayTag(Mover_IsCrouching);
+	Mover->ActiveGetUpMontage = Mover->SelectGetUpMontage(false, Floor);
+	Mover->RemoveGameplayTag(Mover_IsCrouching);
+	TestTrue(TEXT("Prone clip stays selected through root motion"), Mover->GetGetUpMontage() == Clips.GetUpCrouchMontage);
+	Mover->EndGetUp();
+	TestTrue(TEXT("Exit releases the selection"), Mover->GetGetUpMontage() == Clips.GetUpMontage);
+	Support->Tags.Add(Tag);
+	Clips.GetUpCrouchMontage = nullptr;
+	Clips.FaceUpGetUpCrouchMontage = nullptr;
+	TestTrue(TEXT("Prone fallback"), Mover->SelectGetUpMontage(false, Floor) == Clips.GetUpMontage);
+	TestTrue(TEXT("Back fallback"), Mover->SelectGetUpMontage(true, Floor) == Clips.FaceUpGetUpMontage);
+
+	// A supported landing can wait without a back clip or an evaluated pose.
+	// Only the release tick needs a mesh to choose and align a montage.
+	using EPhase = URogueCharacterMoverComponent::EForcedHangPhase;
+	Clips.FaceUpGetUpMontage = nullptr;
+	Mover->SetUpDirectionOverride(true, FVector::UpVector);
+	Mover->ClimbFrameNormal = FVector::UpVector;
+	auto& Hang = Mover->ForcedHang;
+	Hang.Wall.bForced = true;
+	Hang.Wall.HipContact.bConstrain = true;
+	Hang.Wall.HipContact.Normal = FVector::UpVector;
+	Hang.Phase = EPhase::Settling;
+	Hang.bWaitForGroundRelease = true;
+	Mover->PrepareForcedHangRecovery(false, true);
+	TestTrue(TEXT("Settling with input held keeps both grips"), Mover->IsHoldingGroundGrip());
+	TestTrue(TEXT("Held movement cannot start a release"), Mover->ResolveClimbMoveInput(FVector::ForwardVector).IsZero());
+	Mover->ClimbFrameNormal = FRotator(0., 0., 30.).RotateVector(FVector::UpVector);
+	Hang.Advance(1.f / 60.f, 0., Profile->ForcedHang);
+	Mover->PrepareForcedHangRecovery(true, false);
+	TestTrue(TEXT("A slope inside the walkable band keeps the hold"), Hang.Phase == EPhase::GroundHold);
+	TestFalse(TEXT("No montage while waiting"), Mover->IsReleasingGroundGrip());
+	Mover->ResolveClimbMoveInput(FVector::ZeroVector);
+	TestFalse(TEXT("A new movement press reaches the hold"), Mover->ResolveClimbMoveInput(FVector::ForwardVector).IsZero());
+	TestTrue(TEXT("One press produces one release request"), Mover->ResolveClimbMoveInput(FVector::ForwardVector).IsZero());
+	Mover->PrepareForcedHangRecovery(true, true);
+	TestTrue(TEXT("An unavailable pose leaves both hands loaded"), Hang.Phase == EPhase::GroundHold
+		&& Hang.Destination == URogueCharacterMoverComponent::EHangReturn::None);
+	Hang.Advance(1.f / 60.f, 1.1, Profile->ForcedHang);
+	TestTrue(TEXT("A new jolt resumes swinging"), Hang.Phase == EPhase::Swinging);
+
+	// In TestClimbGiantGetUp the hands and the new pelvis position are on two
+	// different components. Changing the ride during the release clears the catch.
+	auto* Capsule = NewObject<UCapsuleComponent>(Body);
+	Body->SetRootComponent(Capsule);
+	Capsule->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Capsule->RegisterComponent();
+	Mover->SetUpdatedComponent(Capsule);
+	Support->SetRootComponent(Floor);
+	Floor->InitBoxExtent(FVector(100., 100., 10.));
+	Floor->SetWorldLocation(FVector(0., 0., -10.));
+	Floor->SetCollisionResponseToAllChannels(ECR_Block);
+	Floor->ComponentTags.Add(FRogueRideAnchor::RideableMoverTag);
+	Floor->RegisterComponent();
+	auto* Grips = NewObject<UBoxComponent>(Support);
+	Mover->ClimbBodyAnchor.Ride.Component = Grips;
+	Mover->ClimbFrameNormal = FVector::UpVector;
+	Mover->ClimbFrameLocation = FVector::ZeroVector;
+	Mover->bClimbFrameValid = true;
+	Hang.Phase = EPhase::Recovering;
+	Mover->GroundReleaseMontage = Clips.GetUpMontage;
+	Mover->RefreshClimbSkinAnchors();
+	TestTrue(TEXT("Grip release retains the original ride"), Mover->ClimbBodyAnchor.Ride.Component.Get() == Grips);
+	Mover->GroundReleaseMontage = nullptr;
+	Mover->RefreshClimbSkinAnchors();
+	TestTrue(TEXT("Normal probing sees the different floor under the pelvis"), Mover->ClimbBodyAnchor.Ride.Component.Get() == Floor);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRogueClimbDirectionTest, "ActionRoguelike.Climb.BracedDirections",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

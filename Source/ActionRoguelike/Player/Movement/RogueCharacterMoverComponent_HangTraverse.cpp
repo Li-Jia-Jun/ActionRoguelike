@@ -508,7 +508,7 @@ void URogueCharacterMoverComponent::PublishHangPose(const FTransform& MeshTransf
 	Drive.Wall = Drive.bEnabled ? ForcedHang.Wall : FRogueHangWallDrive();
 	Drive.Wall.bGroundSupport = Drive.Wall.IsCatch() && Drive.Wall.HipContact.bConstrain
 		&& (Drive.Wall.HipContact.Normal | Up) >= GetMantleWalkableDot();
-	Drive.Wall.bGroundHold = ForcedHang.Phase == EForcedHangPhase::GroundHold || IsReleasingGroundGrip();
+	Drive.Wall.bGroundHold = IsHoldingGroundGrip();
 	Drive.Wall.GroundTurn = ClimbCarryRotation;
 	if (HangStep.Turn.Active())
 	{

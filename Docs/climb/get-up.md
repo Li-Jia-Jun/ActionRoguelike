@@ -10,7 +10,7 @@ A climb can end up lying on walkable ground: a giant's skin turns under a restin
 | State | The rule |
 |---|---|
 | The climb, idle or moving | applies |
-| Forced hang | A back landing keeps the two-hand grip in `ForcedHang` until a fresh press. A face-down landing returns to the braced climb. |
+| Forced hang | On supported ground, both prone and face-up landings keep the two-hand grip until a fresh press. |
 | A corner turn held at its rest (the mid pose, the turn's idle) | applies |
 | A corner strike (the playhead moving), mantle up / down, the get-up itself | doesn't: a fixed clip is playing |
 | Walking, falling | doesn't |
@@ -21,7 +21,7 @@ A climb can end up lying on walkable ground: a giant's skin turns under a restin
   - ends once n · up < cos `MantleMaxWalkableSlopeDegrees` (40°).
   - *Why the gap:* a giant's back hovering near 30° while you climb along it with the stick held would otherwise start a get-up you didn't want.
   - Between 25° and 40° the climber keeps the current state. A climber who is already lying down stays there, and one who is climbing can keep moving.
-- **While lying** the climber stays attached to the moving surface with climbing moves disabled. Face-down climbers keep the braced contacts. Face-up climbers keep both hanging grips.
+- **While lying** the climber stays attached to the moving surface with climbing moves disabled. An ordinary climb keeps its braced contacts. A forced hang keeps both hanging grips.
 - **The next input gets up** (`ShouldBeginGetUp`): any stick push past the idle dead zone, a held one included, or jump.
   - A held stick counts when climbing over a shallow crest. After forced hang, release movement and give fresh input to stand.
   - *Jump too:* on the ground there's nowhere to let go to.
@@ -32,13 +32,28 @@ A climb can end up lying on walkable ground: a giant's skin turns under a restin
 
 ## Choosing the landing pose
 
-When a [forced hang](swing-body-physics.md) settles on ground, the capsule still faces into the surface even if the body has rolled over. `FindFaceUpLanding` reads both shoulder positions and the pelvis from the displayed pose before recovery. The cross product of the left-to-right shoulder vector and the pelvis-to-shoulder vector gives the chest direction. A positive dot product with the outward floor normal selects the face-up clip. The selection stays fixed through recovery and get-up.
+When a [forced hang](swing-body-physics.md) settles within `GetUpLieSlopeDegrees` and the pelvis has walkable support, the mover enters **ForcedHang → GroundHold**. Both hands stay anchored, whether the climber lies face down or face up. The body follows the moving grips without starting a montage. The hold tolerates slope changes within the walkable range. A new jolt resumes the swing.
 
-On a back landing the mover stays in **ForcedHang → GroundHold**. The original hands stay attached. The floor supports the settled body, so the rod follows the grip pair without accumulating more swing while waiting. No get-up montage plays in this phase. A new jolt resumes the swing.
+A fresh movement or jump press starts the release. Movement held through the swing must first return to the dead zone. On the press, `SampleGroundLanding` reads both shoulders and the pelvis from the displayed pose. The projected spine gives the heading. The cross product of the left-to-right shoulder vector and the spine gives the chest direction. A positive dot product with the floor normal selects the face-up clip when configured.
 
-A fresh movement or jump press starts the release. The mover checks the floor under the current pelvis and keeps the direction toward the head along that floor. If the floor cannot support the pelvis there or the optional clip cannot play, the mover tries the normal braced recovery. Otherwise **ForcedHang → Recovering** blends the hanging grip into frame zero of `AM_Getup_Front` over its Blend In time. **GettingUp** then advances the montage and applies root motion. A one-frame tap is sufficient.
+The mover validates the floor under the current pelvis. If the pose, placement or montage is unavailable, the grips stay loaded for another press while support holds. On success, **ForcedHang → Recovering** blends the hanging pose directly into frame zero of the selected montage over its Blend In time. **GettingUp** then resumes the same montage with root motion. A one-frame tap is sufficient.
+
+During that blend, `RefreshClimbSkinAnchors` keeps the original body anchor while the hands continue to follow their holds. The new capsule position can be above another component on the same moving platform, as with `LeftRide` and `Dome` in `TestClimbGiantGetUp`. Selecting it mid-release would clear the catch in `SampleClimbRide`. `BeginGetUp` picks up the floor under the pelvis once the release completes.
 
 Ordinary climbs onto shallow tops still use the face-down clip.
+
+## Getting up into a crouch
+
+`SelectGetUpMontage` uses the same `ShouldCrouchOnLanding` rule as mantle up. A crouched mover or a floor with `Movement.CrouchSurface` on its component or owning actor requests a low finish. A walkable hit under the pelvis takes priority. If the trace misses, the last climb support supplies the tag.
+
+| Start | Standard montage | Optional crouch montage in `DA_Climb_Default` | Selection time |
+|---|---|---|---|
+| Face down | `AM_Getup` | `AM_Getup_Crouch` | `BeginGroundGripRelease` after a forced hang, otherwise `BeginGetUp` |
+| Face up | `AM_Getup_Front` | `AM_Getup_Front_Crouch` | `BeginGroundGripRelease`, before the paused first frame |
+
+Each missing crouch montage falls back to the standard montage for that start pose. The original montage settings still enable the respective recovery paths. The mover resumes the same paused clip after grip release and keeps its selection through mesh easing and root motion. `EndGetUp` clears it. Walking then evaluates the floor tag normally.
+
+Both low clips run for 1.5 s at rate 1. They start at the first **played** frame of the corresponding standing montage (source frame 12 for `Getup` and 30 for `Getup_Front` at 60 fps). Their roots turn upright for the walking capsule while the body settles into `A_GiantCrouch_Idle`. Keep root motion enabled with Ref Pose root lock. The 0.56 s Quintic In Out blend starts at the end of the clip and covers the AnimBP transition back to ground locomotion.
 
 ## Shallow tops: no mantle
 A mantle pulls the body up and over a lip. Where a slab leans back onto a gently sloped top, there's hardly a lip to pull over, and the wall clip's fold reads wrong. With a get-up clip, such a top isn't mantled: the climb crawls over the crest, lies on the top, and the stick held up gets up. The mantle probe measures the bend between the body and the top, **bend = acos(n_face · n_top)**, and stands down under `MantleGetUpMaxBendDegrees` (30°).
@@ -88,9 +103,10 @@ A mantle pulls the body up and over a lip. Where a slab leans back onto a gently
 1. **A montage** from the get-up clip (`Content/ActionRougelike/Animation/Getup`), in `DefaultSlot`. The clip:
    - starts **face down** and ends standing, lying down either by its pose over an upright root or by its root (Y down, Z along the body); either way its floor is its XY plane;
    - has **real root motion** (Enable Root Motion; any Root Motion Root Lock: the get-up reads it);
-   - **Blend In** is the crossfade from the climb pose, and must be one (Standard, try 0.2–0.3 s): the mesh's ease follows its weight. **Blend Out** = Inertialization, the [end-pose recipe](mantle.md#end-pose-montage--locomotion).
+   - Use a Standard **Blend In** so the mesh ease follows the montage weight. The default get-ups use a Standard **Blend Out** into locomotion.
 2. **Assign** `AM_Getup` to `GetUpMontage` and `AM_Getup_Front` to `FaceUpGetUpMontage` in the [climb profile](README.md#tuning-a-character) under **Traversal → Get Up**.
-   - `Getup_Front` is baked onto Manny from the supplied Mixamo FBX. The source starts partly seated. A 26-frame lead-in at 60 fps starts flat on the back and joins the seated pose. The last 10 idle frames were trimmed. Preserve that flat first frame when replacing the asset.
+   - `Getup_Front` is baked onto Manny from the supplied Mixamo FBX. Match the start of the montage segment when replacing the asset. The grip release holds that pose.
+   - Assign the two optional low finishes as shown in [Getting up into a crouch](#getting-up-into-a-crouch).
 3. **The AnimBP:**
    - nothing get-up-specific: the get-up is a montage in `DefaultSlot` like the mantle;
    - keep the climb pose under `DefaultSlot` while getting up, as during a mantle: a climb state keyed on the climb family (`IsInClimbState`, true through the get-up), not on `IsClimbing`, which leaves it as the get-up starts;
@@ -102,7 +118,9 @@ A mantle pulls the body up and over a lip. Where a slab leans back onto a gently
 |---|---:|---|
 | `GetUpMontage` | unset | Face-down clip. Required for the ground hold. |
 | `FaceUpGetUpMontage` | unset | Optional back landing and stand-up. Leave unset to use the original face-down recovery. |
-| `GetUpMontagePlayRate` | 1 | Playback rate for both clips |
+| `GetUpCrouchMontage` | unset | Optional low finish from face down. Falls back to `GetUpMontage`. |
+| `FaceUpGetUpCrouchMontage` | unset | Optional low finish from face up. Falls back to `FaceUpGetUpMontage`. |
+| `GetUpMontagePlayRate` | 1 | Playback rate for all get-up clips |
 | `GetUpLieSlopeDegrees` | 25° | the slope the body lies within (entering) |
 | `GetUpLieSettleSeconds` | 0.2 s | how long it must stay within it |
 | `MantleMaxWalkableSlopeDegrees` | 40° | Slope beyond which the climber stops lying down. Shared with the mantle landing check |
